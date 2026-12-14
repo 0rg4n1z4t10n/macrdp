@@ -10,6 +10,7 @@ pkg_check_modules(FREERDP REQUIRED IMPORTED_TARGET freerdp3 freerdp-server3 winp
 
 add_executable(macrdp
   server/main.m
+  server/audio.m
   server/peer.m
   server/capture.m
   server/clipboard.m

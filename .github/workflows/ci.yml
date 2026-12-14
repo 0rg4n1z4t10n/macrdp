@@ -52,12 +52,14 @@ jobs:
           # later the Mac copies text, which the client should receive.
           printf 'old Mac text' | pbcopy
           (sleep 8; pbpaste > out/pasteboard-from-client.txt; printf 'copied on the Mac' | pbcopy) &
+          # Something to hear: the sound channel should carry it.
+          (for i in 1 2 3 4 5 6; do afplay /System/Library/Sounds/Glass.aiff; done) > /dev/null 2>&1 &
           set +e
           perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 20 --min-frames 1 \
             --move-mouse --screenshot out/client.bmp --latency /tmp/macrdp-lat \
             --clip-send 'copied on the client' \
             /v:127.0.0.1:3390 /u:runner /p:ci-secret /cert:ignore /sec:tls \
-            /gfx:avc420 /log-level:WARN > out/client.log 2>&1
+            /gfx:avc420 /sound:sys:fake /log-level:WARN > out/client.log 2>&1
           rc=$?
           cat out/client.log
           set -e

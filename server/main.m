@@ -46,6 +46,7 @@ static void usage(const char* app)
 	        "  --bitrate KBPS    video bit rate (default: from the resolution)\n"
 	        "  --inflight N      frames sent ahead of the client's acknowledgement (default 2)\n"
 	        "  --no-clipboard    do not share the clipboard with the client\n"
+	        "  --no-audio        do not play the Mac's sound on the client\n"
 	        "  --stats FILE      append per-frame timings (frame, encode, send, ack in ms)\n"
 	        "  --verbose         debug logging\n",
 	        app);
@@ -184,6 +185,7 @@ int main(int argc, char* argv[])
 			OPT_INFLIGHT,
 			OPT_STATS,
 			OPT_NO_CLIPBOARD,
+			OPT_NO_AUDIO,
 			OPT_VERBOSE,
 			OPT_HELP
 		};
@@ -200,6 +202,7 @@ int main(int argc, char* argv[])
 			{ "inflight", required_argument, NULL, OPT_INFLIGHT },
 			{ "stats", required_argument, NULL, OPT_STATS },
 			{ "no-clipboard", no_argument, NULL, OPT_NO_CLIPBOARD },
+			{ "no-audio", no_argument, NULL, OPT_NO_AUDIO },
 			{ "verbose", no_argument, NULL, OPT_VERBOSE },
 			{ "help", no_argument, NULL, OPT_HELP },
 			{ NULL, 0, NULL, 0 },
@@ -255,6 +258,9 @@ int main(int argc, char* argv[])
 					break;
 				case OPT_NO_CLIPBOARD:
 					g_config.noClipboard = true;
+					break;
+				case OPT_NO_AUDIO:
+					g_config.noAudio = true;
 					break;
 				case OPT_VERBOSE:
 					mrdp_log_level = 2;

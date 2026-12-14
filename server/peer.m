@@ -20,6 +20,7 @@
 #include <os/lock.h>
 
 #include <freerdp/channels/cliprdr.h>
+#include <freerdp/channels/rdpsnd.h>
 #include <freerdp/channels/drdynvc.h>
 #include <freerdp/channels/wtsvc.h>
 #include <freerdp/codec/color.h>
@@ -30,6 +31,7 @@
 #include <freerdp/settings.h>
 #include <winpr/synch.h>
 
+#import "audio.h"
 #import "capture.h"
 #import "clipboard.h"
 #import "cursor.h"
@@ -78,6 +80,8 @@ typedef struct
 	MRDPCursor* cursor;
 	MRDPClipboard* clipboard;
 	BOOL clipboardTried;
+	MRDPAudio* audio; // set before the pipeline starts, if the client takes sound
+	BOOL audioTried;
 	uint64_t cursorShapeSerial;
 	uint64_t cursorPositionSerial;
 	uint64_t lastClientMouseNs;
@@ -257,6 +261,14 @@ static BOOL start_pipeline(MRDPSession* s)
 		if (strong)
 			on_captured(strong, frame, displayNs);
 	};
+	MRDPAudio* audio = s->audio;
+	if (audio)
+	{
+		capture.capturesAudio = YES;
+		capture.onAudio = ^(const float* samples, size_t frames, uint32_t channels) {
+			[audio pushSamples:samples frames:frames channels:channels];
+		};
+	}
 	capture.onStopped = ^(NSError* error) {
 		MRDPSession* strong = weak;
 		MRDP_ERR("capture stopped: %s", error.localizedDescription.UTF8String ?: "unknown");
@@ -375,6 +387,18 @@ static BOOL start_graphics(MRDPSession* s)
 	{
 		request_keyframe(s);
 		return YES;
+	}
+
+	// Open the sound channel first, so the capture knows to record sound.
+	if (!s->audioTried && !s->config.noAudio &&
+	    WTSVirtualChannelManagerIsChannelJoined(s->vcm, RDPSND_CHANNEL_NAME))
+	{
+		s->audioTried = YES;
+		MRDPAudio* audio = [[MRDPAudio alloc] initWithChannelManager:s->vcm
+		                                                     context:s->peer->context
+		                                                        wake:s->frameEvent];
+		if ([audio open])
+			s->audio = audio;
 	}
 
 	__block BOOL started = NO;
@@ -993,6 +1017,9 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 			HANDLE clipEvent = s->clipboard ? [s->clipboard eventHandle] : NULL;
 			if (clipEvent)
 				handles[count++] = clipEvent;
+			HANDLE audioEvent = s->audio ? [s->audio eventHandle] : NULL;
+			if (audioEvent)
+				handles[count++] = audioEvent;
 
 			// Poll quickly while output is backed up: the socket becoming
 			// writable is not one of the events.
@@ -1036,6 +1063,12 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 				// A broken clipboard is no reason to drop the connection.
 				[s->clipboard close];
 				s->clipboard = nil;
+			}
+
+			if (s->audio && ![s->audio check])
+			{
+				// Losing sound is no reason to drop the connection.
+				[s->audio close];
 			}
 
 			if (gfxEvent && WaitForSingleObject(gfxEvent, 0) == WAIT_OBJECT_0)
@@ -1089,6 +1122,8 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 		s->cursor = nil;
 		[s->clipboard close];
 		s->clipboard = nil;
+		[s->audio close];
+		s->audio = nil;
 		if (s->input)
 		{
 			mrdp_input_release_all(s->input);

@@ -20,4 +20,5 @@ typedef struct
 	int maxInflight; // frames sent but not yet acknowledged by the client
 	const char* statsFile; // append per-frame timings here (for tests), or NULL
 	bool noClipboard;      // do not share the clipboard
+	bool noAudio;          // do not send the Mac's sound
 } mrdp_config;

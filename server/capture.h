@@ -31,6 +31,12 @@
 @property(nonatomic, copy) void (^onFrame)(CVPixelBufferRef frame, uint64_t displayNs);
 @property(nonatomic, copy) void (^onStopped)(NSError *error);
 
+// Set before start to also capture what the Mac plays (48 kHz stereo,
+// leaving out macrdp's own sound). onAudio gets interleaved floats on a
+// queue of its own.
+@property(nonatomic) BOOL capturesAudio;
+@property(nonatomic, copy) void (^onAudio)(const float *samples, size_t frames, uint32_t channels);
+
 // maxWidth: scale down wider displays (0 for native pixels).
 - (instancetype)initWithDisplay:(CGDirectDisplayID)display
                        maxWidth:(int)maxWidth

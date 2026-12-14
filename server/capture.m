@@ -42,10 +42,18 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	dispatch_queue_t _queue;
 	SCStream *_stream;
 	SCDisplay *_display;
+	dispatch_queue_t _audioQueue;
+	float *_audioBuffer;
+	size_t _audioBufferFrames;
 }
 @end
 
 @implementation MRDPCapture
+
+- (void)dealloc
+{
+	free(_audioBuffer);
+}
 
 - (instancetype)initWithDisplay:(CGDirectDisplayID)display
                        maxWidth:(int)maxWidth
@@ -108,6 +116,13 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	{
 		cfg.captureResolution = SCCaptureResolutionBest;
 	}
+	if (_capturesAudio)
+	{
+		cfg.capturesAudio = YES;
+		cfg.sampleRate = 48000;
+		cfg.channelCount = 2;
+		cfg.excludesCurrentProcessAudio = YES;
+	}
 
 	_stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
 	NSError *err = nil;
@@ -115,6 +130,15 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	{
 		MRDP_ERR("addStreamOutput: %s", err.localizedDescription.UTF8String);
 		return NO;
+	}
+	if (_capturesAudio)
+	{
+		_audioQueue = dispatch_queue_create("macrdp.audio", DISPATCH_QUEUE_SERIAL);
+		if (![_stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:_audioQueue error:&err])
+		{
+			// Sound is a nice-to-have: carry on without it.
+			MRDP_ERR("cannot capture sound: %s", err.localizedDescription.UTF8String);
+		}
 	}
 
 	__block NSError *startError = nil;
@@ -150,7 +174,14 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
     didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
                    ofType:(SCStreamOutputType)type
 {
-	if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sampleBuffer))
+	if (!CMSampleBufferIsValid(sampleBuffer))
+		return;
+	if (type == SCStreamOutputTypeAudio)
+	{
+		[self onAudioSample:sampleBuffer];
+		return;
+	}
+	if (type != SCStreamOutputTypeScreen)
 		return;
 
 	CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
@@ -181,6 +212,77 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	void (^onFrame)(CVPixelBufferRef, uint64_t) = self.onFrame;
 	if (onFrame)
 		onFrame(frame, displayNs);
+}
+
+// Audio queue. ScreenCaptureKit delivers 32-bit float PCM, usually one
+// buffer per channel; this interleaves it.
+- (void)onAudioSample:(CMSampleBufferRef)sampleBuffer
+{
+	void (^onAudio)(const float *, size_t, uint32_t) = self.onAudio;
+	if (!onAudio)
+		return;
+	CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sampleBuffer);
+	const AudioStreamBasicDescription *asbd =
+	    format ? CMAudioFormatDescriptionGetStreamBasicDescription(format) : NULL;
+	if (!asbd || asbd->mFormatID != kAudioFormatLinearPCM ||
+	    !(asbd->mFormatFlags & kAudioFormatFlagIsFloat) || asbd->mBitsPerChannel != 32)
+		return;
+	const uint32_t channels = asbd->mChannelsPerFrame;
+	const size_t frames = (size_t)CMSampleBufferGetNumSamples(sampleBuffer);
+	if (channels == 0 || channels > 8 || frames == 0)
+		return;
+
+	size_t listSize = 0;
+	if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sampleBuffer, &listSize, NULL, 0,
+	                                                            NULL, NULL, 0, NULL) != noErr)
+		return;
+	AudioBufferList *list = calloc(1, listSize);
+	if (!list)
+		return;
+	CMBlockBufferRef block = NULL;
+	if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+	        sampleBuffer, NULL, list, listSize, NULL, NULL,
+	        kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &block) != noErr)
+	{
+		free(list);
+		return;
+	}
+
+	if (_audioBufferFrames < frames)
+	{
+		float *tmp = realloc(_audioBuffer, frames * channels * sizeof(float));
+		if (!tmp)
+			goto out;
+		_audioBuffer = tmp;
+		_audioBufferFrames = frames;
+	}
+
+	if (!(asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved))
+	{
+		if (list->mNumberBuffers < 1 ||
+		    list->mBuffers[0].mDataByteSize < frames * channels * sizeof(float))
+			goto out;
+		memcpy(_audioBuffer, list->mBuffers[0].mData, frames * channels * sizeof(float));
+	}
+	else
+	{
+		if (list->mNumberBuffers < channels)
+			goto out;
+		for (uint32_t c = 0; c < channels; c++)
+		{
+			const float *src = list->mBuffers[c].mData;
+			if (list->mBuffers[c].mDataByteSize < frames * sizeof(float))
+				goto out;
+			for (size_t f = 0; f < frames; f++)
+				_audioBuffer[f * channels + c] = src[f];
+		}
+	}
+	onAudio(_audioBuffer, frames, channels);
+
+out:
+	if (block)
+		CFRelease(block);
+	free(list);
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error
