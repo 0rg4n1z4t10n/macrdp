@@ -803,12 +803,10 @@ static BOOL open_gfx(MRDPSession* s)
 // macOS to apply a change.
 static dispatch_queue_t display_queue(void)
 {
-	static dispatch_queue_t queue;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		queue = dispatch_queue_create("macrdp.display", DISPATCH_QUEUE_SERIAL);
-	});
-	return queue;
+	// The main thread: a virtual display made from another thread never came
+	// up (CoreGraphics showed it with no mode for 8 s), while the same calls
+	// on the main thread bring it up in about a second.
+	return dispatch_get_main_queue();
 }
 
 // Only one session at a time can have the Mac's screens mirror its display.

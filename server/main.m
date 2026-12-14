@@ -351,5 +351,9 @@ int main(int argc, char* argv[])
 		if (pthread_create(&thread, NULL, listener_thread, listener) != 0)
 			return 1;
 	}
-	dispatch_main();
+	// A real run loop on the main thread, not dispatch_main(): CoreGraphics
+	// needs the main thread alive for virtual displays, and the run loop
+	// still runs everything queued on the main queue.
+	CFRunLoopRun();
+	return 0;
 }
