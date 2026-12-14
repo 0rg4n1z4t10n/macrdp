@@ -129,35 +129,71 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 	Class modeClass = NSClassFromString(@"CGVirtualDisplayMode");
 	CGVirtualDisplaySettings *settings = [settingsClass new];
 	settings.hiDPI = hiDPI ? 1 : 0;
-	// With HiDPI the mode is in points; macOS draws it at twice that.
-	const unsigned int w = (unsigned int)(hiDPI ? width / 2 : width);
-	const unsigned int h = (unsigned int)(hiDPI ? height / 2 : height);
-	settings.modes = @[ [[modeClass alloc] initWithWidth:w height:h refreshRate:_hz] ];
+	// The mode is in pixels. With HiDPI, macOS also offers it at half the
+	// size in points ("looks like"), which is chosen below.
+	settings.modes = @[ [[modeClass alloc] initWithWidth:(unsigned int)width
+	                                              height:(unsigned int)height
+	                                         refreshRate:_hz] ];
 	if (![_display applySettings:settings])
 	{
-		MRDP_ERR("the virtual display refused %ux%u%s", w, h, hiDPI ? " (HiDPI)" : "");
+		MRDP_ERR("the virtual display refused %dx%d%s", width, height, hiDPI ? " (HiDPI)" : "");
 		return NO;
 	}
 
 	// macOS applies the mode asynchronously.
 	const CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 2.0;
+	const int pointsWide = hiDPI ? width / 2 : width;
+	BOOL chose = NO;
 	int pw = 0, ph = 0;
 	for (;;)
 	{
 		current_pixels(_displayID, &pw, &ph);
-		if ((pw == width && ph == height) || CFAbsoluteTimeGetCurrent() > deadline)
+		const BOOL rightPoints = (int)CGDisplayPixelsWide(_displayID) == pointsWide;
+		if (pw == width && ph == height && rightPoints)
 			break;
+		if (CFAbsoluteTimeGetCurrent() > deadline)
+			break;
+		if (hiDPI && !chose)
+			chose = [self chooseModeWithPixelWidth:width height:height pointsWide:pointsWide];
 		usleep(20000);
 	}
 	_pixelWidth = pw;
 	_pixelHeight = ph;
-	_hiDPI = hiDPI;
-	if (pw != width || ph != height)
+	_hiDPI = (int)CGDisplayPixelsWide(_displayID) * 2 == pw;
+	if (pw != width || ph != height || _hiDPI != hiDPI)
 	{
-		MRDP_ERR("the virtual display shows %dx%d, not %dx%d", pw, ph, width, height);
+		MRDP_ERR("the virtual display shows %dx%d%s, not %dx%d%s", pw, ph, _hiDPI ? " (HiDPI)" : "",
+		         width, height, hiDPI ? " (HiDPI)" : "");
 		return NO;
 	}
 	return YES;
+}
+
+// Picks the display mode with that pixel size and that width in points.
+- (BOOL)chooseModeWithPixelWidth:(int)width height:(int)height pointsWide:(int)pointsWide
+{
+	NSDictionary *options = @{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes : @YES};
+	CFArrayRef modes = CGDisplayCopyAllDisplayModes(_displayID, (__bridge CFDictionaryRef)options);
+	if (!modes)
+		return NO;
+	BOOL ok = NO;
+	for (CFIndex i = 0; i < CFArrayGetCount(modes) && !ok; i++)
+	{
+		CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+		if ((int)CGDisplayModeGetPixelWidth(mode) == width &&
+		    (int)CGDisplayModeGetPixelHeight(mode) == height &&
+		    (int)CGDisplayModeGetWidth(mode) == pointsWide)
+		{
+			CGDisplayConfigRef config = NULL;
+			if (CGBeginDisplayConfiguration(&config) == kCGErrorSuccess)
+			{
+				CGConfigureDisplayWithDisplayMode(config, _displayID, mode, NULL);
+				ok = CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) == kCGErrorSuccess;
+			}
+		}
+	}
+	CFRelease(modes);
+	return ok;
 }
 
 - (BOOL)mirrorOtherDisplays

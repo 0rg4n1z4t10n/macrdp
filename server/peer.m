@@ -18,6 +18,7 @@
 
 #import <Foundation/Foundation.h>
 #include <os/lock.h>
+#include <stdatomic.h>
 
 #include <freerdp/channels/cliprdr.h>
 #include <freerdp/channels/rdpsnd.h>
@@ -27,6 +28,7 @@
 #include <freerdp/crypto/certificate.h>
 #include <freerdp/crypto/privatekey.h>
 #include <freerdp/freerdp.h>
+#include <freerdp/server/disp.h>
 #include <freerdp/server/rdpgfx.h>
 #include <freerdp/settings.h>
 #include <winpr/synch.h>
@@ -37,6 +39,7 @@
 #import "cursor.h"
 #import "avc444.h"
 #import "encoder.h"
+#import "vdisplay.h"
 #include "input.h"
 #include "log.h"
 
@@ -47,6 +50,10 @@
 #define MRDP_POINTER_MAX 96
 // Server-side pointer moves are not sent while the client moves the mouse.
 #define MRDP_POINTER_QUIET_NS (500ull * 1000000ull)
+// A client resized by hand sends a layout every few hundred milliseconds;
+// each one followed restarts capture and encoding, so they are spaced out.
+#define MRDP_RESIZE_GAP_NS (300ull * 1000000ull)
+#define MRDP_MIN_SIDE 200
 
 // Frame timing, kept from send until acknowledgement.
 typedef struct
@@ -65,6 +72,23 @@ typedef struct
 	freerdp_peer* peer;
 	dispatch_queue_t encodeQueue;
 	HANDLE frameEvent;
+
+	// Peer thread only (the encode queue reads display while the peer
+	// thread waits for it).
+	CGDirectDisplayID display; // the display shared
+	UINT32 desktopWidth;       // the client's desktop: the capture size
+	UINT32 desktopHeight;
+	MRDPVirtualDisplay* vdisplay; // with --virtual-display
+	DispServerContext* disp;
+	BOOL dispTried;
+	uint64_t lastResizeNs;
+
+	// A monitor layout from the client waiting to be followed, under layoutLock.
+	os_unfair_lock layoutLock;
+	BOOL layoutPending;
+	UINT32 layoutWidth;
+	UINT32 layoutHeight;
+	UINT32 layoutScale; // percent
 
 	// Peer thread only.
 	HANDLE vcm;
@@ -114,10 +138,12 @@ typedef struct
 	uint64_t captured;          // frames received from the source
 	uint64_t skipped;           // frames replaced by a newer one while waiting
 
-	// Encoded frames waiting for the peer thread, under queueLock.
+	// Encoded frames waiting for the peer thread, under queueLock. generation
+	// changes with every pipeline, so a late frame of an old one is dropped.
 	os_unfair_lock queueLock;
 	NSMutableArray<MRDPEncodedFrame*>* encoded;
 	BOOL sourceStopped;
+	uint32_t generation;
 }
 @end
 
@@ -216,8 +242,8 @@ static BOOL start_pipeline(MRDPSession* s)
 	if (s->source)
 		return YES;
 
-	MRDPCapture* capture = [[MRDPCapture alloc] initWithDisplay:s->config.display
-	                                                   maxWidth:s->config.maxWidth
+	MRDPCapture* capture = [[MRDPCapture alloc] initWithDisplay:s->display
+	                                                   maxWidth:s->vdisplay ? 0 : s->config.maxWidth
 	                                                        fps:s->config.fps
 	                                                      queue:s->encodeQueue];
 	if (!capture)
@@ -255,21 +281,31 @@ static BOOL start_pipeline(MRDPSession* s)
 		return NO;
 
 	__weak MRDPSession* weak = s;
+	os_unfair_lock_lock(&s->queueLock);
+	const uint32_t generation = ++s->generation;
+	s->sourceStopped = NO;
+	os_unfair_lock_unlock(&s->queueLock);
 	encoder.onEncoded = ^(MRDPEncodedFrame* frame) {
 		MRDPSession* strong = weak;
 		if (!strong)
 			return;
 		os_unfair_lock_lock(&strong->queueLock);
-		[strong->encoded addObject:frame];
+		const BOOL current = strong->generation == generation;
+		if (current)
+			[strong->encoded addObject:frame];
 		os_unfair_lock_unlock(&strong->queueLock);
-		wake_peer(strong);
+		if (current)
+			wake_peer(strong);
 	};
 	encoder.onDropped = ^{
 		MRDPSession* strong = weak;
 		if (!strong)
 			return;
 		dispatch_async(strong->encodeQueue, ^{
-			strong->outstanding--;
+			if (strong->generation != generation)
+				return;
+			if (strong->outstanding > 0)
+				strong->outstanding--;
 			strong->needKeyframe = YES;
 			pump(strong);
 		});
@@ -294,7 +330,8 @@ static BOOL start_pipeline(MRDPSession* s)
 		if (!strong)
 			return;
 		os_unfair_lock_lock(&strong->queueLock);
-		strong->sourceStopped = YES;
+		if (strong->generation == generation)
+			strong->sourceStopped = YES;
 		os_unfair_lock_unlock(&strong->queueLock);
 		wake_peer(strong);
 	};
@@ -321,15 +358,26 @@ static BOOL start_pipeline(MRDPSession* s)
 // Encode queue only.
 static void stop_pipeline(MRDPSession* s)
 {
+	os_unfair_lock_lock(&s->queueLock);
+	s->generation++;
+	[s->encoded removeAllObjects];
+	os_unfair_lock_unlock(&s->queueLock);
+	s->source.onStopped = nil;
 	[s->source stop];
 	s->source.onFrame = nil;
 	s->source = nil;
 	[s->encoder invalidate];
 	s->encoder = nil;
+	s->outstanding = 0;
 	if (s->pending)
 	{
 		CVPixelBufferRelease(s->pending);
 		s->pending = NULL;
+	}
+	if (s->lastFrame)
+	{
+		CVPixelBufferRelease(s->lastFrame);
+		s->lastFrame = NULL;
 	}
 }
 
@@ -749,6 +797,210 @@ static BOOL open_gfx(MRDPSession* s)
 }
 
 // ---------------------------------------------------------------------------
+// Virtual display and resizing
+
+// All virtual display work happens on one queue: each call may wait for
+// macOS to apply a change.
+static dispatch_queue_t display_queue(void)
+{
+	static dispatch_queue_t queue;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		queue = dispatch_queue_create("macrdp.display", DISPATCH_QUEUE_SERIAL);
+	});
+	return queue;
+}
+
+// Only one session at a time can have the Mac's screens mirror its display.
+static atomic_bool g_vdisplayInUse;
+
+// A client size, made something a display can show: even, within limits.
+static void fit_size(UINT32* width, UINT32* height)
+{
+	*width = MIN(MAX(*width, MRDP_MIN_SIDE), MRDP_VDISPLAY_MAX_SIDE) & ~1u;
+	*height = MIN(MAX(*height, MRDP_MIN_SIDE), MRDP_VDISPLAY_MAX_SIDE) & ~1u;
+}
+
+// HiDPI (macOS draws at twice the scale) when the client's own scale is
+// 150% or more.
+static BOOL wants_hidpi(UINT32 scale)
+{
+	return scale >= 150;
+}
+
+// Peer thread: gives the session a virtual display of the client's size.
+// Without one, the session shares the Mac's display at its own size.
+static void create_virtual_display(MRDPSession* s, UINT32 width, UINT32 height, UINT32 scale)
+{
+	bool expected = false;
+	if (!atomic_compare_exchange_strong(&g_vdisplayInUse, &expected, true))
+	{
+		MRDP_INFO("another client has the virtual display; sharing the Mac's screen");
+		return;
+	}
+	fit_size(&width, &height);
+	const BOOL hidpi = wants_hidpi(scale);
+	__block MRDPVirtualDisplay* vd = nil;
+	dispatch_sync(display_queue(), ^{
+		vd = [[MRDPVirtualDisplay alloc] initWithWidth:(int)width
+		                                        height:(int)height
+		                                         hiDPI:hidpi
+		                                   refreshRate:s->config.fps];
+		if (!vd && hidpi)
+			vd = [[MRDPVirtualDisplay alloc] initWithWidth:(int)width
+			                                        height:(int)height
+			                                         hiDPI:NO
+			                                   refreshRate:s->config.fps];
+		if (vd && ![vd mirrorOtherDisplays])
+		{
+			[vd invalidate];
+			vd = nil;
+		}
+	});
+	if (!vd)
+	{
+		atomic_store(&g_vdisplayInUse, false);
+		MRDP_ERR("no virtual display; sharing the Mac's screen at its own size");
+		return;
+	}
+	s->vdisplay = vd;
+	s->display = vd.displayID;
+	s->desktopWidth = (UINT32)vd.pixelWidth;
+	s->desktopHeight = (UINT32)vd.pixelHeight;
+}
+
+// Peer thread.
+static void remove_virtual_display(MRDPSession* s)
+{
+	MRDPVirtualDisplay* vd = s->vdisplay;
+	if (!vd)
+		return;
+	s->vdisplay = nil;
+	dispatch_sync(display_queue(), ^{
+		[vd invalidate];
+	});
+	atomic_store(&g_vdisplayInUse, false);
+}
+
+// Display control channel thread: the client's window changed size.
+static UINT on_disp_layout(DispServerContext* context, const DISPLAY_CONTROL_MONITOR_LAYOUT_PDU* pdu)
+{
+	MRDPSession* s = (__bridge MRDPSession*)context->custom;
+	if (!pdu->NumMonitors)
+		return CHANNEL_RC_OK;
+	// One display: follow the primary monitor.
+	const DISPLAY_CONTROL_MONITOR_LAYOUT* monitor = &pdu->Monitors[0];
+	for (UINT32 i = 0; i < pdu->NumMonitors; i++)
+	{
+		if (pdu->Monitors[i].Flags & DISPLAY_CONTROL_MONITOR_PRIMARY)
+		{
+			monitor = &pdu->Monitors[i];
+			break;
+		}
+	}
+	MRDP_DBG("the client asks for %ux%u at %u%%", monitor->Width, monitor->Height,
+	         monitor->DesktopScaleFactor);
+	os_unfair_lock_lock(&s->layoutLock);
+	s->layoutPending = YES;
+	s->layoutWidth = monitor->Width;
+	s->layoutHeight = monitor->Height;
+	s->layoutScale = monitor->DesktopScaleFactor;
+	os_unfair_lock_unlock(&s->layoutLock);
+	wake_peer(s);
+	return CHANNEL_RC_OK;
+}
+
+// Peer thread: lets the client ask for other sizes. Only offered with a
+// virtual display, so a client never asks for a size that cannot follow.
+static void open_disp(MRDPSession* s)
+{
+	s->dispTried = YES;
+	DispServerContext* disp = disp_server_context_new(s->vcm);
+	if (!disp)
+		return;
+	disp->custom = (__bridge void*)s;
+	disp->rdpcontext = s->peer->context;
+	disp->MaxNumMonitors = 16;
+	disp->MaxMonitorAreaFactorA = MRDP_VDISPLAY_MAX_SIDE;
+	disp->MaxMonitorAreaFactorB = MRDP_VDISPLAY_MAX_SIDE;
+	disp->DispMonitorLayout = on_disp_layout;
+	if (disp->Open(disp) != CHANNEL_RC_OK)
+	{
+		MRDP_ERR("could not open the display control channel; the client cannot resize");
+		disp_server_context_free(disp);
+		return;
+	}
+	s->disp = disp;
+}
+
+// Peer thread: tells the input and pointer code where the display is now.
+static void update_geometry(MRDPSession* s)
+{
+	const CGRect bounds = CGDisplayBounds(s->display);
+	if (s->input)
+		mrdp_input_set_geometry(s->input, bounds, s->desktopWidth, s->desktopHeight);
+	if (s->cursor)
+		[s->cursor setDisplayBounds:bounds desktopWidth:s->desktopWidth desktopHeight:s->desktopHeight];
+}
+
+// Peer thread: follows the newest layout the client asked for, if any.
+static BOOL follow_layout(MRDPSession* s)
+{
+	if (!s->vdisplay || !s->graphicsStarted)
+		return YES;
+	const uint64_t start = mrdp_now_ns();
+	if (start - s->lastResizeNs < MRDP_RESIZE_GAP_NS)
+		return YES;
+	os_unfair_lock_lock(&s->layoutLock);
+	const BOOL pending = s->layoutPending;
+	UINT32 width = s->layoutWidth;
+	UINT32 height = s->layoutHeight;
+	const UINT32 scale = s->layoutScale;
+	s->layoutPending = NO;
+	os_unfair_lock_unlock(&s->layoutLock);
+	if (!pending)
+		return YES;
+
+	fit_size(&width, &height);
+	const BOOL hidpi = wants_hidpi(scale);
+	MRDPVirtualDisplay* vd = s->vdisplay;
+	if (width == s->desktopWidth && height == s->desktopHeight && hidpi == vd.hiDPI)
+		return YES;
+
+	dispatch_sync(s->encodeQueue, ^{
+		stop_pipeline(s);
+	});
+	__block BOOL resized = NO;
+	dispatch_sync(display_queue(), ^{
+		resized = [vd resizeToWidth:(int)width height:(int)height hiDPI:hidpi];
+	});
+	if (vd.pixelWidth >= MRDP_MIN_SIDE && vd.pixelHeight >= MRDP_MIN_SIDE)
+	{
+		s->desktopWidth = (UINT32)vd.pixelWidth & ~1u;
+		s->desktopHeight = (UINT32)vd.pixelHeight & ~1u;
+	}
+	rdpSettings* settings = s->peer->context->settings;
+	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, s->desktopWidth) ||
+	    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, s->desktopHeight))
+		return NO;
+	if (!create_surface(s))
+		return NO;
+	update_geometry(s);
+
+	__block BOOL started = NO;
+	dispatch_sync(s->encodeQueue, ^{
+		started = start_pipeline(s);
+	});
+	s->lastResizeNs = mrdp_now_ns();
+	MRDP_INFO("%s %ux%u%s for the client in %.0f ms", resized ? "resized to" : "kept",
+	          s->desktopWidth, s->desktopHeight, vd.hiDPI ? " (HiDPI)" : "",
+	          (double)(s->lastResizeNs - start) / 1e6);
+	if (!started)
+		MRDP_ERR("could not restart screen capture after resizing");
+	return started;
+}
+
+// ---------------------------------------------------------------------------
 // Peer thread: connection callbacks
 
 static BOOL context_new(freerdp_peer* client, rdpContext* context)
@@ -790,6 +1042,12 @@ static BOOL on_post_connect(freerdp_peer* client)
 		MRDP_ERR("the client does not support the graphics pipeline (RDP 8 or newer)");
 		return FALSE;
 	}
+
+	// With a virtual display the client gets the size it asked for.
+	if (s->config.virtualDisplay && !s->vdisplay)
+		create_virtual_display(s, freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
+		                       freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight),
+		                       freerdp_settings_get_uint32(settings, FreeRDP_DesktopScaleFactor));
 	return TRUE;
 }
 
@@ -803,11 +1061,11 @@ static BOOL on_activate(freerdp_peer* client)
 		bounds = s->source ? s->source.bounds : CGRectZero;
 	});
 	if (CGRectIsEmpty(bounds))
-		bounds = CGDisplayBounds(s->config.display);
+		bounds = CGDisplayBounds(s->display);
 
 	// The client may have asked for another size: make it take ours.
-	const UINT32 mrdp_desktop_width = (UINT32)s->config.desktopWidth;
-	const UINT32 mrdp_desktop_height = (UINT32)s->config.desktopHeight;
+	const UINT32 mrdp_desktop_width = s->desktopWidth;
+	const UINT32 mrdp_desktop_height = s->desktopHeight;
 	if (freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth) != mrdp_desktop_width ||
 	    freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight) != mrdp_desktop_height)
 	{
@@ -983,10 +1241,8 @@ static BOOL configure(freerdp_peer* client, MRDPSession* s)
 
 	if (!freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, 32) ||
 	    !freerdp_settings_set_uint32(settings, FreeRDP_MultifragMaxRequestSize, 0xFFFFFF) ||
-	    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth,
-	                                 (UINT32)s->config.desktopWidth) ||
-	    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight,
-	                                 (UINT32)s->config.desktopHeight))
+	    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, s->desktopWidth) ||
+	    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, s->desktopHeight))
 		return FALSE;
 
 	client->PostConnect = on_post_connect;
@@ -1017,6 +1273,13 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 		s->queueLock = OS_UNFAIR_LOCK_INIT;
 		s->encoded = [NSMutableArray new];
 		s->flowControl = YES;
+		s->layoutLock = OS_UNFAIR_LOCK_INIT;
+		s->display = config->display;
+		// The Mac's display size now (it may have changed since macrdp started).
+		int width = 0, height = 0;
+		mrdp_capture_size(s->display, config->maxWidth, &width, &height);
+		s->desktopWidth = (UINT32)(width > 0 ? width : config->desktopWidth);
+		s->desktopHeight = (UINT32)(height > 0 ? height : config->desktopHeight);
 		if (config->statsFile)
 		{
 			s->statsFile = fopen(config->statsFile, "a");
@@ -1101,6 +1364,11 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 					break;
 			}
 
+			if (s->activated && s->vdisplay && !s->dispTried &&
+			    WTSVirtualChannelManagerIsChannelJoined(s->vcm, DRDYNVC_SVC_CHANNEL_NAME) &&
+			    WTSVirtualChannelManagerGetDrdynvcState(s->vcm) == DRDYNVC_STATE_READY)
+				open_disp(s);
+
 			if (s->activated && !s->clipboardTried && !s->config.noClipboard &&
 			    WTSVirtualChannelManagerIsChannelJoined(s->vcm, CLIPRDR_SVC_CHANNEL_NAME))
 			{
@@ -1155,6 +1423,8 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 			}
 			blockedSince = 0;
 
+			if (!follow_layout(s))
+				break;
 			if (!send_encoded_frames(s))
 				break;
 			if (!send_cursor(s))
@@ -1170,6 +1440,13 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 		dispatch_sync(s->encodeQueue, ^{
 			stop_pipeline(s);
 		});
+		if (s->disp)
+		{
+			(void)s->disp->Close(s->disp);
+			disp_server_context_free(s->disp);
+			s->disp = NULL;
+		}
+		remove_virtual_display(s);
 		// Stop the pointer watch before its wake event is closed.
 		[s->cursor stop];
 		s->cursor = nil;

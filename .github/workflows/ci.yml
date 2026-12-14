@@ -130,6 +130,37 @@ jobs:
           fi
           sips -s format png out/client444.bmp --out out/client444.png >/dev/null 2>&1 || true
           exit $rc
+      - name: Connect with a virtual display and resize the client
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          mkdir -p out
+          ./build/macrdp --port 3392 --auth password --verbose --virtual-display --no-audio \
+            > out/server-resize.log 2>&1 &
+          echo $! > out/server-resize.pid
+          sleep 3
+          set +e
+          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 12 --min-frames 1 \
+            --resize 1600x900 --resize-at 4 --move-mouse --screenshot out/client-resize.bmp \
+            /v:127.0.0.1:3392 /u:runner /p:ci-secret /cert:ignore /sec:tls \
+            /size:1280x800 /dynamic-resolution /gfx:avc420 /log-level:WARN > out/client-resize.log 2>&1
+          rc=$?
+          cat out/client-resize.log
+          set -e
+          kill "$(cat out/server-resize.pid)" || true
+          sleep 2
+          echo "---- server log ----"
+          cat out/server-resize.log
+          if ! grep -q "virtual display .*1280x800" out/server-resize.log; then
+            echo "::error::the server did not give the client its own size"; rc=1
+          fi
+          if ! grep -q "resize to 1600x900: shown" out/client-resize.log; then
+            echo "::error::the client's resize was not followed"; rc=1
+          fi
+          echo "---- displays after the session ----"
+          system_profiler SPDisplaysDataType | sed -n '/Displays:/,$p' || true
+          sips -s format png out/client-resize.bmp --out out/client-resize.png >/dev/null 2>&1 || true
+          exit $rc
       - name: Upload test output
         if: always()
         uses: actions/upload-artifact@v4

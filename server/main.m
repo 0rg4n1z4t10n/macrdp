@@ -49,6 +49,8 @@ static void usage(const char* app)
 	        "  --no-audio        do not play the Mac's sound on the client\n"
 	        "  --avc444          full colour detail (sharper coloured text) for clients\n"
 	        "                    that support AVC444; uses about twice the encoder time\n"
+	        "  --virtual-display give the client a screen of its window's size, following\n"
+	        "                    its resizes; the Mac's screens mirror it while connected\n"
 	        "  --stats FILE      append per-frame timings (frame, encode, send, ack in ms)\n"
 	        "  --verbose         debug logging\n",
 	        app);
@@ -189,6 +191,7 @@ int main(int argc, char* argv[])
 			OPT_NO_CLIPBOARD,
 			OPT_NO_AUDIO,
 			OPT_AVC444,
+			OPT_VIRTUAL_DISPLAY,
 			OPT_VERBOSE,
 			OPT_HELP
 		};
@@ -207,6 +210,7 @@ int main(int argc, char* argv[])
 			{ "no-clipboard", no_argument, NULL, OPT_NO_CLIPBOARD },
 			{ "no-audio", no_argument, NULL, OPT_NO_AUDIO },
 			{ "avc444", no_argument, NULL, OPT_AVC444 },
+			{ "virtual-display", no_argument, NULL, OPT_VIRTUAL_DISPLAY },
 			{ "verbose", no_argument, NULL, OPT_VERBOSE },
 			{ "help", no_argument, NULL, OPT_HELP },
 			{ NULL, 0, NULL, 0 },
@@ -268,6 +272,9 @@ int main(int argc, char* argv[])
 					break;
 				case OPT_AVC444:
 					g_config.avc444 = true;
+					break;
+				case OPT_VIRTUAL_DISPLAY:
+					g_config.virtualDisplay = true;
 					break;
 				case OPT_VERBOSE:
 					mrdp_log_level = 2;

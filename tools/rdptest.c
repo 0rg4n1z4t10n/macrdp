@@ -4,7 +4,7 @@
 // counts the screen updates for a while and can save the last picture.
 // Based on FreeRDP's sample client (client/Sample, Apache License 2.0).
 //
-// Usage: rdptest [--seconds N] [--min-frames N] [--screenshot FILE.bmp]
+// Usage: rdptest [--seconds N] [--min-frames N] [--screenshot FILE.bmp] [--resize WxH[@scale]]
 //                [--move-mouse] [--latency FILE] <FreeRDP options, e.g. /v:host /u:user /p:pass>
 
 #include <stdio.h>
@@ -16,6 +16,7 @@
 #include <freerdp/client/channels.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/client/cmdline.h>
+#include <freerdp/client/disp.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/input.h>
@@ -223,8 +224,36 @@ static UINT clip_server_data_request(CliprdrClientContext* clip,
 	return rc;
 }
 
+// Display control: ask the server for another desktop size, as a client
+// does when its window is resized.
+static DispClientContext* g_disp;
+static UINT32 g_resizeW, g_resizeH, g_resizeScale = 100;
+static double g_resizeAt = 4;
+static double g_resizeSent;  // seconds since start, or 0
+static double g_resizeShown; // seconds since start, or 0
+static unsigned long g_paintsAfterResize;
+
+static BOOL send_resize(void)
+{
+	DISPLAY_CONTROL_MONITOR_LAYOUT m = { 0 };
+	m.Flags = DISPLAY_CONTROL_MONITOR_PRIMARY;
+	m.Width = g_resizeW;
+	m.Height = g_resizeH;
+	m.PhysicalWidth = g_resizeW * 254 / 960; // about 96 dpi, in mm
+	m.PhysicalHeight = g_resizeH * 254 / 960;
+	m.Orientation = ORIENTATION_LANDSCAPE;
+	m.DesktopScaleFactor = g_resizeScale;
+	m.DeviceScaleFactor = g_resizeScale >= 150 ? 180 : 100;
+	return g_disp->SendMonitorLayout(g_disp, 1, &m) == CHANNEL_RC_OK;
+}
+
 static void on_channel_connected(void* ctx, const ChannelConnectedEventArgs* e)
 {
+	if (strcmp(e->name, DISP_DVC_CHANNEL_NAME) == 0)
+	{
+		g_disp = (DispClientContext*)e->pInterface;
+		return;
+	}
 	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) != 0)
 		return;
 	CliprdrClientContext* clip = (CliprdrClientContext*)e->pInterface;
@@ -279,6 +308,12 @@ static BOOL on_end_paint(rdpContext* context)
 	if (tc->paints == 0)
 		tc->firstPaint = now_s() - g_start;
 	tc->paints++;
+	if (g_resizeSent > 0 && (UINT32)gdi->width == g_resizeW && (UINT32)gdi->height == g_resizeH)
+	{
+		if (g_resizeShown == 0)
+			g_resizeShown = now_s() - g_start;
+		g_paintsAfterResize++;
+	}
 	sample_latency(gdi);
 	return TRUE;
 }
@@ -432,6 +467,17 @@ int main(int argc, char* argv[])
 			latencyPath = argv[++i];
 		else if (strcmp(argv[i], "--clip-send") == 0 && i + 1 < argc)
 			g_clipSend = argv[++i];
+		else if (strcmp(argv[i], "--resize") == 0 && i + 1 < argc)
+		{
+			// WxH, or WxH@scale for a scale in percent
+			if (sscanf(argv[++i], "%ux%u@%u", &g_resizeW, &g_resizeH, &g_resizeScale) < 2)
+			{
+				fprintf(stderr, "rdptest: --resize takes WxH or WxH@scale\n");
+				return 2;
+			}
+		}
+		else if (strcmp(argv[i], "--resize-at") == 0 && i + 1 < argc)
+			g_resizeAt = atof(argv[++i]);
 		else
 			rest[nrest++] = argv[i];
 	}
@@ -502,6 +548,26 @@ int main(int argc, char* argv[])
 			break;
 		}
 
+		if (g_resizeW && g_resizeSent == 0 && t >= g_resizeAt)
+		{
+			if (!g_disp)
+			{
+				fprintf(stderr, "rdptest: the server offers no display control; cannot resize\n");
+				g_resizeSent = -1;
+			}
+			else if (send_resize())
+			{
+				g_resizeSent = t;
+				fprintf(stderr, "rdptest: asked for %ux%u at %u%% after %.1f s\n", g_resizeW,
+				        g_resizeH, g_resizeScale, t);
+			}
+			else
+			{
+				fprintf(stderr, "rdptest: sending the layout failed\n");
+				g_resizeSent = -1;
+			}
+		}
+
 		if (moveMouse && context->gdi && t - lastMove > 0.05)
 		{
 			lastMove = t;
@@ -548,12 +614,23 @@ int main(int argc, char* argv[])
 			        "(255 sharp, 0 blended)\n",
 			        detail);
 	}
+	if (g_resizeW)
+	{
+		if (g_resizeShown > 0)
+			fprintf(stderr, "rdptest: resize to %ux%u: shown after %.0f ms, %lu updates at that size\n",
+			        g_resizeW, g_resizeH, (g_resizeShown - g_resizeSent) * 1000, g_paintsAfterResize);
+		else
+			fprintf(stderr, "rdptest: resize to %ux%u: not shown (desktop %dx%d)\n", g_resizeW,
+			        g_resizeH, gdi ? gdi->width : 0, gdi ? gdi->height : 0);
+	}
 	if (screenshot && gdi)
 	{
 		if (save_bmp(gdi, screenshot))
 			fprintf(stderr, "rdptest: saved %s\n", screenshot);
 	}
 	rc = (tc->paints >= minFrames && variety > 1) ? 0 : 1;
+	if (g_resizeW && g_paintsAfterResize < 10)
+		rc = 1;
 	freerdp_disconnect(instance);
 
 done:
