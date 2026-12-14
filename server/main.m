@@ -19,6 +19,7 @@
 #include <winpr/winsock.h>
 #include <winpr/wtsapi.h>
 
+#import "app.h"
 #import "capture.h"
 #include "config.h"
 #include "input.h"
@@ -224,6 +225,8 @@ int main(int argc, char* argv[])
 		g_config.maxWidth = 0;
 		g_config.bitrateKbps = 0;
 		g_config.maxInflight = 2;
+		const bool appMode = mrdp_app_mode(argc);
+		mrdp_app_prepare(appMode, &g_config);
 
 		enum
 		{
@@ -415,6 +418,8 @@ int main(int argc, char* argv[])
 		if (!listener->Open(listener, bind, (UINT16)port))
 		{
 			MRDP_ERR("cannot listen on port %ld", port);
+			if (appMode)
+				mrdp_app_run(&g_config, port, false);
 			return 1;
 		}
 		MRDP_INFO("macrdp listening on port %ld, sharing display %u as %dx%d", port,
@@ -423,6 +428,12 @@ int main(int argc, char* argv[])
 		pthread_t thread;
 		if (pthread_create(&thread, NULL, listener_thread, listener) != 0)
 			return 1;
+		if (appMode)
+		{
+			// The app's run loop is the main thread's, as CFRunLoopRun below.
+			mrdp_app_run(&g_config, port, true);
+			return 0;
+		}
 	}
 	// A real run loop on the main thread, not dispatch_main(): CoreGraphics
 	// needs the main thread alive for virtual displays, and the run loop

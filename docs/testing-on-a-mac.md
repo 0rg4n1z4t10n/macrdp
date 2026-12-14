@@ -1,39 +1,63 @@
 # Trying macrdp on a real Mac
 
-CI runs on virtual Macs with no GPU display and no network between client and
-server, so it cannot say whether macrdp feels like Windows RDP on a real LAN.
-This is the test that can.
+CI runs on virtual Macs with the client and server on the same machine, so it
+cannot say whether macrdp feels like Windows RDP on a real network. This test can.
+Nothing needs building: download the app from the
+[Releases page](https://github.com/t0rr3sp3dr0/macrdp/releases).
 
-## 1. Build and start the server (on the Mac)
+It needs a Mac with Apple silicon and macOS 15 or later.
 
-```sh
-brew install cmake freerdp
-git clone https://github.com/t0rr3sp3dr0/macrdp && cd macrdp
-cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
-./build/macrdp --virtual-display --verbose --stats /tmp/macrdp-frames.csv
-```
+## 1. Install
 
-The first run asks for two permissions in System Settings > Privacy & Security:
-**Screen & System Audio Recording** and **Accessibility**, for the terminal you run it from.
-Start it again after granting them.
+1. Download `macrdp-<version>.dmg` from the newest release and open it.
+2. Drag **macrdp** onto **Applications**.
 
-Sign in with the Mac account's short name and password. For NLA, which Windows'
-own client prefers, use a separate password instead:
+## 2. First launch: what macOS will ask
 
-```sh
-MACRDP_PASSWORD='something long' ./build/macrdp --auth password --nla --virtual-display --verbose
-```
+macrdp is signed ad hoc, not with an Apple Developer ID, and not notarized, so
+macOS asks a few extra questions the first time.
 
-## 2. Connect (from another computer on the same network)
+1. **"macrdp" Not Opened.** Double-click macrdp in Applications. macOS says Apple
+   could not verify it. Click **Done** (not Move to Trash). Open **System Settings >
+   Privacy & Security**, scroll down to the message about macrdp, click **Open Anyway**,
+   and confirm with your password or Touch ID. Then open macrdp again and click **Open**.
+2. **Screen & System Audio Recording.** macOS asks whether macrdp may record the
+   screen and audio. Click **Open System Settings** and turn macrdp on. macOS may ask
+   to quit and reopen it: click **Quit & Reopen**.
+3. **Accessibility.** macOS asks whether macrdp may control the computer, which is how
+   the client's keyboard and mouse reach the Mac. Click **Open System Settings** and
+   turn macrdp on.
+4. **Incoming connections.** If the macOS firewall is on, it asks whether macrdp may
+   accept incoming network connections. Click **Allow**.
 
-- **Windows:** Remote Desktop Connection (`mstsc`), computer = the Mac's IP address.
-  Accept the certificate warning (macrdp makes its own certificate).
+macrdp then shows a screen icon in the menu bar. Its menu shows the address to
+connect to and whether both permissions are on. It needs no window and keeps
+running until you choose **Quit macrdp**.
+
+Each new version of the app is signed afresh, so macOS may ask for the two
+permissions again after an update. If macrdp shows as on in System Settings but
+the menu says it is not allowed, remove macrdp from that list with **−** and add it again.
+
+## 3. Connect from another computer on the same network
+
+Use the address from macrdp's menu, your Mac's short user name (also in the
+menu) and your Mac password.
+
+- **Windows:** Remote Desktop Connection (`mstsc`). Type the address, connect, and
+  accept the certificate warning (macrdp makes its own certificate). If Windows
+  insists on Network Level Authentication, see the last section.
 - **Mac:** Windows App (formerly Microsoft Remote Desktop) from the App Store.
-- **Linux:** `xfreerdp3 /v:IP /u:USER /dynamic-resolution /gfx:avc420`.
+- **Linux:** `xfreerdp3 /v:ADDRESS /u:USER /dynamic-resolution /gfx:avc420`.
 
-Try `--avc444` too if text in colour looks soft; it doubles the encoder work.
+Two settings in macrdp's menu apply to the next connection:
 
-## 3. What to compare with Windows RDP and Apple's Screen Sharing
+- **Resize the Mac's Screen to the Client Window:** gives the session a screen the size
+  of the client's window, which follows the window when you resize it. The Mac's own
+  screen mirrors it while you are connected and goes back when you disconnect.
+- **Full Colour Detail (AVC444):** sharper coloured text, for clients that support it,
+  at about twice the encoding work.
+
+## 4. What to compare with Windows RDP and Apple's Screen Sharing
 
 Do each with macrdp, then with Windows RDP to a Windows PC on the same network,
 and, if you like, with Screen Sharing in High Performance mode:
@@ -42,15 +66,30 @@ and, if you like, with Screen Sharing in High Performance mode:
 2. **Scrolling:** scroll a long web page quickly with a trackpad. Smooth, or jumpy?
 3. **Dragging:** drag a window around in circles. Does it follow the pointer?
 4. **Video:** play a YouTube video full screen. Smooth? How long until it is sharp?
-5. **Resizing:** resize the client window. How long until the Mac's screen matches?
+5. **Resizing:** with the resize setting on, resize the client window. How long
+   until the Mac's screen matches?
 6. **Many changes:** Mission Control, then switching Spaces.
 
-## 4. What to send back
+## 5. What to send back
 
 - Which of the six lagged or stuttered, and how it compared with Windows RDP.
-- The server's log lines that start with `sent` (frames per second, encode time,
-  and the time until the client acknowledged each frame) during the worst moment.
+- macrdp's log (menu > **Show Log**), or at least its lines containing `sent`
+  (frames per second, encode time, and the time until the client acknowledged each
+  frame) from the worst moment.
 - The Mac model, macOS version, client app, and whether the network was wired or Wi-Fi.
 
 For a precise latency figure, film both screens side by side with a phone's slow-motion
 camera while typing, and count frames between the key press showing on each.
+
+## Network Level Authentication
+
+Windows' client prefers Network Level Authentication (NLA). macrdp supports it only
+with a separate password for now, because NLA needs a hash of the password that
+macOS does not keep for its own accounts. That mode needs the Terminal:
+
+```sh
+MACRDP_PASSWORD='something long' /Applications/macrdp.app/Contents/MacOS/macrdp --auth password --nla
+```
+
+Quit the menu bar app first, since both use port 3389. Without NLA, Windows'
+Remote Desktop Connection still connects after its certificate warning.

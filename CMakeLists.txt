@@ -21,6 +21,7 @@ add_executable(macrdp
   server/input.m
   server/auth.m
   server/vdisplay.m
+  server/app.m
 )
 
 target_compile_options(macrdp PRIVATE -fobjc-arc -Wall -Wextra -Wno-unused-parameter

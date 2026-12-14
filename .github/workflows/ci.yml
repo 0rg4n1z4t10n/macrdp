@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [master]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -213,3 +214,64 @@ jobs:
           name: test-output-${{ matrix.os }}
           path: out/
           if-no-files-found: ignore
+  package:
+    # The app people install: built on the oldest macOS it supports.
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FreeRDP and dylibbundler
+        run: brew install freerdp dylibbundler
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+      - name: Make the app and the DMG
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version=${GITHUB_REF#refs/tags/v}; else version=0.0.0-${GITHUB_SHA::7}; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          tools/make-dmg.sh "$version" dist
+          ls -la dist
+      - name: The app loads nothing from Homebrew and signs in with NLA
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          mkdir -p out
+          DYLD_PRINT_LIBRARIES=1 dist/macrdp.app/Contents/MacOS/macrdp --port 3394 --auth password --nla \
+            --no-audio > out/app-cli.log 2>&1 &
+          pid=$!
+          sleep 4
+          set +e
+          perl -e 'alarm 40; exec @ARGV' ./build/rdptest --seconds 4 --min-frames 1 \
+            /v:127.0.0.1:3394 /u:runner /p:ci-secret /sec:nla /cert:ignore /gfx:avc420 /log-level:WARN
+          rc=$?
+          set -e
+          kill $pid || true
+          sleep 1
+          grep -v "dyld\[" out/app-cli.log | head -20
+          if grep "dyld\[" out/app-cli.log | grep -E "/(opt/homebrew|usr/local)/"; then
+            echo "::error::the app loaded libraries from Homebrew"; rc=1
+          fi
+          grep -q "logged in" out/app-cli.log || { echo "::error::no sign-in with the app's own libraries"; rc=1; }
+          exit $rc
+      - name: Opened from Finder, the app listens on 3389
+        run: |
+          open dist/macrdp.app
+          for i in $(seq 1 30); do nc -z 127.0.0.1 3389 && break; sleep 1; done
+          cat ~/Library/Logs/macrdp.log || true
+          nc -z 127.0.0.1 3389 || { echo "::error::the app is not listening"; exit 1; }
+          pkill -x macrdp || true
+      - name: Upload the DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: macrdp-dmg
+          path: dist/*.dmg
+      - name: Publish a release for a version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF#refs/tags/}" "dist/macrdp-$VERSION.dmg" \
+            --title "macrdp $VERSION" --notes-file docs/release-notes.md --prerelease
