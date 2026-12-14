@@ -57,3 +57,16 @@ target_link_libraries(capturebench PRIVATE
   "-framework IOSurface"
   "-framework ScreenCaptureKit"
 )
+
+# How AVC444's two pictures behave in one VideoToolbox session.
+add_executable(avc444probe tools/avc444probe.m)
+target_compile_options(avc444probe PRIVATE -fobjc-arc -Wall -Wno-unused-parameter)
+target_link_libraries(avc444probe PRIVATE
+  PkgConfig::FREERDP
+  "-framework Foundation"
+  "-framework CoreGraphics"
+  "-framework CoreText"
+  "-framework CoreMedia"
+  "-framework CoreVideo"
+  "-framework VideoToolbox"
+)

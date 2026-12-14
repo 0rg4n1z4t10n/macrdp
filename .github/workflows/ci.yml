@@ -35,6 +35,8 @@ jobs:
         run: perl -e 'alarm 180; exec @ARGV' .build/release/macrdp-probe
       - name: Capture latency benchmark
         run: perl -e 'alarm 120; exec @ARGV' ./build/capturebench --seconds 8 --fps 60
+      - name: AVC444 encoding probe
+        run: perl -e 'alarm 120; exec @ARGV' ./build/avc444probe
       - name: Connect a client
         env:
           MACRDP_PASSWORD: ci-secret
