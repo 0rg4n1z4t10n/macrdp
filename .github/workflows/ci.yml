@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: [master]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -230,7 +229,8 @@ jobs:
           cmake --build build -j
       - name: Make the app and the DMG
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version=${GITHUB_REF#refs/tags/v}; else version=0.0.0-${GITHUB_SHA::7}; fi
+          # A push to master builds the version in VERSION; anything else is a test build.
+          if [[ "$GITHUB_REF" == refs/heads/master ]]; then version=$(cat VERSION); else version=0.0.0-${GITHUB_SHA::7}; fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           tools/make-dmg.sh "$version" dist
           ls -la dist
@@ -268,10 +268,16 @@ jobs:
         with:
           name: macrdp-dmg
           path: dist/*.dmg
-      - name: Publish a release for a version tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      # The first master build of a new VERSION becomes its release; later builds of the
+      # same VERSION leave that release as it is, so bump VERSION to publish again.
+      - name: Publish a release for a new version
+        if: github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF#refs/tags/}" "dist/macrdp-$VERSION.dmg" \
-            --title "macrdp $VERSION" --notes-file docs/release-notes.md --prerelease
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "v$VERSION is already released"
+          else
+            gh release create "v$VERSION" "dist/macrdp-$VERSION.dmg" --target "$GITHUB_SHA" \
+              --title "macrdp $VERSION" --notes-file docs/release-notes.md --prerelease
+          fi
