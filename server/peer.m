@@ -823,9 +823,13 @@ static void fit_size(UINT32* width, UINT32* height)
 
 // HiDPI (macOS draws at twice the scale) when the client's own scale is
 // 150% or more.
+// Set once this Mac has turned down a HiDPI mode, so later resizes don't wait
+// for it again.
+static atomic_bool g_noHiDPI;
+
 static BOOL wants_hidpi(UINT32 scale)
 {
-	return scale >= 150;
+	return scale >= 150 && !atomic_load(&g_noHiDPI);
 }
 
 // Peer thread: gives the session a virtual display of the client's size.
@@ -847,10 +851,13 @@ static void create_virtual_display(MRDPSession* s, UINT32 width, UINT32 height, 
 		                                         hiDPI:hidpi
 		                                   refreshRate:s->config.fps];
 		if (!vd && hidpi)
+		{
+			atomic_store(&g_noHiDPI, true);
 			vd = [[MRDPVirtualDisplay alloc] initWithWidth:(int)width
 			                                        height:(int)height
 			                                         hiDPI:NO
 			                                   refreshRate:s->config.fps];
+		}
 		if (vd && ![vd mirrorOtherDisplays])
 		{
 			[vd invalidate];
@@ -973,6 +980,14 @@ static BOOL follow_layout(MRDPSession* s)
 	__block BOOL resized = NO;
 	dispatch_sync(display_queue(), ^{
 		resized = [vd resizeToWidth:(int)width height:(int)height hiDPI:hidpi];
+		if (!resized && hidpi)
+		{
+			// Some Macs (virtual machines among them) offer no HiDPI mode at
+			// this size; sharp text is not worth a failed resize.
+			MRDP_INFO("no HiDPI mode at %ux%u; using it at 1x", width, height);
+			atomic_store(&g_noHiDPI, true);
+			resized = [vd resizeToWidth:(int)width height:(int)height hiDPI:NO];
+		}
 	});
 	if (vd.pixelWidth >= MRDP_MIN_SIDE && vd.pixelHeight >= MRDP_MIN_SIDE)
 	{

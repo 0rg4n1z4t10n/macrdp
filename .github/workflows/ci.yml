@@ -65,7 +65,12 @@ jobs:
           # Clipboard both ways: the client offers text when it connects;
           # later the Mac copies text, which the client should receive.
           printf 'old Mac text' | pbcopy
-          (sleep 8; pbpaste > out/pasteboard-from-client.txt; printf 'copied on the Mac' | pbcopy) &
+          # Wait for the server to put the client's text on the pasteboard
+          # first; copying on the Mac while that write lands races with it.
+          (for i in $(seq 1 60); do
+             grep -q "characters from the client" out/server.log && break; sleep 0.5
+           done
+           sleep 1; pbpaste > out/pasteboard-from-client.txt; printf 'copied on the Mac' | pbcopy) &
           # Something to hear: the sound channel should carry it.
           (for i in 1 2 3 4 5 6; do afplay /System/Library/Sounds/Glass.aiff; done) > /dev/null 2>&1 &
           set +e

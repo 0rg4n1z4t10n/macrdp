@@ -130,7 +130,17 @@ static MRDPClipboard* clipboard_of(CliprdrServerContext* context)
 	list.common.msgType = CB_FORMAT_LIST;
 	list.numFormats = text ? 1 : 0;
 	list.formats = text ? &format : NULL;
-	MRDP_DBG("clipboard: announcing %s", text ? "text" : "no text");
+	if (text)
+		MRDP_DBG("clipboard: announcing text");
+	else
+	{
+		__block NSString* types = nil;
+		on_main_sync(^{
+			types = [NSPasteboard.generalPasteboard.types componentsJoinedByString:@", "];
+		});
+		MRDP_DBG("clipboard: announcing no text (pasteboard holds: %s)",
+		         types.length ? types.UTF8String : "nothing");
+	}
 	return _cliprdr->ServerFormatList(_cliprdr, &list);
 }
 

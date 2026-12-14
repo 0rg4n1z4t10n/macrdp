@@ -141,13 +141,25 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 	}
 
 	// macOS applies the mode asynchronously.
-	const CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 2.0;
+	// A new display can take a few seconds to come up at all (it showed no
+	// mode for over 2 s on a busy CI machine), so wait longer while it has
+	// none, and 2 s once it has one.
+	const CFAbsoluteTime begin = CFAbsoluteTimeGetCurrent();
+	CFAbsoluteTime deadline = begin + 2.0;
+	BOOL appeared = NO;
 	const int pointsWide = hiDPI ? width / 2 : width;
 	BOOL chose = NO;
 	int pw = 0, ph = 0;
 	for (;;)
 	{
 		current_pixels(_displayID, &pw, &ph);
+		if (!appeared && pw > 0)
+		{
+			appeared = YES;
+			deadline = CFAbsoluteTimeGetCurrent() + 2.0;
+		}
+		else if (!appeared)
+			deadline = begin + 8.0;
 		const BOOL rightPoints = (int)CGDisplayPixelsWide(_displayID) == pointsWide;
 		if (pw == width && ph == height && rightPoints)
 			break;
