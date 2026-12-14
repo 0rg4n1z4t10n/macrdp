@@ -12,6 +12,7 @@ add_executable(macrdp
   server/main.m
   server/peer.m
   server/capture.m
+  server/cursor.m
   server/encoder.m
   server/input.m
   server/auth.m
@@ -22,6 +23,7 @@ target_compile_options(macrdp PRIVATE -fobjc-arc -Wall -Wextra -Wno-unused-param
 target_link_libraries(macrdp PRIVATE
   PkgConfig::FREERDP
   "-framework Foundation"
+  "-framework AppKit"
   "-framework CoreGraphics"
   "-framework CoreMedia"
   "-framework CoreVideo"

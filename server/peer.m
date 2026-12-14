@@ -30,6 +30,7 @@
 #include <winpr/synch.h>
 
 #import "capture.h"
+#import "cursor.h"
 #import "encoder.h"
 #include "input.h"
 #include "log.h"
@@ -37,6 +38,10 @@
 #define MRDP_SURFACE_ID 1
 #define MRDP_STATS_INTERVAL_NS (5ull * 1000000000ull)
 #define MRDP_SENT_RING 256
+// The largest pointer a client must accept (MS-RDPBCGR 2.2.9.1.1.4.4).
+#define MRDP_POINTER_MAX 96
+// Server-side pointer moves are not sent while the client moves the mouse.
+#define MRDP_POINTER_QUIET_NS (500ull * 1000000ull)
 
 // Frame timing, kept from send until acknowledgement.
 typedef struct
@@ -68,6 +73,12 @@ typedef struct
 	mrdp_sent_frame sent[MRDP_SENT_RING];
 	mrdp_input* input;
 	FILE* statsFile;
+	MRDPCursor* cursor;
+	uint64_t cursorShapeSerial;
+	uint64_t cursorPositionSerial;
+	uint64_t lastClientMouseNs;
+	uint32_t pointerX; // where the client's pointer is, as far as we know
+	uint32_t pointerY;
 
 	// Statistics, peer thread only.
 	uint64_t statsStartNs;
@@ -479,6 +490,81 @@ static BOOL send_encoded_frames(MRDPSession* s)
 	return !stopped;
 }
 
+// Peer thread only. Converts a pointer image to a 32 bpp pointer: rows bottom
+// up, alpha in the colour data and an AND mask of zeros (MS-RDPBCGR 2.2.9.1.1.4.4).
+static BOOL send_pointer_shape(MRDPSession* s, MRDPCursorShape* shape)
+{
+	rdpPointerUpdate* pointer = s->peer->context->update->pointer;
+	const uint32_t w = shape.width;
+	const uint32_t h = shape.height;
+	const size_t xorStep = (size_t)w * 4; // always even
+	size_t andStep = (w + 7) / 8;
+	andStep += andStep % 2;
+
+	NSMutableData* xorMask = [NSMutableData dataWithLength:xorStep * h];
+	NSMutableData* andMask = [NSMutableData dataWithLength:andStep * h];
+	const uint8_t* src = shape.pixels.bytes;
+	uint8_t* dst = xorMask.mutableBytes;
+	for (uint32_t y = 0; y < h; y++)
+		memcpy(dst + (size_t)(h - 1 - y) * xorStep, src + (size_t)y * w * 4, (size_t)w * 4);
+
+	POINTER_NEW_UPDATE update = { 0 };
+	update.xorBpp = 32;
+	POINTER_COLOR_UPDATE* color = &update.colorPtrAttr;
+	color->cacheIndex = 0;
+	color->hotSpotX = (UINT16)shape.xHot;
+	color->hotSpotY = (UINT16)shape.yHot;
+	color->width = (UINT16)w;
+	color->height = (UINT16)h;
+	color->lengthXorMask = (UINT16)xorMask.length;
+	color->lengthAndMask = (UINT16)andMask.length;
+	color->xorMaskData = xorMask.mutableBytes;
+	color->andMaskData = andMask.mutableBytes;
+	if (!pointer->PointerNew(s->peer->context, &update))
+		return NO;
+	const POINTER_CACHED_UPDATE cached = { .cacheIndex = 0 };
+	return pointer->PointerCached(s->peer->context, &cached);
+}
+
+// Peer thread only. Sends pointer shape changes, and pointer moves made on
+// the Mac itself (by its own mouse or by an app) while the client's user is
+// not moving theirs.
+static BOOL send_cursor(MRDPSession* s)
+{
+	if (!s->cursor || !s->activated)
+		return YES;
+
+	MRDPCursorShape* shape = [s->cursor shapeNewerThan:&s->cursorShapeSerial];
+	if (shape)
+	{
+		if (!send_pointer_shape(s, shape))
+			return NO;
+		MRDP_DBG("pointer %ux%u, hot spot %u,%u", shape.width, shape.height, shape.xHot,
+		           shape.yHot);
+	}
+
+	uint32_t x = 0, y = 0;
+	if ([s->cursor positionNewerThan:&s->cursorPositionSerial x:&x y:&y])
+	{
+		const uint64_t now = mrdp_now_ns();
+		const BOOL quiet = now - s->lastClientMouseNs > MRDP_POINTER_QUIET_NS;
+		// One pixel of difference is rounding between points and pixels.
+		const BOOL moved = abs((int)x - (int)s->pointerX) > 1 || abs((int)y - (int)s->pointerY) > 1;
+		if (quiet && moved)
+		{
+			const POINTER_POSITION_UPDATE position = { .xPos = x, .yPos = y };
+			if (!s->peer->context->update->pointer->PointerPosition(s->peer->context, &position))
+				return NO;
+		}
+		if (quiet)
+		{
+			s->pointerX = x;
+			s->pointerY = y;
+		}
+	}
+	return YES;
+}
+
 static UINT on_caps_advertise(RdpgfxServerContext* gfx, const RDPGFX_CAPS_ADVERTISE_PDU* advertise)
 {
 	MRDPSession* s = (__bridge MRDPSession*)gfx->custom;
@@ -662,6 +748,28 @@ static BOOL on_activate(freerdp_peer* client)
 	else
 		mrdp_input_set_geometry(s->input, bounds, mrdp_desktop_width, mrdp_desktop_height);
 
+	if (freerdp_settings_get_uint32(settings, FreeRDP_PointerCacheSize) > 0)
+	{
+		if (!s->cursor)
+		{
+			HANDLE wake = s->frameEvent;
+			s->cursor = [[MRDPCursor alloc] initWithDisplayBounds:bounds
+			                                         desktopWidth:mrdp_desktop_width
+			                                        desktopHeight:mrdp_desktop_height
+			                                              maxSize:MRDP_POINTER_MAX
+			                                             onChange:^{
+				                                             (void)SetEvent(wake);
+			                                             }];
+		}
+		else
+			[s->cursor setDisplayBounds:bounds
+			               desktopWidth:mrdp_desktop_width
+			              desktopHeight:mrdp_desktop_height];
+		// A new activation resets the client's pointer cache.
+		s->cursorShapeSerial = 0;
+		s->cursorPositionSerial = 0;
+	}
+
 	s->activated = TRUE;
 	return start_graphics(s);
 }
@@ -693,6 +801,9 @@ static BOOL on_unicode(rdpInput* input, UINT16 flags, UINT16 code)
 static BOOL on_mouse(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	MRDPSession* s = session_of(input->context);
+	s->lastClientMouseNs = mrdp_now_ns();
+	s->pointerX = x;
+	s->pointerY = y;
 	if (s->input)
 		mrdp_input_mouse(s->input, flags, x, y);
 	return TRUE;
@@ -701,6 +812,9 @@ static BOOL on_mouse(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 static BOOL on_extended_mouse(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	MRDPSession* s = session_of(input->context);
+	s->lastClientMouseNs = mrdp_now_ns();
+	s->pointerX = x;
+	s->pointerY = y;
 	if (s->input)
 		mrdp_input_extended_mouse(s->input, flags, x, y);
 	return TRUE;
@@ -933,6 +1047,8 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 
 			if (!send_encoded_frames(s))
 				break;
+			if (!send_cursor(s))
+				break;
 
 			const uint64_t now = mrdp_now_ns();
 			if (s->graphicsStarted && now - s->statsStartNs >= MRDP_STATS_INTERVAL_NS)
@@ -944,6 +1060,9 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 		dispatch_sync(s->encodeQueue, ^{
 			stop_pipeline(s);
 		});
+		// Stop the pointer watch before its wake event is closed.
+		[s->cursor stop];
+		s->cursor = nil;
 		if (s->input)
 		{
 			mrdp_input_release_all(s->input);

@@ -18,6 +18,7 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/input.h>
+#include <freerdp/pointer.h>
 #include <winpr/synch.h>
 
 #include <fcntl.h>
@@ -83,6 +84,40 @@ static double now_s(void)
 
 static double g_start;
 
+// Pointer updates seen, to check that the server sends the pointer.
+static unsigned long g_pointerNew, g_pointerCached, g_pointerPosition;
+static unsigned g_pointerW, g_pointerH, g_pointerBpp, g_pointerOpaque;
+static pPointerNew g_origPointerNew;
+static pPointerCached g_origPointerCached;
+static pPointerPosition g_origPointerPosition;
+
+static BOOL on_pointer_new(rdpContext* context, const POINTER_NEW_UPDATE* p)
+{
+	g_pointerNew++;
+	g_pointerBpp = p->xorBpp;
+	g_pointerW = p->colorPtrAttr.width;
+	g_pointerH = p->colorPtrAttr.height;
+	g_pointerOpaque = 0;
+	if (p->xorBpp == 32 && p->colorPtrAttr.xorMaskData)
+	{
+		for (UINT32 i = 3; i < p->colorPtrAttr.lengthXorMask; i += 4)
+			g_pointerOpaque += p->colorPtrAttr.xorMaskData[i] > 128;
+	}
+	return g_origPointerNew ? g_origPointerNew(context, p) : TRUE;
+}
+
+static BOOL on_pointer_cached(rdpContext* context, const POINTER_CACHED_UPDATE* p)
+{
+	g_pointerCached++;
+	return g_origPointerCached ? g_origPointerCached(context, p) : TRUE;
+}
+
+static BOOL on_pointer_position(rdpContext* context, const POINTER_POSITION_UPDATE* p)
+{
+	g_pointerPosition++;
+	return g_origPointerPosition ? g_origPointerPosition(context, p) : TRUE;
+}
+
 static BOOL on_begin_paint(rdpContext* context)
 {
 	rdpGdi* gdi = context->gdi;
@@ -134,6 +169,12 @@ static BOOL on_post_connect(freerdp* instance)
 	update->BeginPaint = on_begin_paint;
 	update->EndPaint = on_end_paint;
 	update->DesktopResize = on_desktop_resize;
+	g_origPointerNew = update->pointer->PointerNew;
+	g_origPointerCached = update->pointer->PointerCached;
+	g_origPointerPosition = update->pointer->PointerPosition;
+	update->pointer->PointerNew = on_pointer_new;
+	update->pointer->PointerCached = on_pointer_cached;
+	update->pointer->PointerPosition = on_pointer_position;
 	return TRUE;
 }
 
@@ -331,6 +372,11 @@ int main(int argc, char* argv[])
 	        "desktop %dx%d, %u colour groups, %lu resizes\n",
 	        tc->paints, elapsed, elapsed > 0 ? (double)tc->paints / elapsed : 0.0, tc->firstPaint,
 	        gdi ? gdi->width : 0, gdi ? gdi->height : 0, variety, tc->resizes);
+	fprintf(stderr,
+	        "rdptest: pointer: %lu shapes (last %ux%u, %u bpp, %u opaque pixels), %lu cached, "
+	        "%lu moves\n",
+	        g_pointerNew, g_pointerW, g_pointerH, g_pointerBpp, g_pointerOpaque, g_pointerCached,
+	        g_pointerPosition);
 	if (g_nlatency > 0)
 	{
 		qsort(g_latency, g_nlatency, sizeof(double), cmp_double);
