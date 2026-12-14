@@ -745,14 +745,26 @@ static UINT on_caps_advertise(RdpgfxServerContext* gfx, const RDPGFX_CAPS_ADVERT
 
 	// Newest first. Every version from 10 on can do AVC420 unless the client
 	// says AVC is disabled; 8.1 needs the AVC420 flag. 8.0 has no H.264.
+	// 10.1 is left out: its capability data is 16 reserved bytes with no
+	// flags, which FreeRDP's server cannot confirm, and which cannot say
+	// that AVC is disabled.
 	static const UINT32 versions[] = { RDPGFX_CAPVERSION_107, RDPGFX_CAPVERSION_106,
 		                               RDPGFX_CAPVERSION_106_ERR, RDPGFX_CAPVERSION_105,
 		                               RDPGFX_CAPVERSION_104, RDPGFX_CAPVERSION_103,
-		                               RDPGFX_CAPVERSION_102, RDPGFX_CAPVERSION_101,
-		                               RDPGFX_CAPVERSION_10,  RDPGFX_CAPVERSION_81,
-		                               RDPGFX_CAPVERSION_8 };
+		                               RDPGFX_CAPVERSION_102, RDPGFX_CAPVERSION_10,
+		                               RDPGFX_CAPVERSION_81,  RDPGFX_CAPVERSION_8 };
 
-	for (size_t v = 0; v < ARRAYSIZE(versions); v++)
+	// A client that disables AVC in any version means it for all of them.
+	BOOL avcDisabled = NO;
+	for (UINT16 i = 0; i < advertise->capsSetCount; i++)
+	{
+		const RDPGFX_CAPSET* caps = &advertise->capsSets[i];
+		if (caps->version >= RDPGFX_CAPVERSION_10 && caps->version != RDPGFX_CAPVERSION_101 &&
+		    (caps->flags & RDPGFX_CAPS_FLAG_AVC_DISABLED))
+			avcDisabled = YES;
+	}
+
+	for (size_t v = 0; !avcDisabled && v < ARRAYSIZE(versions); v++)
 	{
 		for (UINT16 i = 0; i < advertise->capsSetCount; i++)
 		{
