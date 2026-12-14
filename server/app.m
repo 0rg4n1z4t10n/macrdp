@@ -176,7 +176,18 @@ static NSArray<NSString*>* addresses(void)
 		       action:@selector(openAccessibilitySettings:)];
 	}
 	if (!screen || !input)
+	{
+		// macrdp is signed ad hoc, so macOS ties each permission to one
+		// build: after an update, the old switch can show as on and still
+		// not count. Removing macrdp's entries lets it ask afresh.
+		NSMenuItem* fix = [self add:menu
+		                      title:@"    Already on? Clear macrdp's old permissions and ask again…"
+		                     action:@selector(resetPermissions:)];
+		fix.toolTip = @"After an update, macOS can show macrdp as allowed while the new version "
+		              @"is not. This removes macrdp's own entries from Screen Recording and "
+		              @"Accessibility, asks for both again and reopens macrdp.";
 		[menu addItem:NSMenuItem.separatorItem];
+	}
 	NSArray<NSString*>* ips = addresses();
 	if (!self.listening)
 		[self add:menu title:[NSString stringWithFormat:@"Not running: port %ld is in use", self.port] action:NULL];
@@ -249,6 +260,36 @@ static NSArray<NSString*>* addresses(void)
 {
 	[NSWorkspace.sharedWorkspace
 	    openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
+}
+
+// Removes this app's own Screen Recording and Accessibility entries, which
+// an earlier build left, then asks for both again and reopens macrdp.
+- (void)resetPermissions:(id)sender
+{
+	NSString* bundleId = NSBundle.mainBundle.bundleIdentifier;
+	if (!bundleId)
+		return;
+	for (NSString* service in @[ @"ScreenCapture", @"Accessibility" ])
+	{
+		NSTask* task = [NSTask new];
+		task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/tccutil"];
+		task.arguments = @[ @"reset", service, bundleId ];
+		if ([task launchAndReturnError:nil])
+			[task waitUntilExit];
+		MRDP_INFO("cleared macrdp's %s permission (tccutil exit %d)", service.UTF8String,
+		          task.terminationStatus);
+	}
+	CGRequestScreenCaptureAccess();
+	NSDictionary* prompt = @{ (__bridge NSString*)kAXTrustedCheckOptionPrompt : @YES };
+	AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)prompt);
+	NSAlert* alert = [NSAlert new];
+	alert.messageText = @"Turn macrdp on again";
+	alert.informativeText = @"Turn on macrdp in Screen & System Audio Recording and in "
+	                        @"Accessibility, then click Reopen.";
+	[alert addButtonWithTitle:@"Reopen macrdp"];
+	[NSApp activateIgnoringOtherApps:YES];
+	[alert runModal];
+	[self reopen:nil];
 }
 
 // Screen Recording given while running only counts after a restart.

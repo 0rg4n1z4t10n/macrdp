@@ -38,7 +38,9 @@ running until you choose **Quit macrdp**.
 
 Each new version of the app is signed afresh, so macOS may ask for the two
 permissions again after an update. If macrdp shows as on in System Settings but
-the menu says it is not allowed, remove macrdp from that list with **−** and add it again.
+the menu says it is not allowed, choose **Already on? Clear macrdp's old permissions and
+ask again…** in macrdp's menu, turn macrdp on in both lists when macOS asks, and click
+**Reopen macrdp**. (By hand: remove macrdp from each list with **−** and add it again.)
 
 ## 3. Connect from another computer on the same network
 
@@ -51,7 +53,7 @@ menu) and your Mac password.
 - **Mac:** Windows App (formerly Microsoft Remote Desktop) from the App Store.
 - **iPhone, iPad, Android:** Windows App. Add a user account with your Mac's short user
   name and password to the PC; without a user name macrdp turns the connection away.
-  These apps have no H.264 decoder, so macrdp sends RemoteFX to them instead, which
+  These apps have no H.264 decoder, so macrdp sends RemoteFX Progressive to them instead, which
   costs the Mac more processor time and the network more bandwidth.
 - **Linux:** `xfreerdp3 /v:ADDRESS /u:USER /dynamic-resolution /gfx:avc420`.
 

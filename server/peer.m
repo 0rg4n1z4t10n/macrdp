@@ -19,6 +19,7 @@
 #import <Foundation/Foundation.h>
 #include <os/lock.h>
 #include <math.h>
+#include <time.h>
 #include <stdatomic.h>
 
 #include <freerdp/channels/cliprdr.h>
@@ -58,6 +59,7 @@
 #define MRDP_MIN_SIDE 200
 // The largest picture H.264 decoders take: mstsc and most hardware decoders
 // refuse a side over 4096 x 2304 (level 5.1).
+#define MRDP_PROGRESSIVE_CONTEXT_ID 1
 #define MRDP_H264_MAX_WIDTH 4096
 #define MRDP_H264_MAX_HEIGHT 2304
 
@@ -452,6 +454,18 @@ static BOOL create_surface(MRDPSession* s)
 	return YES;
 }
 
+// The StartFrame timestamp is a packed time of day (MS-RDPEGFX 2.2.2.11):
+// milliseconds in bits 0-9, seconds 10-15, minutes 16-21, hours 22-31.
+static UINT32 gfx_timestamp(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	struct tm t;
+	localtime_r(&ts.tv_sec, &t);
+	return ((UINT32)t.tm_hour << 22) | ((UINT32)t.tm_min << 16) | ((UINT32)t.tm_sec << 10) |
+	       (UINT32)(ts.tv_nsec / 1000000);
+}
+
 static void request_keyframe(MRDPSession* s)
 {
 	dispatch_async(s->encodeQueue, ^{
@@ -572,7 +586,9 @@ static BOOL send_frame(MRDPSession* s, MRDPEncodedFrame* frame)
 	if (frame.remoteFX)
 	{
 		// The tiles' own positions say where they go on the surface.
-		cmd.codecId = RDPGFX_CODECID_CAVIDEO;
+		// Progressive goes in a WireToSurface2 PDU, with this context id.
+		cmd.codecId = frame.progressive ? RDPGFX_CODECID_CAPROGRESSIVE : RDPGFX_CODECID_CAVIDEO;
+		cmd.contextId = MRDP_PROGRESSIVE_CONTEXT_ID;
 		cmd.data = (BYTE*)frame.annexB.bytes;
 		cmd.length = (UINT32)frame.annexB.length;
 		cmd.extra = NULL;
@@ -598,7 +614,7 @@ static BOOL send_frame(MRDPSession* s, MRDPEncodedFrame* frame)
 		cmd.extra = &avc444;
 	}
 
-	const RDPGFX_START_FRAME_PDU start = { .timestamp = (UINT32)(mrdp_now_ns() / 1000000ull),
+	const RDPGFX_START_FRAME_PDU start = { .timestamp = gfx_timestamp(),
 		                                   .frameId = frameId };
 	const RDPGFX_END_FRAME_PDU end = { .frameId = frameId };
 
@@ -727,7 +743,7 @@ static UINT confirm_caps(MRDPSession* s, const RDPGFX_CAPSET* caps)
 		                        .flags = caps->flags };
 	const RDPGFX_CAPS_CONFIRM_PDU confirm = { .capsSet = &confirmed };
 	MRDP_INFO("graphics pipeline: version 0x%08x, flags 0x%08x, %s", confirmed.version,
-	          confirmed.flags, s->remoteFX ? "RemoteFX" : "H.264");
+	          confirmed.flags, s->remoteFX ? "RemoteFX Progressive" : "H.264");
 	const UINT rc = gfx->CapsConfirm(gfx, &confirm);
 	if (rc != CHANNEL_RC_OK)
 		return rc;
@@ -808,7 +824,7 @@ static UINT on_caps_advertise(RdpgfxServerContext* gfx, const RDPGFX_CAPS_ADVERT
 			{
 				s->remoteFX = YES;
 				s->avc444 = NO;
-				MRDP_INFO("the client takes no H.264; sending RemoteFX");
+				MRDP_INFO("the client takes no H.264; sending RemoteFX Progressive");
 			}
 			return confirm_caps(s, caps);
 		}

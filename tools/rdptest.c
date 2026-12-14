@@ -5,7 +5,11 @@
 // Based on FreeRDP's sample client (client/Sample, Apache License 2.0).
 //
 // Usage: rdptest [--seconds N] [--min-frames N] [--screenshot FILE.bmp] [--resize WxH[@scale]]
-//                [--move-mouse] [--latency FILE] <FreeRDP options, e.g. /v:host /u:user /p:pass>
+//                [--move-mouse] [--latency FILE] [--as-ios]
+//                <FreeRDP options, e.g. /v:host /u:user /p:pass>
+//
+// --as-ios offers the graphics capabilities Windows App 11.3 on iPhone offers
+// (no H.264) and fails if the server sends a codec that app cannot decode.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +21,7 @@
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/client/cmdline.h>
 #include <freerdp/client/disp.h>
+#include <freerdp/client/rdpgfx.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/input.h>
@@ -247,11 +252,90 @@ static BOOL send_resize(void)
 	return g_disp->SendMonitorLayout(g_disp, 1, &m) == CHANNEL_RC_OK;
 }
 
+// --as-ios: Windows App 11.3.6 on iOS 27 offers these graphics capability
+// sets (from its own log), and its build has decoders for these codecs only:
+// it has no RemoteFX (CAVIDEO) decoder, and its capabilities turn H.264 off.
+static BOOL g_asIOS;
+static unsigned long g_badCodec;
+static UINT16 g_badCodecId;
+static UINT16 g_lastCodecId = 0xFFFF;
+static pcRdpgfxCapsAdvertise g_origCapsAdvertise;
+static pcRdpgfxSurfaceCommand g_origSurfaceCommand;
+
+static const RDPGFX_CAPSET k_iosCaps[] = {
+	{ .version = 0x00080004, .length = 4, .flags = 0x02 },
+	{ .version = 0x00080105, .length = 4, .flags = 0x02 },
+	{ .version = 0x000a0002, .length = 4, .flags = 0x22 },
+	{ .version = 0x000a0200, .length = 4, .flags = 0x22 },
+	{ .version = 0x000a0301, .length = 4, .flags = 0x20 },
+	{ .version = 0x000a0400, .length = 4, .flags = 0x22 },
+	{ .version = 0x000b0101, .length = 4, .flags = 0x1a2 },
+	{ .version = 0x000b0300, .length = 4, .flags = 0x1a2 },
+};
+
+static BOOL ios_decodes(UINT16 codecId)
+{
+	switch (codecId)
+	{
+		case RDPGFX_CODECID_UNCOMPRESSED:
+		case RDPGFX_CODECID_CLEARCODEC:
+		case RDPGFX_CODECID_PLANAR:
+		case RDPGFX_CODECID_CAPROGRESSIVE:
+		case RDPGFX_CODECID_ALPHA:
+			return TRUE;
+		default:
+			return FALSE;
+	}
+}
+
+static UINT ios_caps_advertise(RdpgfxClientContext* context, const RDPGFX_CAPS_ADVERTISE_PDU* pdu)
+{
+	(void)pdu;
+	RDPGFX_CAPSET caps[ARRAYSIZE(k_iosCaps)];
+	memcpy(caps, k_iosCaps, sizeof(caps));
+	const RDPGFX_CAPS_ADVERTISE_PDU ios = { .capsSetCount = ARRAYSIZE(caps), .capsSets = caps };
+	fprintf(stderr, "rdptest: offering Windows App on iPhone's %zu graphics capability sets\n",
+	        ARRAYSIZE(caps));
+	return g_origCapsAdvertise(context, &ios);
+}
+
+static UINT ios_surface_command(RdpgfxClientContext* context, const RDPGFX_SURFACE_COMMAND* cmd)
+{
+	if (cmd->codecId != g_lastCodecId)
+	{
+		g_lastCodecId = cmd->codecId;
+		fprintf(stderr, "rdptest: server sends graphics codec 0x%04x\n", cmd->codecId);
+	}
+	if (!ios_decodes(cmd->codecId))
+	{
+		if (g_badCodec++ == 0)
+			fprintf(stderr,
+			        "rdptest: ERROR: the server sent codec 0x%04x, which Windows App on iPhone "
+			        "cannot decode (it disconnects with error 0x200d)\n",
+			        cmd->codecId);
+		g_badCodecId = cmd->codecId;
+	}
+	return g_origSurfaceCommand ? g_origSurfaceCommand(context, cmd) : CHANNEL_RC_OK;
+}
+
 static void on_channel_connected(void* ctx, const ChannelConnectedEventArgs* e)
 {
 	if (strcmp(e->name, DISP_DVC_CHANNEL_NAME) == 0)
 	{
 		g_disp = (DispClientContext*)e->pInterface;
+		return;
+	}
+	if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
+	{
+		RdpgfxClientContext* gfx = (RdpgfxClientContext*)e->pInterface;
+		if (g_asIOS && gfx)
+		{
+			// The library's own handlers are set by now (subscribed first).
+			g_origCapsAdvertise = gfx->CapsAdvertise;
+			gfx->CapsAdvertise = ios_caps_advertise;
+			g_origSurfaceCommand = gfx->SurfaceCommand;
+			gfx->SurfaceCommand = ios_surface_command;
+		}
 		return;
 	}
 	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) != 0)
@@ -461,6 +545,8 @@ int main(int argc, char* argv[])
 			minFrames = strtoul(argv[++i], NULL, 10);
 		else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc)
 			screenshot = argv[++i];
+		else if (strcmp(argv[i], "--as-ios") == 0)
+			g_asIOS = TRUE;
 		else if (strcmp(argv[i], "--move-mouse") == 0)
 			moveMouse = 1;
 		else if (strcmp(argv[i], "--latency") == 0 && i + 1 < argc)
@@ -633,6 +719,20 @@ int main(int argc, char* argv[])
 			fprintf(stderr, "rdptest: saved %s\n", screenshot);
 	}
 	rc = (tc->paints >= minFrames && variety > 1) ? 0 : 1;
+	if (g_asIOS)
+	{
+		if (g_badCodec)
+		{
+			fprintf(stderr, "rdptest: %lu updates used codecs Windows App on iPhone can't decode (last 0x%04x)\n",
+			        g_badCodec, g_badCodecId);
+			rc = 1;
+		}
+		if (!g_origCapsAdvertise)
+		{
+			fprintf(stderr, "rdptest: the graphics pipeline never opened\n");
+			rc = 1;
+		}
+	}
 	if (g_resizeW && g_paintsAfterResize < 10)
 		rc = 1;
 	freerdp_disconnect(instance);

@@ -1,8 +1,11 @@
-// macrdp: RemoteFX (RDPGFX CAVIDEO) encoding on the CPU.
+// macrdp: RemoteFX encoding on the CPU, as RDPGFX CAPROGRESSIVE (the default)
+// or CAVIDEO.
 
 #import "rfx.h"
 
 #include <freerdp/codec/color.h>
+#include <freerdp/codec/progressive.h>
+#include <freerdp/codec/region.h>
 #include <freerdp/codec/rfx.h>
 #include <winpr/stream.h>
 
@@ -15,6 +18,7 @@
 @interface MRDPRemoteFXEncoder ()
 {
 	RFX_CONTEXT *_rfx;
+	PROGRESSIVE_CONTEXT *_progressiveCtx;
 	dispatch_queue_t _queue;
 	CVPixelBufferRef _prev; // the last frame encoded, encoder queue only
 	BOOL _invalid;
@@ -25,12 +29,29 @@
 
 - (instancetype)initWithWidth:(int)width height:(int)height
 {
+	return [self initWithWidth:width height:height progressive:YES];
+}
+
+- (instancetype)initWithWidth:(int)width height:(int)height progressive:(BOOL)progressive
+{
 	if (!(self = [super init]))
 		return nil;
 	if (width <= 0 || height <= 0 || width > UINT16_MAX || height > UINT16_MAX)
 		return nil;
 	_width = width;
 	_height = height;
+	_progressive = progressive;
+	if (progressive)
+	{
+		// Every message carries its own sync and context blocks and whole
+		// ("simple") tiles, so the client needs no earlier state but the
+		// surface's tiles.
+		_progressiveCtx = progressive_context_new(TRUE);
+		if (!_progressiveCtx)
+			return nil;
+		_queue = dispatch_queue_create("macrdp.rfx", DISPATCH_QUEUE_SERIAL);
+		return self;
+	}
 	_rfx = rfx_context_new_ex(TRUE, 0);
 	if (!_rfx)
 		return nil;
@@ -50,6 +71,8 @@
 {
 	if (_rfx)
 		rfx_context_free(_rfx);
+	if (_progressiveCtx)
+		progressive_context_free(_progressiveCtx);
 	if (_prev)
 		CVPixelBufferRelease(_prev);
 }
@@ -61,7 +84,7 @@
 
 - (const char *)codecName
 {
-	return "RemoteFX";
+	return _progressive ? "RemoteFX Progressive" : "RemoteFX";
 }
 
 - (BOOL)encode:(CVPixelBufferRef)pixelBuffer captureNs:(uint64_t)captureNs keyframe:(BOOL)forceKeyframe
@@ -192,7 +215,8 @@ size_t mrdp_changed_tiles(const uint8_t *cur, size_t curStride, const uint8_t *p
 		count = 1;
 		// A full picture also carries the stream headers again, in case the
 		// client made a new surface (and a new decoder) since the last ones.
-		(void)rfx_context_reset(_rfx, (UINT32)_width, (UINT32)_height);
+		if (_rfx)
+			(void)rfx_context_reset(_rfx, (UINT32)_width, (UINT32)_height);
 	}
 
 	if (count == 0)
@@ -204,6 +228,44 @@ size_t mrdp_changed_tiles(const uint8_t *cur, size_t curStride, const uint8_t *p
 	}
 
 	MRDPEncodedFrame *out = nil;
+	if (_progressiveCtx)
+	{
+		REGION16 region;
+		region16_init(&region);
+		BOOL ok = YES;
+		for (size_t i = 0; i < count && ok; i++)
+		{
+			const RECTANGLE_16 r = { rects[i].x, rects[i].y, (UINT16)(rects[i].x + rects[i].width),
+				                     (UINT16)(rects[i].y + rects[i].height) };
+			ok = region16_union_rect(&region, &region, &r);
+		}
+		BYTE *data = NULL;
+		UINT32 length = 0;
+		const int rc = ok ? progressive_compress(_progressiveCtx, base, (UINT32)(stride * (size_t)_height),
+		                                         PIXEL_FORMAT_BGRX32, (UINT32)_width, (UINT32)_height,
+		                                         (UINT32)stride, &region, &data, &length)
+		                  : -1;
+		region16_uninit(&region);
+		if (rc > 0 && data && length)
+		{
+			out = [MRDPEncodedFrame new];
+			out.annexB = [NSData dataWithBytes:data length:length];
+			out.keyframe = keyframe;
+			out.remoteFX = YES;
+			out.progressive = YES;
+		}
+		else
+			MRDP_ERR("RemoteFX Progressive encoding failed (%d)", rc);
+		CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+		if (out)
+		{
+			CVPixelBufferRetain(pixelBuffer);
+			if (_prev)
+				CVPixelBufferRelease(_prev);
+			_prev = pixelBuffer;
+		}
+		return out;
+	}
 	wStream *s = Stream_New(NULL, 64 * 1024);
 	if (s && rfx_compose_message(_rfx, s, rects, count, base, (UINT32)_width, (UINT32)_height,
 	                             (UINT32)stride))

@@ -16,6 +16,8 @@
 @property(nonatomic) uint64_t convertNs;
 // The picture is RemoteFX (in annexB's place), not H.264.
 @property(nonatomic) BOOL remoteFX;
+// With remoteFX: the progressive form (CAPROGRESSIVE), else CAVIDEO.
+@property(nonatomic) BOOL progressive;
 @end
 
 // Called once for every submitted picture: with the encoded frame, or nil when

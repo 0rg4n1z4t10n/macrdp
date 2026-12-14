@@ -20,7 +20,7 @@ notarized, so the first launch needs System Settings > Privacy & Security > Open
 - The screen as H.264 (hardware VideoToolbox, low-latency mode), captured with ScreenCaptureKit.
   In CI, from the server drawing to the client showing it: about 25 to 35 ms at the median.
 - Optional full colour detail (AVC444v2, `--avc444`) for sharp coloured text.
-- RemoteFX for clients with no H.264, such as Windows App on iPhone, iPad and Android
+- RemoteFX Progressive for clients with no H.264, such as Windows App on iPhone, iPad and Android
   (encoded on the CPU, only the 64x64 tiles that changed).
 - The Mac's screen scaled down to the size the client asks for, and never past the
   4096x2304 that H.264 decoders accept.

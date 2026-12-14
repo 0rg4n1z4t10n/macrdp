@@ -135,24 +135,25 @@ jobs:
           fi
           sips -s format png out/client444.bmp --out out/client444.png >/dev/null 2>&1 || true
           exit $rc
-      - name: Connect without H.264 (RemoteFX, like Windows App on iPhone)
+      - name: Connect like Windows App on iPhone (no H.264)
         env:
           MACRDP_PASSWORD: ci-secret
         run: |
           mkdir -p out
-          ./build/macrdp --port 3395 --auth password --verbose --no-audio \
+          ./build/macrdp --port 3395 --auth password --verbose \
             > out/server-rfx.log 2>&1 &
           echo $! > out/server-rfx.pid
           sleep 3
           ./build/capturebench --animate-only 25 --shm /tmp/macrdp-latrfx > out/animate-rfx.log 2>&1 &
           sleep 2
           set +e
-          # /gfx:RFX offers the graphics pipeline with AVC disabled, as the
-          # mobile Windows App does; /size asks for a screen smaller than the Mac's.
-          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 15 --min-frames 1 \
+          # --as-ios offers exactly the graphics capabilities Windows App on
+          # iPhone offers (H.264 off) and fails on any codec it can't decode;
+          # /size is the size the iPhone asked for, and sound is on, as there.
+          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 15 --min-frames 1 --as-ios \
             --move-mouse --screenshot out/client-rfx.bmp --latency /tmp/macrdp-latrfx \
             /v:127.0.0.1:3395 /u:runner /p:ci-secret /cert:ignore /sec:tls \
-            /size:800x500 /gfx:RFX /log-level:WARN > out/client-rfx.log 2>&1
+            /size:952x482 /gfx:RFX /sound:sys:fake /log-level:WARN > out/client-rfx.log 2>&1
           rc=$?
           cat out/client-rfx.log
           set -e
@@ -160,11 +161,16 @@ jobs:
           sleep 1
           echo "---- server log ----"
           cat out/server-rfx.log
-          grep -q "sending RemoteFX" out/server-rfx.log || { echo "::error::the server did not fall back to RemoteFX"; rc=1; }
+          grep -q "sending RemoteFX Progressive" out/server-rfx.log || { echo "::error::the server did not fall back to RemoteFX Progressive"; rc=1; }
+          grep -q "offering Windows App on iPhone" out/client-rfx.log || { echo "::error::the client did not offer the iPhone's capabilities"; rc=1; }
+          grep -q "graphics codec 0x0009" out/client-rfx.log || { echo "::error::no RemoteFX Progressive updates reached the client"; rc=1; }
+          if grep -q "ERROR: the server sent codec" out/client-rfx.log; then
+            echo "::error::the server sent a codec Windows App on iPhone cannot decode"; rc=1
+          fi
           fitted=$(sed -n "s/.*screen at \([0-9]*x[0-9]*\).*/\1/p" out/server-rfx.log | head -1)
           echo "fitted to the client: ${fitted:-no}"
           if [ -z "$fitted" ] || ! grep -q "desktop $fitted," out/client-rfx.log; then
-            echo "::error::the client did not get the Mac's screen fitted to 800x500"; rc=1
+            echo "::error::the client did not get the Mac's screen fitted to 952x482"; rc=1
           fi
           sips -s format png out/client-rfx.bmp --out out/client-rfx.png >/dev/null 2>&1 || true
           exit $rc
