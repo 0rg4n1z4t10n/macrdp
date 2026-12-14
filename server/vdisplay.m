@@ -47,10 +47,18 @@
 static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 {
 	CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
-	*width = mode ? (int)CGDisplayModeGetPixelWidth(mode) : 0;
-	*height = mode ? (int)CGDisplayModeGetPixelHeight(mode) : 0;
 	if (mode)
+	{
+		*width = (int)CGDisplayModeGetPixelWidth(mode);
+		*height = (int)CGDisplayModeGetPixelHeight(mode);
 		CGDisplayModeRelease(mode);
+		return;
+	}
+	// Once the process has used ScreenCaptureKit, CoreGraphics gives no mode
+	// for a display added later, though the display is up and has its size;
+	// that size is in points, which are pixels unless it is HiDPI.
+	*width = CGDisplayIsOnline(display) ? (int)CGDisplayPixelsWide(display) : 0;
+	*height = CGDisplayIsOnline(display) ? (int)CGDisplayPixelsHigh(display) : 0;
 }
 
 @implementation MRDPVirtualDisplay

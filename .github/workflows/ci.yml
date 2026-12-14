@@ -138,7 +138,7 @@ jobs:
       - name: Virtual display variants
         continue-on-error: true
         run: |
-          for opts in "--quick" "--quick --appkit" "--quick --capture-first" "--quick --thread" \
+          for opts in "--quick" "--quick --appkit" "--capture-first" "--quick --thread" \
                       "--quick --appkit --capture-first --thread"; do
             echo "---- vdisplayprobe $opts"
             perl -e 'alarm 60; exec @ARGV' ./build/vdisplayprobe --verbose $opts || echo "exit $?"
