@@ -1,0 +1,40 @@
+cmake_minimum_required(VERSION 3.20)
+project(macrdp LANGUAGES C OBJC)
+
+set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Oldest macOS supported")
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_OBJC_STANDARD 11)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(FREERDP REQUIRED IMPORTED_TARGET freerdp3 freerdp-server3 winpr3)
+
+add_executable(macrdp
+  server/main.m
+  server/peer.m
+  server/capture.m
+  server/encoder.m
+  server/input.m
+  server/auth.m
+)
+
+target_compile_options(macrdp PRIVATE -fobjc-arc -Wall -Wextra -Wno-unused-parameter
+  -Wno-unused-result)
+target_link_libraries(macrdp PRIVATE
+  PkgConfig::FREERDP
+  "-framework Foundation"
+  "-framework CoreGraphics"
+  "-framework CoreMedia"
+  "-framework CoreVideo"
+  "-framework VideoToolbox"
+  "-framework ScreenCaptureKit"
+  "-framework ApplicationServices"
+  "-framework OpenDirectory"
+)
+
+install(TARGETS macrdp RUNTIME DESTINATION bin)
+
+# Headless test client used by CI.
+pkg_check_modules(FREERDP_CLIENT REQUIRED IMPORTED_TARGET freerdp-client3 freerdp3 winpr3)
+add_executable(rdptest tools/rdptest.c)
+target_compile_options(rdptest PRIVATE -Wall -Wno-unused-parameter)
+target_link_libraries(rdptest PRIVATE PkgConfig::FREERDP_CLIENT)

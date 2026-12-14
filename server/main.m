@@ -1,0 +1,323 @@
+// macrdp: RDP server for macOS.
+
+#import <Foundation/Foundation.h>
+
+#include <getopt.h>
+#include <pthread.h>
+#include <spawn.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <freerdp/freerdp.h>
+#include <freerdp/listener.h>
+#include <freerdp/channels/wtsvc.h>
+#include <winpr/ssl.h>
+#include <winpr/winsock.h>
+#include <winpr/wtsapi.h>
+
+#import "capture.h"
+#include "config.h"
+#include "input.h"
+#include "log.h"
+#include "peer.h"
+
+extern char** environ;
+
+int mrdp_log_level = 1;
+
+static mrdp_config g_config;
+
+static void usage(const char* app)
+{
+	fprintf(stderr,
+	        "Usage: %s [options]\n"
+	        "  --port N          TCP port to listen on (default 3389)\n"
+	        "  --bind ADDR       address to listen on (default all)\n"
+	        "  --cert FILE       TLS certificate (PEM); generated if not given\n"
+	        "  --key FILE        TLS private key (PEM)\n"
+	        "  --auth MODE       system (default): the macOS password of this user\n"
+	        "                    password: the MACRDP_PASSWORD environment variable\n"
+	        "                    none: no password (testing only)\n"
+	        "  --display ID      display to share (default: main display)\n"
+	        "  --fps N           frames per second (default 60)\n"
+	        "  --max-width N     scale wider screens down to this width (default: native)\n"
+	        "  --bitrate KBPS    video bit rate (default: from the resolution)\n"
+	        "  --inflight N      frames sent ahead of the client's acknowledgement (default 2)\n"
+	        "  --stats FILE      append per-frame timings (frame, encode, send, ack in ms)\n"
+	        "  --verbose         debug logging\n",
+	        app);
+}
+
+static int run(const char* path, char* const argv[])
+{
+	pid_t pid = 0;
+	if (posix_spawn(&pid, path, NULL, NULL, argv, environ) != 0)
+		return -1;
+	int status = 0;
+	if (waitpid(pid, &status, 0) < 0)
+		return -1;
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+// Makes a self-signed certificate in ~/Library/Application Support/macrdp the
+// first time, and reuses it afterwards so clients can remember it.
+static BOOL ensure_certificate(char** certFile, char** keyFile)
+{
+	NSString* dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/macrdp"];
+	if (![[NSFileManager defaultManager] createDirectoryAtPath:dir
+	                               withIntermediateDirectories:YES
+	                                                attributes:@{ NSFilePosixPermissions : @0700 }
+	                                                     error:nil])
+		return NO;
+
+	NSString* cert = [dir stringByAppendingPathComponent:@"server.crt"];
+	NSString* key = [dir stringByAppendingPathComponent:@"server.key"];
+	*certFile = strdup(cert.fileSystemRepresentation);
+	*keyFile = strdup(key.fileSystemRepresentation);
+
+	NSFileManager* fm = [NSFileManager defaultManager];
+	if ([fm fileExistsAtPath:cert] && [fm fileExistsAtPath:key])
+		return YES;
+
+	char host[256] = "macrdp";
+	gethostname(host, sizeof(host) - 1);
+	char subject[300];
+	snprintf(subject, sizeof(subject), "/CN=%s", host);
+
+	MRDP_INFO("creating a self-signed certificate in %s", dir.fileSystemRepresentation);
+	char* const args[] = { "openssl", "req",     "-x509",       "-newkey", "rsa:2048",
+		                   "-nodes",  "-sha256", "-days",       "3650",    "-subj",
+		                   subject,   "-keyout", *keyFile,      "-out",    *certFile,
+		                   NULL };
+	if (run("/usr/bin/openssl", args) != 0)
+	{
+		MRDP_ERR("openssl could not create the certificate");
+		return NO;
+	}
+	chmod(*keyFile, 0600);
+	return YES;
+}
+
+static void* peer_thread(void* arg)
+{
+	pthread_setname_np("macrdp.peer");
+	mrdp_peer_run((freerdp_peer*)arg, &g_config);
+	return NULL;
+}
+
+static BOOL accept_peer(freerdp_listener* listener, freerdp_peer* client)
+{
+	(void)listener;
+	pthread_t thread;
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	const int rc = pthread_create(&thread, &attr, peer_thread, client);
+	pthread_attr_destroy(&attr);
+	return rc == 0;
+}
+
+static void* listener_thread(void* arg)
+{
+	pthread_setname_np("macrdp.listener");
+	freerdp_listener* listener = arg;
+	for (;;)
+	{
+		HANDLE handles[32] = { 0 };
+		const DWORD count = listener->GetEventHandles(listener, handles, 32);
+		if (count == 0)
+		{
+			MRDP_ERR("listener has no event handles");
+			break;
+		}
+		if (WaitForMultipleObjects(count, handles, FALSE, INFINITE) == WAIT_FAILED)
+		{
+			MRDP_ERR("waiting for connections failed");
+			break;
+		}
+		if (!listener->CheckFileDescriptor(listener))
+		{
+			MRDP_ERR("accepting a connection failed");
+			break;
+		}
+	}
+	listener->Close(listener);
+	exit(1);
+	return NULL;
+}
+
+int main(int argc, char* argv[])
+{
+	@autoreleasepool
+	{
+		long port = 3389;
+		const char* bind = NULL;
+		char* certFile = NULL;
+		char* keyFile = NULL;
+
+		g_config.auth = MRDP_AUTH_SYSTEM;
+		g_config.display = CGMainDisplayID();
+		g_config.fps = 60;
+		g_config.maxWidth = 0;
+		g_config.bitrateKbps = 0;
+		g_config.maxInflight = 2;
+
+		enum
+		{
+			OPT_PORT = 1,
+			OPT_BIND,
+			OPT_CERT,
+			OPT_KEY,
+			OPT_AUTH,
+			OPT_DISPLAY,
+			OPT_FPS,
+			OPT_MAX_WIDTH,
+			OPT_BITRATE,
+			OPT_INFLIGHT,
+			OPT_STATS,
+			OPT_VERBOSE,
+			OPT_HELP
+		};
+		static const struct option options[] = {
+			{ "port", required_argument, NULL, OPT_PORT },
+			{ "bind", required_argument, NULL, OPT_BIND },
+			{ "cert", required_argument, NULL, OPT_CERT },
+			{ "key", required_argument, NULL, OPT_KEY },
+			{ "auth", required_argument, NULL, OPT_AUTH },
+			{ "display", required_argument, NULL, OPT_DISPLAY },
+			{ "fps", required_argument, NULL, OPT_FPS },
+			{ "max-width", required_argument, NULL, OPT_MAX_WIDTH },
+			{ "bitrate", required_argument, NULL, OPT_BITRATE },
+			{ "inflight", required_argument, NULL, OPT_INFLIGHT },
+			{ "stats", required_argument, NULL, OPT_STATS },
+			{ "verbose", no_argument, NULL, OPT_VERBOSE },
+			{ "help", no_argument, NULL, OPT_HELP },
+			{ NULL, 0, NULL, 0 },
+		};
+
+		int opt;
+		while ((opt = getopt_long(argc, argv, "", options, NULL)) != -1)
+		{
+			switch (opt)
+			{
+				case OPT_PORT:
+					port = strtol(optarg, NULL, 10);
+					break;
+				case OPT_BIND:
+					bind = optarg;
+					break;
+				case OPT_CERT:
+					certFile = strdup(optarg);
+					break;
+				case OPT_KEY:
+					keyFile = strdup(optarg);
+					break;
+				case OPT_AUTH:
+					if (strcmp(optarg, "system") == 0)
+						g_config.auth = MRDP_AUTH_SYSTEM;
+					else if (strcmp(optarg, "password") == 0)
+						g_config.auth = MRDP_AUTH_PASSWORD;
+					else if (strcmp(optarg, "none") == 0)
+						g_config.auth = MRDP_AUTH_NONE;
+					else
+					{
+						usage(argv[0]);
+						return 2;
+					}
+					break;
+				case OPT_DISPLAY:
+					g_config.display = (CGDirectDisplayID)strtoul(optarg, NULL, 10);
+					break;
+				case OPT_FPS:
+					g_config.fps = (int)strtol(optarg, NULL, 10);
+					break;
+				case OPT_MAX_WIDTH:
+					g_config.maxWidth = (int)strtol(optarg, NULL, 10);
+					break;
+				case OPT_BITRATE:
+					g_config.bitrateKbps = (int)strtol(optarg, NULL, 10);
+					break;
+				case OPT_INFLIGHT:
+					g_config.maxInflight = (int)strtol(optarg, NULL, 10);
+					break;
+				case OPT_STATS:
+					g_config.statsFile = optarg;
+					break;
+				case OPT_VERBOSE:
+					mrdp_log_level = 2;
+					break;
+				default:
+					usage(argv[0]);
+					return opt == OPT_HELP ? 0 : 2;
+			}
+		}
+
+		if (port < 1 || port > 65535 || g_config.fps < 1 || g_config.fps > 240 ||
+		    g_config.maxInflight < 1)
+		{
+			usage(argv[0]);
+			return 2;
+		}
+		if ((certFile == NULL) != (keyFile == NULL))
+		{
+			MRDP_ERR("--cert and --key go together");
+			return 2;
+		}
+		if (g_config.auth == MRDP_AUTH_PASSWORD && !getenv("MACRDP_PASSWORD"))
+		{
+			MRDP_ERR("--auth password needs the MACRDP_PASSWORD environment variable");
+			return 2;
+		}
+		if (g_config.auth == MRDP_AUTH_NONE)
+			MRDP_ERR("warning: anyone who can reach port %ld can control this Mac", port);
+
+		if (!certFile && !ensure_certificate(&certFile, &keyFile))
+			return 1;
+		g_config.certFile = certFile;
+		g_config.keyFile = keyFile;
+
+		mrdp_capture_size(g_config.display, g_config.maxWidth, &g_config.desktopWidth,
+		                  &g_config.desktopHeight);
+		if (g_config.desktopWidth <= 0 || g_config.desktopHeight <= 0)
+		{
+			MRDP_ERR("display %u not found", g_config.display);
+			return 1;
+		}
+
+		if (!mrdp_capture_has_access())
+		{
+			MRDP_ERR("macrdp needs Screen Recording permission (System Settings > Privacy & "
+			         "Security > Screen & System Audio Recording)");
+			CGRequestScreenCaptureAccess();
+		}
+		if (!mrdp_input_has_access())
+			MRDP_ERR("macrdp needs Accessibility permission to control the keyboard and mouse "
+			         "(System Settings > Privacy & Security > Accessibility)");
+
+		if (!WTSRegisterWtsApiFunctionTable(FreeRDP_InitWtsApi()))
+			return 1;
+		if (!winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT))
+			return 1;
+		WSADATA wsaData;
+		if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0)
+			return 1;
+
+		freerdp_listener* listener = freerdp_listener_new();
+		if (!listener)
+			return 1;
+		listener->PeerAccepted = accept_peer;
+		if (!listener->Open(listener, bind, (UINT16)port))
+		{
+			MRDP_ERR("cannot listen on port %ld", port);
+			return 1;
+		}
+		MRDP_INFO("macrdp listening on port %ld, sharing display %u as %dx%d", port,
+		          g_config.display, g_config.desktopWidth, g_config.desktopHeight);
+
+		pthread_t thread;
+		if (pthread_create(&thread, NULL, listener_thread, listener) != 0)
+			return 1;
+	}
+	dispatch_main();
+}

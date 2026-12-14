@@ -1,0 +1,21 @@
+// macrdp: server configuration.
+#pragma once
+
+#include <CoreGraphics/CoreGraphics.h>
+
+#include "auth.h"
+
+typedef struct
+{
+	const char* certFile;
+	const char* keyFile;
+	mrdp_auth_mode auth;
+	CGDirectDisplayID display;
+	int fps;         // capture and encode rate
+	int maxWidth;    // scale wider displays down to this width, 0 for native
+	int bitrateKbps; // 0 picks one from the resolution
+	int desktopWidth; // the RDP desktop size, which is the capture size
+	int desktopHeight;
+	int maxInflight; // frames sent but not yet acknowledged by the client
+	const char* statsFile; // append per-frame timings here (for tests), or NULL
+} mrdp_config;

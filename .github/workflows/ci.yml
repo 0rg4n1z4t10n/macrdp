@@ -13,7 +13,7 @@ jobs:
       matrix:
         os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
@@ -21,7 +21,52 @@ jobs:
           sw_vers
           xcodebuild -version
           swift --version
-      - name: Build
+      - name: Install FreeRDP
+        run: |
+          brew install freerdp
+          ls "$(brew --prefix freerdp)/bin"
+      - name: Build probe
         run: swift build -c release
+      - name: Build server
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 3
       - name: Probe capture and encoder
         run: perl -e 'alarm 180; exec @ARGV' .build/release/macrdp-probe
+      - name: Connect a client
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          mkdir -p out
+          ./build/macrdp --port 3390 --auth password --stats out/frames.csv \
+            > out/server.log 2>&1 &
+          echo $! > out/server.pid
+          sleep 3
+          # Something moving on screen for the test to watch.
+          (for i in $(seq 1 40); do open -g "x-apple.systempreferences:"; sleep 0.25; osascript -e 'tell application "System Settings" to quit' >/dev/null 2>&1; sleep 0.25; done) &
+          set +e
+          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 20 --min-frames 1 \
+            --move-mouse --screenshot out/client.bmp \
+            /v:127.0.0.1:3390 /u:runner /p:ci-secret /cert:ignore /sec:tls \
+            /gfx:avc420 /log-level:WARN
+          rc=$?
+          set -e
+          kill "$(cat out/server.pid)" || true
+          sleep 1
+          echo "---- server log ----"
+          cat out/server.log
+          echo "---- frame timings (frame, encode ms, send ms, ack ms) ----"
+          head -5 out/frames.csv || true
+          if [ -s out/frames.csv ]; then
+            awk -F, '{e+=$2; s+=$3; a+=$4; n++} END {if (n) printf "frames %d: avg encode %.1f ms, send %.1f ms, ack %.1f ms\n", n, e/n, s/n, a/n}' out/frames.csv
+          fi
+          sips -s format png out/client.bmp --out out/client.png >/dev/null 2>&1 || true
+          screencapture -x out/server-screen.png || true
+          exit $rc
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output-${{ matrix.os }}
+          path: out/
+          if-no-files-found: ignore
