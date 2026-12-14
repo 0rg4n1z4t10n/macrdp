@@ -191,6 +191,14 @@ int main(int argc, char** argv)
 		usleep(500000);
 		list_displays("mirrored");
 		failures += check(capture_once(vd.displayID, &w, &h), "capture while mirrored");
+		t = now_ms();
+		const BOOL resizedMirrored = [vd resizeToWidth:1600 height:900 hiDPI:NO];
+		printf("vdisplayprobe: resize to 1600x900 while mirrored took %.0f ms, shows %dx%d\n",
+		       now_ms() - t, vd.pixelWidth, vd.pixelHeight);
+		failures += check(resizedMirrored, "resize while mirrored");
+		failures += check(capture_once(vd.displayID, &w, &h) && w == 1600 && h == 900,
+		                  "capture at 1600x900 while mirrored");
+		list_displays("mirrored, resized");
 
 		t = now_ms();
 		[vd invalidate];

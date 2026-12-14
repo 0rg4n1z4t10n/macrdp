@@ -125,6 +125,18 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 
 - (BOOL)resizeToWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI
 {
+	// While other screens mirror it, the display keeps its size (the mirror
+	// set did not follow a new mode in CI), so mirroring stops for the change.
+	const BOOL wasMirrored = _mirrored.count > 0;
+	[self stopMirroring];
+	const BOOL ok = [self applyWidth:width height:height hiDPI:hiDPI];
+	if (wasMirrored)
+		[self mirrorOtherDisplays];
+	return ok;
+}
+
+- (BOOL)applyWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI
+{
 	if (!_display)
 		return NO;
 	width &= ~1;
@@ -265,19 +277,23 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 	return YES;
 }
 
+- (void)stopMirroring
+{
+	if (!_mirrored.count)
+		return;
+	CGDisplayConfigRef config = NULL;
+	if (CGBeginDisplayConfiguration(&config) == kCGErrorSuccess)
+	{
+		for (NSNumber *d in _mirrored)
+			CGConfigureDisplayMirrorOfDisplay(config, d.unsignedIntValue, kCGNullDirectDisplay);
+		CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly);
+	}
+	_mirrored = nil;
+}
+
 - (void)invalidate
 {
-	if (_mirrored.count)
-	{
-		CGDisplayConfigRef config = NULL;
-		if (CGBeginDisplayConfiguration(&config) == kCGErrorSuccess)
-		{
-			for (NSNumber *d in _mirrored)
-				CGConfigureDisplayMirrorOfDisplay(config, d.unsignedIntValue, kCGNullDirectDisplay);
-			CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly);
-		}
-		_mirrored = nil;
-	}
+	[self stopMirroring];
 	_display = nil;
 }
 
