@@ -78,6 +78,7 @@ add_executable(vdisplayprobe tools/vdisplayprobe.m server/vdisplay.m)
 target_include_directories(vdisplayprobe PRIVATE server)
 target_compile_options(vdisplayprobe PRIVATE -fobjc-arc -Wall -Wno-unused-parameter)
 target_link_libraries(vdisplayprobe PRIVATE
+  "-framework AppKit"
   "-framework Foundation"
   "-framework CoreGraphics"
   "-framework ScreenCaptureKit"

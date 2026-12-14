@@ -135,6 +135,14 @@ jobs:
           fi
           sips -s format png out/client444.bmp --out out/client444.png >/dev/null 2>&1 || true
           exit $rc
+      - name: Virtual display variants
+        continue-on-error: true
+        run: |
+          for opts in "--quick" "--quick --appkit" "--quick --capture-first" "--quick --thread" \
+                      "--quick --appkit --capture-first --thread"; do
+            echo "---- vdisplayprobe $opts"
+            perl -e 'alarm 60; exec @ARGV' ./build/vdisplayprobe --verbose $opts || echo "exit $?"
+          done
       - name: Connect with a virtual display and resize the client
         env:
           MACRDP_PASSWORD: ci-secret

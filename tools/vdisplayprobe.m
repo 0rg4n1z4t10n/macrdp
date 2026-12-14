@@ -2,9 +2,19 @@
 // creating it, changing its size (with and without HiDPI), mirroring the
 // other screens to it, and capturing it with ScreenCaptureKit. Prints how
 // long each change takes.
+//
+// Options, to find what stops a virtual display from coming up in a process:
+//   --quick          only create, capture and remove it
+//   --appkit         use the pasteboard first, as macrdp does, so AppKit is loaded
+//   --capture-first  capture the main display before making it
+//   --thread         make it from a thread other than the main one
+//   --verbose        debug messages
+#import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
+#include <pthread.h>
+#include <string.h>
 #include <time.h>
 
 #import "vdisplay.h"
@@ -81,17 +91,57 @@ static int check(BOOL ok, const char* what)
 	return ok ? 0 : 1;
 }
 
-int main(void)
+static void* create_on_thread(void* out)
 {
 	@autoreleasepool
 	{
+		*(void**)out = (__bridge_retained void*)[[MRDPVirtualDisplay alloc] initWithWidth:1280
+		                                                                           height:800
+		                                                                            hiDPI:NO
+		                                                                      refreshRate:60];
+	}
+	return NULL;
+}
+
+int main(int argc, char** argv)
+{
+	@autoreleasepool
+	{
+		BOOL quick = NO, appkit = NO, captureFirst = NO, thread = NO;
+		for (int i = 1; i < argc; i++)
+		{
+			if (!strcmp(argv[i], "--quick"))
+				quick = YES;
+			else if (!strcmp(argv[i], "--appkit"))
+				appkit = YES;
+			else if (!strcmp(argv[i], "--capture-first"))
+				captureFirst = YES;
+			else if (!strcmp(argv[i], "--thread"))
+				thread = YES;
+			else if (!strcmp(argv[i], "--verbose"))
+				mrdp_log_level = 2;
+		}
 		int failures = 0;
+		size_t w = 0, h = 0;
+		if (appkit)
+			printf("vdisplayprobe: pasteboard has %lu type(s)\n",
+			       (unsigned long)NSPasteboard.generalPasteboard.types.count);
+		if (captureFirst)
+			printf("vdisplayprobe: capture of the main display first: %s\n",
+			       capture_once(CGMainDisplayID(), &w, &h) ? "ok" : "failed");
 		list_displays("before");
 		double t = now_ms();
-		MRDPVirtualDisplay* vd = [[MRDPVirtualDisplay alloc] initWithWidth:1280
-		                                                            height:800
-		                                                             hiDPI:NO
-		                                                       refreshRate:60];
+		MRDPVirtualDisplay* vd = nil;
+		if (thread)
+		{
+			void* out = NULL;
+			pthread_t th;
+			pthread_create(&th, NULL, create_on_thread, &out);
+			pthread_join(th, NULL);
+			vd = (__bridge_transfer MRDPVirtualDisplay*)out;
+		}
+		else
+			vd = [[MRDPVirtualDisplay alloc] initWithWidth:1280 height:800 hiDPI:NO refreshRate:60];
 		printf("vdisplayprobe: create 1280x800 took %.0f ms\n", now_ms() - t);
 		if (!vd)
 		{
@@ -99,9 +149,16 @@ int main(void)
 			return 1;
 		}
 		list_displays("created");
-		size_t w = 0, h = 0;
 		failures += check(capture_once(vd.displayID, &w, &h) && w == 1280 && h == 800,
 		                  "capture at 1280x800");
+		if (quick)
+		{
+			[vd invalidate];
+			vd = nil;
+			usleep(500000);
+			printf("vdisplayprobe: %d failure(s)\n", failures);
+			return failures ? 1 : 0;
+		}
 
 		struct { int w, h; BOOL hidpi; } sizes[] = {
 			{ 1600, 900, NO }, { 1366, 768, NO }, { 2560, 1600, YES }, { 1918, 1078, NO }, { 1024, 768, NO }

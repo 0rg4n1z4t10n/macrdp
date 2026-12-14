@@ -2,6 +2,8 @@
 
 #import "vdisplay.h"
 
+#include <string.h>
+
 #import <objc/runtime.h>
 #include <unistd.h>
 
@@ -153,6 +155,24 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 	for (;;)
 	{
 		current_pixels(_displayID, &pw, &ph);
+		if (!appeared && pw == 0)
+		{
+			// Says what CoreGraphics knows while the display is not up yet.
+			static int ticks;
+			if (ticks++ % 25 == 0)
+			{
+				CGDirectDisplayID ids[16];
+				uint32_t n = 0;
+				CGGetOnlineDisplayList(16, ids, &n);
+				char list[128] = "";
+				for (uint32_t i = 0; i < n; i++)
+					snprintf(list + strlen(list), sizeof(list) - strlen(list), " %u", ids[i]);
+				MRDP_DBG("virtual display %u not up yet: online%s; it is %s, %zux%zu, main thread %d",
+				         _displayID, list, CGDisplayIsOnline(_displayID) ? "online" : "offline",
+				         CGDisplayPixelsWide(_displayID), CGDisplayPixelsHigh(_displayID),
+				         [NSThread isMainThread]);
+			}
+		}
 		if (!appeared && pw > 0)
 		{
 			appeared = YES;
