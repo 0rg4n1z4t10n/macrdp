@@ -105,8 +105,13 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	SCStreamConfiguration *cfg = [SCStreamConfiguration new];
 	cfg.width = (size_t)_width;
 	cfg.height = (size_t)_height;
-	cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
-	cfg.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
+	if (_capturesBGRA)
+		cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+	else
+	{
+		cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+		cfg.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
+	}
 	cfg.colorSpaceName = kCGColorSpaceSRGB;
 	cfg.minimumFrameInterval = CMTimeMake(1, _fps);
 	cfg.queueDepth = 6;

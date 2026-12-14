@@ -21,4 +21,5 @@ typedef struct
 	const char* statsFile; // append per-frame timings here (for tests), or NULL
 	bool noClipboard;      // do not share the clipboard
 	bool noAudio;          // do not send the Mac's sound
+	bool avc444;           // full colour detail (AVC444v2) when the client can
 } mrdp_config;

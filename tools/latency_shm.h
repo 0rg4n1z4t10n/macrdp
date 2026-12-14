@@ -24,4 +24,9 @@ typedef struct
 	uint32_t py;
 	uint32_t reserved;
 	volatile uint64_t commitNs[MRDP_LAT_LEVELS]; // when each level was last drawn
+	// A square of one-pixel red and blue columns, to see whether colour
+	// detail survives (4:2:0 blends it to purple). Display pixels, top left.
+	uint32_t stripesX;
+	uint32_t stripesY;
+	uint32_t stripesSize; // 0: none
 } mrdp_lat_shm;

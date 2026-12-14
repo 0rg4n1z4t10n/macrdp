@@ -83,6 +83,39 @@ jobs:
           sips -s format png out/client.bmp --out out/client.png >/dev/null 2>&1 || true
           screencapture -x out/server-screen.png || true
           exit $rc
+      - name: Connect with full colour detail (AVC444)
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          mkdir -p out
+          ./build/macrdp --port 3391 --auth password --verbose --avc444 --no-audio \
+            > out/server444.log 2>&1 &
+          echo $! > out/server444.pid
+          sleep 3
+          ./build/capturebench --animate-only 25 --shm /tmp/macrdp-lat444 > out/animate444.log 2>&1 &
+          sleep 2
+          set +e
+          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 15 --min-frames 1 \
+            --screenshot out/client444.bmp --latency /tmp/macrdp-lat444 \
+            /v:127.0.0.1:3391 /u:runner /p:ci-secret /cert:ignore /sec:tls \
+            /gfx:avc444 /log-level:WARN > out/client444.log 2>&1
+          rc=$?
+          cat out/client444.log
+          set -e
+          kill "$(cat out/server444.pid)" || true
+          sleep 1
+          echo "---- server log ----"
+          cat out/server444.log
+          if ! grep -q "AVC444v2" out/server444.log; then
+            echo "::error::the server did not stream AVC444v2"; rc=1
+          fi
+          detail=$(sed -n "s/.*stripes keep \([0-9]*\) of 255.*/\1/p" out/client444.log)
+          echo "colour detail with AVC444: ${detail:-none} of 255"
+          if [ -z "$detail" ] || [ "$detail" -lt 150 ]; then
+            echo "::error::colour detail did not survive AVC444 (${detail:-no reading})"; rc=1
+          fi
+          sips -s format png out/client444.bmp --out out/client444.png >/dev/null 2>&1 || true
+          exit $rc
       - name: Upload test output
         if: always()
         uses: actions/upload-artifact@v4

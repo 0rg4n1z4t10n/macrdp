@@ -13,7 +13,7 @@
 @property(nonatomic, readonly) int width;     // frame size in pixels (even)
 @property(nonatomic, readonly) int height;
 // Called for every frame that changed. The pixel buffer is 4:2:0 full range
-// BT.709 and only valid during the call (retain it to keep it). displayNs is
+// BT.709 (or 32BGRA where the backend was asked for it) and only valid during the call (retain it to keep it). displayNs is
 // when the frame reached the screen, on the mrdp_now_ns clock, or 0.
 @property(nonatomic, copy) void (^onFrame)(CVPixelBufferRef frame, uint64_t displayNs);
 @property(nonatomic, copy) void (^onStopped)(NSError *error);
@@ -35,6 +35,9 @@
 // leaving out macrdp's own sound). onAudio gets interleaved floats on a
 // queue of its own.
 @property(nonatomic) BOOL capturesAudio;
+
+// Set before start: 32BGRA frames instead of 4:2:0 (for AVC444).
+@property(nonatomic) BOOL capturesBGRA;
 @property(nonatomic, copy) void (^onAudio)(const float *samples, size_t frames, uint32_t channels);
 
 // maxWidth: scale down wider displays (0 for native pixels).

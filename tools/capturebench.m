@@ -103,6 +103,56 @@ static BOOL open_shm(const char* path)
 	return YES;
 }
 
+// --- Colour detail ------------------------------------------------------------
+
+#define STRIPES_PIXELS 64
+
+// A window showing one-pixel columns of pure red and pure blue, at one image
+// pixel per display pixel. Returns its top-left corner in display pixels.
+static NSWindow* g_stripes;
+
+static void show_stripes(double scale, size_t* x, size_t* y)
+{
+	const size_t n = STRIPES_PIXELS;
+	uint8_t* px = calloc(n * n, 4);
+	for (size_t r = 0; r < n; r++)
+		for (size_t c = 0; c < n; c++)
+		{
+			uint8_t* p = px + (r * n + c) * 4; // RGBA
+			p[0] = (c % 2) ? 0 : 255;
+			p[2] = (c % 2) ? 255 : 0;
+			p[3] = 255;
+		}
+	CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	CGContextRef ctx = CGBitmapContextCreate(px, n, n, 8, n * 4, cs,
+	                                         (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+	CGImageRef image = CGBitmapContextCreateImage(ctx);
+	CGContextRelease(ctx);
+	CGColorSpaceRelease(cs);
+	free(px);
+
+	const NSRect frame = NSMakeRect(420, 200, n / scale, n / scale);
+	g_stripes = [[NSWindow alloc] initWithContentRect:frame
+	                                        styleMask:NSWindowStyleMaskBorderless
+	                                          backing:NSBackingStoreBuffered
+	                                            defer:NO];
+	g_stripes.level = NSStatusWindowLevel;
+	g_stripes.opaque = YES;
+	g_stripes.contentView.wantsLayer = YES;
+	CALayer* layer = g_stripes.contentView.layer;
+	layer.contents = (__bridge id)image;
+	layer.contentsScale = scale;
+	layer.magnificationFilter = kCAFilterNearest;
+	layer.minificationFilter = kCAFilterNearest;
+	CGImageRelease(image);
+	[g_stripes orderFrontRegardless];
+
+	const CGRect bounds = CGDisplayBounds(CGMainDisplayID());
+	const NSRect f = g_stripes.frame;
+	*x = (size_t)lround(NSMinX(f) * scale);
+	*y = (size_t)lround((bounds.size.height - NSMaxY(f)) * scale);
+}
+
 // --- Statistics -------------------------------------------------------------
 
 typedef struct
@@ -435,6 +485,13 @@ int main(int argc, char* argv[])
 			g_shm->displayHeight = (uint32_t)g_geo.height;
 			g_shm->px = (uint32_t)g_geo.px;
 			g_shm->py = (uint32_t)g_geo.py;
+			size_t sx = 0, sy = 0;
+			const double scale = g_geo.width / CGDisplayBounds(g_geo.display).size.width;
+			show_stripes(scale, &sx, &sy);
+			g_shm->stripesX = (uint32_t)sx;
+			g_shm->stripesY = (uint32_t)sy;
+			g_shm->stripesSize = STRIPES_PIXELS;
+			printf("capturebench: colour stripes at %zu,%zu\n", sx, sy);
 			g_shm->magic = MRDP_LAT_MAGIC;
 		}
 		printf("capturebench: display %u, capture %zux%zu, sample point %zu,%zu\n", g_geo.display,

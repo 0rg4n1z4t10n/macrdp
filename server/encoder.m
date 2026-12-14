@@ -190,7 +190,33 @@ static NSData *to_annexb(CMSampleBufferRef sample, BOOL keyframe)
 	}
 }
 
+- (const char *)codecName
+{
+	return "AVC420";
+}
+
 - (BOOL)encode:(CVPixelBufferRef)pixelBuffer captureNs:(uint64_t)captureNs keyframe:(BOOL)forceKeyframe
+{
+	void (^onEncoded)(MRDPEncodedFrame *) = self.onEncoded;
+	void (^onDropped)(void) = self.onDropped;
+	return [self encode:pixelBuffer
+	          captureNs:captureNs
+	           keyframe:forceKeyframe
+	         completion:^(MRDPEncodedFrame *frame) {
+		         if (frame)
+		         {
+			         if (onEncoded)
+				         onEncoded(frame);
+		         }
+		         else if (onDropped)
+			         onDropped();
+	         }];
+}
+
+- (BOOL)encode:(CVPixelBufferRef)pixelBuffer
+     captureNs:(uint64_t)captureNs
+      keyframe:(BOOL)forceKeyframe
+    completion:(MRDPEncodeCompletion)completion
 {
 	if (!_session)
 		return NO;
@@ -203,9 +229,6 @@ static NSData *to_annexb(CMSampleBufferRef sample, BOOL keyframe)
 	                          ? @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES}
 	                          : nil;
 
-	void (^onEncoded)(MRDPEncodedFrame *) = self.onEncoded;
-	void (^onDropped)(void) = self.onDropped;
-
 	OSStatus st = VTCompressionSessionEncodeFrameWithOutputHandler(
 	    _session, pixelBuffer, pts, kCMTimeInvalid, (__bridge CFDictionaryRef)props, NULL,
 	    ^(OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
@@ -213,8 +236,7 @@ static NSData *to_annexb(CMSampleBufferRef sample, BOOL keyframe)
 		    {
 			    if (status != noErr)
 				    MRDP_ERR("encode failed: %d", (int)status);
-			    if (onDropped)
-				    onDropped();
+			    completion(nil);
 			    return;
 		    }
 
@@ -233,14 +255,7 @@ static NSData *to_annexb(CMSampleBufferRef sample, BOOL keyframe)
 		    frame.captureNs = captureNs;
 		    frame.submitNs = submitNs;
 		    frame.encodedNs = mrdp_now_ns();
-		    if (!frame.annexB)
-		    {
-			    if (onDropped)
-				    onDropped();
-			    return;
-		    }
-		    if (onEncoded)
-			    onEncoded(frame);
+		    completion(frame.annexB ? frame : nil);
 	    });
 	if (st != noErr)
 	{

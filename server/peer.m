@@ -35,6 +35,7 @@
 #import "capture.h"
 #import "clipboard.h"
 #import "cursor.h"
+#import "avc444.h"
 #import "encoder.h"
 #include "input.h"
 #include "log.h"
@@ -70,6 +71,7 @@ typedef struct
 	RdpgfxServerContext* gfx;
 	BOOL gfxOpened;
 	BOOL gfxConfirmed;
+	BOOL avc444; // the client takes AVC444v2 and --avc444 asks for it
 	BOOL activated;
 	BOOL surfaceCreated;
 	BOOL graphicsStarted;
@@ -94,13 +96,14 @@ typedef struct
 	uint32_t statsKeyframes;
 	uint64_t statsBytes;
 	uint64_t statsEncodeNs; // capture -> encoded
+	uint64_t statsConvertNs; // AVC444 colour conversion
 	uint64_t statsSendNs;   // capture -> written to the connection
 	uint32_t statsAcked;
 	uint64_t statsAckNs; // capture -> acknowledged by the client
 
 	// Encode queue only.
 	id<MRDPFrameSource> source;
-	MRDPEncoder* encoder;
+	id<MRDPVideoEncoder> encoder;
 	int outstanding;            // encoded or sent, not acknowledged
 	BOOL flowControl;           // FALSE once the client suspends acknowledgements
 	BOOL paused;                // the client asked us to suppress output
@@ -219,6 +222,7 @@ static BOOL start_pipeline(MRDPSession* s)
 	                                                      queue:s->encodeQueue];
 	if (!capture)
 		return NO;
+	capture.capturesBGRA = s->avc444;
 
 	int bitrate = s->config.bitrateKbps;
 	if (bitrate <= 0)
@@ -228,10 +232,25 @@ static BOOL start_pipeline(MRDPSession* s)
 		bitrate = (int)MAX(4000.0, bits / 1000.0);
 	}
 
-	MRDPEncoder* encoder = [[MRDPEncoder alloc] initWithWidth:capture.width
-	                                                   height:capture.height
-	                                                      fps:s->config.fps
-	                                              bitrateKbps:bitrate];
+	id<MRDPVideoEncoder> encoder = nil;
+	if (s->avc444)
+	{
+		encoder = [[MRDPAVC444Encoder alloc] initWithWidth:capture.width
+		                                            height:capture.height
+		                                               fps:s->config.fps
+		                                       bitrateKbps:bitrate];
+		if (!encoder)
+		{
+			MRDP_ERR("AVC444 unavailable, sending AVC420");
+			s->avc444 = NO;
+			capture.capturesBGRA = NO;
+		}
+	}
+	if (!encoder)
+		encoder = [[MRDPEncoder alloc] initWithWidth:capture.width
+		                                      height:capture.height
+		                                         fps:s->config.fps
+		                                 bitrateKbps:bitrate];
 	if (!encoder)
 		return NO;
 
@@ -293,8 +312,9 @@ static BOOL start_pipeline(MRDPSession* s)
 		return NO;
 	}
 
-	MRDP_INFO("streaming %dx%d at %d fps, %d kbit/s, %s encoder", capture.width, capture.height,
-	          s->config.fps, bitrate, encoder.usingHardware ? "hardware" : "software");
+	MRDP_INFO("streaming %dx%d at %d fps, %d kbit/s, %s, %s encoder", capture.width,
+	          capture.height, s->config.fps, bitrate, encoder.codecName,
+	          encoder.usingHardware ? "hardware" : "software");
 	return YES;
 }
 
@@ -427,12 +447,16 @@ static void log_stats(MRDPSession* s, uint64_t now)
 		          (double)s->statsBytes / n / 1024.0, (double)s->statsEncodeNs / n / 1e6,
 		          (double)s->statsSendNs / n / 1e6,
 		          s->statsAcked ? (double)s->statsAckNs / s->statsAcked / 1e6 : 0.0);
+		if (s->avc444)
+			MRDP_INFO("AVC444 colour conversion %.2f ms per frame",
+			          (double)s->statsConvertNs / n / 1e6);
 	}
 	s->statsStartNs = now;
 	s->statsFrames = 0;
 	s->statsKeyframes = 0;
 	s->statsBytes = 0;
 	s->statsEncodeNs = 0;
+	s->statsConvertNs = 0;
 	s->statsSendNs = 0;
 	s->statsAcked = 0;
 	s->statsAckNs = 0;
@@ -475,6 +499,26 @@ static BOOL send_frame(MRDPSession* s, MRDPEncodedFrame* frame)
 	cmd.data = avc420.data;
 	cmd.extra = &avc420;
 
+	// AVC444v2: the same picture as two 4:2:0 streams, the second carrying
+	// the colour detail. Both cover the whole surface.
+	RDPGFX_AVC444_BITMAP_STREAM avc444 = { 0 };
+	if (frame.auxAnnexB)
+	{
+		avc444.LC = 0; // both streams follow
+		avc444.bitstream[0] = avc420;
+		avc444.bitstream[1] = avc420;
+		avc444.bitstream[1].data = (BYTE*)frame.auxAnnexB.bytes;
+		avc444.bitstream[1].length = (UINT32)frame.auxAnnexB.length;
+		// The first stream's size with its metablock: numRegionRects,
+		// 8 bytes per rectangle and 2 per quality value.
+		const UINT32 meta1 = 4 + 10 * avc420.meta.numRegionRects;
+		avc444.cbAvc420EncodedBitstream1 = meta1 + avc420.length;
+		cmd.codecId = RDPGFX_CODECID_AVC444v2;
+		// FreeRDP sizes its buffer from length for this codec.
+		cmd.length = 4 + 2 * meta1 + avc420.length + avc444.bitstream[1].length;
+		cmd.extra = &avc444;
+	}
+
 	const RDPGFX_START_FRAME_PDU start = { .timestamp = (UINT32)(mrdp_now_ns() / 1000000ull),
 		                                   .frameId = frameId };
 	const RDPGFX_END_FRAME_PDU end = { .frameId = frameId };
@@ -496,7 +540,8 @@ static BOOL send_frame(MRDPSession* s, MRDPEncodedFrame* frame)
 
 	s->statsFrames++;
 	s->statsKeyframes += frame.keyframe ? 1 : 0;
-	s->statsBytes += frame.annexB.length;
+	s->statsBytes += frame.annexB.length + frame.auxAnnexB.length;
+	s->statsConvertNs += frame.convertNs;
 	s->statsEncodeNs += frame.encodedNs > frame.captureNs ? frame.encodedNs - frame.captureNs : 0;
 	s->statsSendNs += now > frame.captureNs ? now - frame.captureNs : 0;
 	return YES;
@@ -635,6 +680,14 @@ static UINT on_caps_advertise(RdpgfxServerContext* gfx, const RDPGFX_CAPS_ADVERT
 			if (rc != CHANNEL_RC_OK)
 				return rc;
 			s->gfxConfirmed = YES;
+			// AVC444v2 is part of every version from 10 on (unless AVC is
+			// disabled, checked above). The mode is set when streaming starts.
+			if (!s->graphicsStarted)
+			{
+				s->avc444 = s->config.avc444 && caps->version != RDPGFX_CAPVERSION_81;
+				if (s->config.avc444 && !s->avc444)
+					MRDP_INFO("the client cannot take AVC444; sending AVC420");
+			}
 			return start_graphics(s) ? CHANNEL_RC_OK : ERROR_INTERNAL_ERROR;
 		}
 	}

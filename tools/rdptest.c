@@ -72,6 +72,32 @@ static void sample_latency(rdpGdi* gdi)
 		g_latency[g_nlatency++] = (double)(now - drawn) / 1e6;
 }
 
+// How much of the one-pixel red/blue stripes survived: the average |R - B|
+// over the stripes' inner part, 255 when sharp, near 0 when blended to purple.
+// Returns -1 when there are no stripes to look at.
+static double stripes_detail(rdpGdi* gdi)
+{
+	if (!g_lat || g_lat->magic != MRDP_LAT_MAGIC || !g_lat->stripesSize ||
+	    (size_t)gdi->width != g_lat->displayWidth || (size_t)gdi->height != g_lat->displayHeight)
+		return -1;
+	const size_t margin = 8;
+	if (g_lat->stripesSize <= 2 * margin)
+		return -1;
+	double sum = 0;
+	size_t n = 0;
+	for (size_t y = g_lat->stripesY + margin; y < g_lat->stripesY + g_lat->stripesSize - margin; y++)
+		for (size_t x = g_lat->stripesX + margin; x < g_lat->stripesX + g_lat->stripesSize - margin;
+		     x++)
+		{
+			if (x >= (size_t)gdi->width || y >= (size_t)gdi->height)
+				continue;
+			const BYTE* p = gdi->primary_buffer + y * gdi->stride + x * 4; // BGRA
+			sum += abs((int)p[2] - (int)p[0]);
+			n++;
+		}
+	return n ? sum / (double)n : -1;
+}
+
 static int cmp_double(const void* a, const void* b)
 {
 	const double x = *(const double*)a, y = *(const double*)b;
@@ -513,6 +539,15 @@ int main(int argc, char* argv[])
 	}
 	else if (g_lat)
 		fprintf(stderr, "rdptest: no latency samples (unreadable %lu)\n", g_unreadable);
+	if (gdi)
+	{
+		const double detail = stripes_detail(gdi);
+		if (detail >= 0)
+			fprintf(stderr,
+			        "rdptest: colour detail: red/blue pixel stripes keep %.0f of 255 "
+			        "(255 sharp, 0 blended)\n",
+			        detail);
+	}
 	if (screenshot && gdi)
 	{
 		if (save_bmp(gdi, screenshot))
