@@ -14,4 +14,10 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
+**What's new in 0.0.2:**
+- Windows App on iPhone, iPad and Android can connect. These apps take no H.264, so macrdp sends RemoteFX to them instead of hanging up. RemoteFX uses more CPU and bandwidth than H.264.
+- The Mac's screen is scaled down to fit the client's window or screen, and never above 4096x2304, the largest H.264 picture Windows can show.
+- When Screen Recording or Accessibility is off, the menu bar icon turns into a warning and the menu says what to turn on.
+- A client that sends no user name gets a clear message in the log: enter the Mac's short user name.
+
 This is an early test build.
