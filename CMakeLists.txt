@@ -38,3 +38,15 @@ pkg_check_modules(FREERDP_CLIENT REQUIRED IMPORTED_TARGET freerdp-client3 freerd
 add_executable(rdptest tools/rdptest.c)
 target_compile_options(rdptest PRIVATE -Wall -Wno-unused-parameter)
 target_link_libraries(rdptest PRIVATE PkgConfig::FREERDP_CLIENT)
+
+# Capture latency benchmark.
+add_executable(capturebench tools/capturebench.m)
+target_compile_options(capturebench PRIVATE -fobjc-arc -Wall -Wno-unused-parameter)
+target_link_libraries(capturebench PRIVATE
+  "-framework AppKit"
+  "-framework QuartzCore"
+  "-framework CoreMedia"
+  "-framework CoreVideo"
+  "-framework IOSurface"
+  "-framework ScreenCaptureKit"
+)

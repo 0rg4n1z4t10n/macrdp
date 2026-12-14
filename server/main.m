@@ -81,8 +81,13 @@ static BOOL ensure_certificate(char** certFile, char** keyFile)
 	if ([fm fileExistsAtPath:cert] && [fm fileExistsAtPath:key])
 		return YES;
 
+	// The common name is limited to 64 characters: use the short host name.
 	char host[256] = "macrdp";
 	gethostname(host, sizeof(host) - 1);
+	host[strcspn(host, ".")] = '\0';
+	host[63] = '\0';
+	if (!host[0])
+		strcpy(host, "macrdp");
 	char subject[300];
 	snprintf(subject, sizeof(subject), "/CN=%s", host);
 
