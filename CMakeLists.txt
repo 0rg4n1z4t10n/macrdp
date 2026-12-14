@@ -12,6 +12,7 @@ add_executable(macrdp
   server/main.m
   server/peer.m
   server/capture.m
+  server/clipboard.m
   server/cursor.m
   server/encoder.m
   server/input.m

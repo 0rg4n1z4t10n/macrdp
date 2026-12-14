@@ -19,6 +19,7 @@
 #import <Foundation/Foundation.h>
 #include <os/lock.h>
 
+#include <freerdp/channels/cliprdr.h>
 #include <freerdp/channels/drdynvc.h>
 #include <freerdp/channels/wtsvc.h>
 #include <freerdp/codec/color.h>
@@ -30,6 +31,7 @@
 #include <winpr/synch.h>
 
 #import "capture.h"
+#import "clipboard.h"
 #import "cursor.h"
 #import "encoder.h"
 #include "input.h"
@@ -74,6 +76,8 @@ typedef struct
 	mrdp_input* input;
 	FILE* statsFile;
 	MRDPCursor* cursor;
+	MRDPClipboard* clipboard;
+	BOOL clipboardTried;
 	uint64_t cursorShapeSerial;
 	uint64_t cursorPositionSerial;
 	uint64_t lastClientMouseNs;
@@ -986,6 +990,9 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 			HANDLE gfxEvent = s->gfxOpened ? rdpgfx_server_get_event_handle(s->gfx) : NULL;
 			if (gfxEvent)
 				handles[count++] = gfxEvent;
+			HANDLE clipEvent = s->clipboard ? [s->clipboard eventHandle] : NULL;
+			if (clipEvent)
+				handles[count++] = clipEvent;
 
 			// Poll quickly while output is backed up: the socket becoming
 			// writable is not one of the events.
@@ -1012,6 +1019,23 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 			{
 				if (!open_gfx(s))
 					break;
+			}
+
+			if (s->activated && !s->clipboardTried && !s->config.noClipboard &&
+			    WTSVirtualChannelManagerIsChannelJoined(s->vcm, CLIPRDR_SVC_CHANNEL_NAME))
+			{
+				s->clipboardTried = YES;
+				s->clipboard = [[MRDPClipboard alloc] initWithChannelManager:s->vcm
+				                                                     context:client->context
+				                                                        wake:s->frameEvent];
+				if (![s->clipboard open])
+					s->clipboard = nil;
+			}
+			if (s->clipboard && ![s->clipboard check])
+			{
+				// A broken clipboard is no reason to drop the connection.
+				[s->clipboard close];
+				s->clipboard = nil;
 			}
 
 			if (gfxEvent && WaitForSingleObject(gfxEvent, 0) == WAIT_OBJECT_0)
@@ -1063,6 +1087,8 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 		// Stop the pointer watch before its wake event is closed.
 		[s->cursor stop];
 		s->cursor = nil;
+		[s->clipboard close];
+		s->clipboard = nil;
 		if (s->input)
 		{
 			mrdp_input_release_all(s->input);

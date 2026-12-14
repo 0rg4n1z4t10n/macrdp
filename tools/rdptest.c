@@ -14,12 +14,15 @@
 
 #include <freerdp/channels/channels.h>
 #include <freerdp/client/channels.h>
+#include <freerdp/client/cliprdr.h>
 #include <freerdp/client/cmdline.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/input.h>
 #include <freerdp/pointer.h>
+#include <winpr/string.h>
 #include <winpr/synch.h>
+#include <winpr/user.h>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -91,6 +94,122 @@ static pPointerNew g_origPointerNew;
 static pPointerCached g_origPointerCached;
 static pPointerPosition g_origPointerPosition;
 
+// Clipboard: offers g_clipSend to the server and records text it offers.
+static const char* g_clipSend;
+static char g_clipReceived[256];
+static unsigned long g_clipServerRequests;
+
+static UINT clip_send_list(CliprdrClientContext* clip)
+{
+	CLIPRDR_FORMAT format = { .formatId = CF_UNICODETEXT, .formatName = NULL };
+	CLIPRDR_FORMAT_LIST list = { 0 };
+	list.common.msgType = CB_FORMAT_LIST;
+	list.numFormats = g_clipSend ? 1 : 0;
+	list.formats = g_clipSend ? &format : NULL;
+	return clip->ClientFormatList(clip, &list);
+}
+
+static UINT clip_monitor_ready(CliprdrClientContext* clip, const CLIPRDR_MONITOR_READY* ready)
+{
+	CLIPRDR_GENERAL_CAPABILITY_SET general = { 0 };
+	general.capabilitySetType = CB_CAPSTYPE_GENERAL;
+	general.capabilitySetLength = CB_CAPSTYPE_GENERAL_LEN;
+	general.version = CB_CAPS_VERSION_2;
+	general.generalFlags = CB_USE_LONG_FORMAT_NAMES;
+	CLIPRDR_CAPABILITIES caps = { 0 };
+	caps.common.msgType = CB_CLIP_CAPS;
+	caps.cCapabilitiesSets = 1;
+	caps.capabilitySets = (CLIPRDR_CAPABILITY_SET*)&general;
+	UINT rc = clip->ClientCapabilities(clip, &caps);
+	if (rc != CHANNEL_RC_OK)
+		return rc;
+	return clip_send_list(clip);
+}
+
+static UINT clip_server_caps(CliprdrClientContext* clip, const CLIPRDR_CAPABILITIES* caps)
+{
+	return CHANNEL_RC_OK;
+}
+
+static UINT clip_server_format_list(CliprdrClientContext* clip, const CLIPRDR_FORMAT_LIST* list)
+{
+	CLIPRDR_FORMAT_LIST_RESPONSE response = { 0 };
+	response.common.msgType = CB_FORMAT_LIST_RESPONSE;
+	response.common.msgFlags = CB_RESPONSE_OK;
+	UINT rc = clip->ClientFormatListResponse(clip, &response);
+	if (rc != CHANNEL_RC_OK)
+		return rc;
+	for (UINT32 i = 0; i < list->numFormats; i++)
+	{
+		if (list->formats[i].formatId == CF_UNICODETEXT)
+		{
+			CLIPRDR_FORMAT_DATA_REQUEST request = { 0 };
+			request.common.msgType = CB_FORMAT_DATA_REQUEST;
+			request.requestedFormatId = CF_UNICODETEXT;
+			return clip->ClientFormatDataRequest(clip, &request);
+		}
+	}
+	return CHANNEL_RC_OK;
+}
+
+static UINT clip_server_format_list_response(CliprdrClientContext* clip,
+                                             const CLIPRDR_FORMAT_LIST_RESPONSE* response)
+{
+	return CHANNEL_RC_OK;
+}
+
+static UINT clip_server_data_response(CliprdrClientContext* clip,
+                                      const CLIPRDR_FORMAT_DATA_RESPONSE* response)
+{
+	if ((response->common.msgFlags & CB_RESPONSE_FAIL) || !response->requestedFormatData)
+		return CHANNEL_RC_OK;
+	char* text = ConvertWCharNToUtf8Alloc((const WCHAR*)response->requestedFormatData,
+	                                      response->common.dataLen / sizeof(WCHAR), NULL);
+	if (text)
+	{
+		strncpy(g_clipReceived, text, sizeof(g_clipReceived) - 1);
+		free(text);
+		fprintf(stderr, "rdptest: clipboard from server: '%s'\n", g_clipReceived);
+	}
+	return CHANNEL_RC_OK;
+}
+
+static UINT clip_server_data_request(CliprdrClientContext* clip,
+                                     const CLIPRDR_FORMAT_DATA_REQUEST* request)
+{
+	g_clipServerRequests++;
+	CLIPRDR_FORMAT_DATA_RESPONSE response = { 0 };
+	response.common.msgType = CB_FORMAT_DATA_RESPONSE;
+	size_t len = 0;
+	WCHAR* data = NULL;
+	if (g_clipSend && request->requestedFormatId == CF_UNICODETEXT)
+		data = ConvertUtf8ToWCharAlloc(g_clipSend, &len);
+	if (data)
+	{
+		response.common.msgFlags = CB_RESPONSE_OK;
+		response.common.dataLen = (UINT32)((len + 1) * sizeof(WCHAR));
+		response.requestedFormatData = (const BYTE*)data;
+	}
+	else
+		response.common.msgFlags = CB_RESPONSE_FAIL;
+	UINT rc = clip->ClientFormatDataResponse(clip, &response);
+	free(data);
+	return rc;
+}
+
+static void on_channel_connected(void* ctx, const ChannelConnectedEventArgs* e)
+{
+	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) != 0)
+		return;
+	CliprdrClientContext* clip = (CliprdrClientContext*)e->pInterface;
+	clip->MonitorReady = clip_monitor_ready;
+	clip->ServerCapabilities = clip_server_caps;
+	clip->ServerFormatList = clip_server_format_list;
+	clip->ServerFormatListResponse = clip_server_format_list_response;
+	clip->ServerFormatDataResponse = clip_server_data_response;
+	clip->ServerFormatDataRequest = clip_server_data_request;
+}
+
 static BOOL on_pointer_new(rdpContext* context, const POINTER_NEW_UPDATE* p)
 {
 	g_pointerNew++;
@@ -157,6 +276,8 @@ static BOOL on_pre_connect(freerdp* instance)
 		return FALSE;
 	if (PubSub_SubscribeChannelDisconnected(instance->context->pubSub,
 	                                        freerdp_client_OnChannelDisconnectedEventHandler) < 0)
+		return FALSE;
+	if (PubSub_SubscribeChannelConnected(instance->context->pubSub, on_channel_connected) < 0)
 		return FALSE;
 	return TRUE;
 }
@@ -283,6 +404,8 @@ int main(int argc, char* argv[])
 			moveMouse = 1;
 		else if (strcmp(argv[i], "--latency") == 0 && i + 1 < argc)
 			latencyPath = argv[++i];
+		else if (strcmp(argv[i], "--clip-send") == 0 && i + 1 < argc)
+			g_clipSend = argv[++i];
 		else
 			rest[nrest++] = argv[i];
 	}
@@ -377,6 +500,8 @@ int main(int argc, char* argv[])
 	        "%lu moves\n",
 	        g_pointerNew, g_pointerW, g_pointerH, g_pointerBpp, g_pointerOpaque, g_pointerCached,
 	        g_pointerPosition);
+	fprintf(stderr, "rdptest: clipboard: server fetched our text %lu times, got '%s' from it\n",
+	        g_clipServerRequests, g_clipReceived);
 	if (g_nlatency > 0)
 	{
 		qsort(g_latency, g_nlatency, sizeof(double), cmp_double);

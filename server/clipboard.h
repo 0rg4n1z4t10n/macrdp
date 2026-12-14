@@ -1,0 +1,36 @@
+// macrdp: clipboard sharing over the RDP clipboard channel (MS-RDPECLIP).
+//
+// Text copied on either side can be pasted on the other. Text copied on the
+// client is fetched as soon as the client announces it; text copied on the
+// Mac is announced to the client and sent when the client pastes it.
+#pragma once
+
+#import <Foundation/Foundation.h>
+
+#include <freerdp/freerdp.h>
+#include <winpr/wtypes.h>
+
+@interface MRDPClipboard : NSObject
+
+// vcm: the connection's virtual channel manager. wake: an event the peer
+// thread waits on, set when the Mac's clipboard changes.
+- (instancetype)initWithChannelManager:(HANDLE)vcm context:(rdpContext*)context wake:(HANDLE)wake;
+
+// Peer thread only, from here on.
+
+// Opens the channel once the client has joined it. Returns NO on failure.
+- (BOOL)open;
+@property(nonatomic, readonly) BOOL isOpen;
+
+// The channel's event handle while open, else NULL.
+- (HANDLE)eventHandle;
+
+// Reads the client's messages and announces Mac clipboard changes. Returns NO
+// when the channel failed.
+- (BOOL)check;
+
+// Closes the channel and stops watching the Mac's clipboard. Waits for the
+// main queue.
+- (void)close;
+
+@end

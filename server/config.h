@@ -2,6 +2,7 @@
 #pragma once
 
 #include <CoreGraphics/CoreGraphics.h>
+#include <stdbool.h>
 
 #include "auth.h"
 
@@ -18,4 +19,5 @@ typedef struct
 	int desktopHeight;
 	int maxInflight; // frames sent but not yet acknowledged by the client
 	const char* statsFile; // append per-frame timings here (for tests), or NULL
+	bool noClipboard;      // do not share the clipboard
 } mrdp_config;
