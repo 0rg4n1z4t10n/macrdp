@@ -505,10 +505,9 @@ static UINT on_caps_advertise(RdpgfxServerContext* gfx, const RDPGFX_CAPS_ADVERT
 			else if (flags & RDPGFX_CAPS_FLAG_AVC_DISABLED)
 				continue;
 
-			// We draw the whole screen in one surface: no small cache, no
-			// thin client mode.
-			flags &= ~(RDPGFX_CAPS_FLAG_SMALL_CACHE);
-
+			// Confirm the client's own flags: clients such as FreeRDP drop
+			// the channel if flags they set (small cache, thin client) are
+			// not echoed back.
 			RDPGFX_CAPSET confirmed = { .version = caps->version,
 				                        .length = caps->length,
 				                        .flags = flags };
