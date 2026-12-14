@@ -7,6 +7,15 @@ on:
   workflow_dispatch:
 
 jobs:
+  stream-join:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg python3-numpy
+      - name: Check the AVC444 stream join
+        run: bash tools/h264join_test.sh
   build:
     strategy:
       fail-fast: false

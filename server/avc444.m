@@ -7,6 +7,7 @@
 #include <freerdp/codec/color.h>
 #include <freerdp/primitives.h>
 
+#include "h264join.h"
 #include "log.h"
 
 // One picture's two halves on their way through the two encoders.
@@ -38,6 +39,9 @@
 	uint64_t _nextSeq;  // given to the next submission
 	uint64_t _emitSeq;  // the next one to hand on
 	NSMutableDictionary<NSNumber *, MRDPAVC444Pair *> *_done; // finished, waiting for order
+	mrdp_h264_join *_join; // makes the two outputs one stream
+	BOOL _avc420Only;       // the join failed: send the main pictures as AVC420
+	BOOL _waitMainKey;      // ... from the next main keyframe on
 }
 @end
 
@@ -92,6 +96,9 @@
 
 	_lock = OS_UNFAIR_LOCK_INIT;
 	_done = [NSMutableDictionary new];
+	_join = mrdp_h264_join_new();
+	if (!_join)
+		return nil;
 	MRDP_INFO("AVC444v2: two %dx%d streams, colour conversion in %d bands", width, height,
 	          _bandCount);
 	return self;
@@ -102,6 +109,7 @@
 	[self invalidate];
 	if (_pool)
 		CVPixelBufferPoolRelease(_pool);
+	mrdp_h264_join_free(_join);
 }
 
 - (int)width
@@ -143,15 +151,55 @@
 
 		if (pair->failed)
 		{
+			// Later pictures may refer to the ones not sent: start over at
+			// the next pair of keyframes.
+			mrdp_h264_join_reset(_join);
+			_waitMainKey = YES;
 			if (_onDropped)
 				_onDropped();
 			continue;
 		}
 		MRDPEncodedFrame *frame = pair->main;
-		frame.auxAnnexB = pair->aux.annexB;
-		frame.keyframe = pair->main.keyframe && pair->aux.keyframe;
 		frame.encodedNs = MAX(pair->main.encodedNs, pair->aux.encodedNs);
 		frame.convertNs = pair->convertNs;
+		if (_avc420Only)
+		{
+			// The main stream alone is valid AVC420 from a keyframe on.
+			if (_waitMainKey && !frame.keyframe)
+			{
+				if (_onDropped)
+					_onDropped();
+				continue;
+			}
+			_waitMainKey = NO;
+			if (_onEncoded)
+				_onEncoded(frame);
+			continue;
+		}
+
+		uint8_t *mainOut = NULL, *auxOut = NULL;
+		size_t mainLen = 0, auxLen = 0;
+		bool key = false;
+		const char *error = NULL;
+		const mrdp_join_result r = mrdp_h264_join_pair(
+		    _join, pair->main.annexB.bytes, pair->main.annexB.length, pair->aux.annexB.bytes,
+		    pair->aux.annexB.length, &mainOut, &mainLen, &auxOut, &auxLen, &key, &error);
+		if (r != MRDP_JOIN_OK)
+		{
+			if (r == MRDP_JOIN_ERROR)
+			{
+				MRDP_ERR("AVC444: cannot join the two streams (%s); sending AVC420",
+				         error ? error : "unknown");
+				_avc420Only = YES;
+				_waitMainKey = YES;
+			}
+			if (_onDropped)
+				_onDropped();
+			continue;
+		}
+		frame.annexB = [NSData dataWithBytesNoCopy:mainOut length:mainLen freeWhenDone:YES];
+		frame.auxAnnexB = [NSData dataWithBytesNoCopy:auxOut length:auxLen freeWhenDone:YES];
+		frame.keyframe = key;
 		if (_onEncoded)
 			_onEncoded(frame);
 	}

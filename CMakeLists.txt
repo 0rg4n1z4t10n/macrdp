@@ -16,6 +16,7 @@ add_executable(macrdp
   server/clipboard.m
   server/cursor.m
   server/avc444.m
+  server/h264join.c
   server/encoder.m
   server/input.m
   server/auth.m
