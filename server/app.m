@@ -92,10 +92,13 @@ static NSArray<NSString*>* addresses(void)
 - (void)applicationDidFinishLaunching:(NSNotification*)note
 {
 	self.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-	NSImage* image = [NSImage imageWithSystemSymbolName:@"display" accessibilityDescription:@"macrdp"];
-	image.template = YES;
-	self.item.button.image = image;
-	self.item.button.toolTip = @"macrdp";
+	[self updateIcon];
+	// Permissions can be given while macrdp runs; show the change.
+	[NSTimer scheduledTimerWithTimeInterval:2.0
+	                                repeats:YES
+	                                  block:^(NSTimer* timer) {
+		                                  [self updateIcon];
+	                                  }];
 	NSMenu* menu = [NSMenu new];
 	menu.delegate = self;
 	menu.autoenablesItems = NO;
@@ -117,6 +120,18 @@ static NSArray<NSString*>* addresses(void)
 	AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)prompt);
 }
 
+// A warning sign in the menu bar while a permission is missing.
+- (void)updateIcon
+{
+	const BOOL ok = mrdp_capture_has_access() && AXIsProcessTrusted();
+	NSString* symbol = ok ? @"display" : @"exclamationmark.triangle";
+	NSImage* image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:@"macrdp"];
+	image.template = YES;
+	self.item.button.image = image;
+	self.item.button.toolTip =
+	    ok ? @"macrdp" : @"macrdp needs permission: open this menu to see which";
+}
+
 - (NSMenuItem*)add:(NSMenu*)menu title:(NSString*)title action:(SEL)action
 {
 	NSMenuItem* mi = [menu addItemWithTitle:title action:action keyEquivalent:@""];
@@ -125,9 +140,43 @@ static NSArray<NSString*>* addresses(void)
 	return mi;
 }
 
+- (NSMenuItem*)warn:(NSMenu*)menu title:(NSString*)title action:(SEL)action
+{
+	NSMenuItem* mi = [self add:menu title:title action:action];
+	mi.image = [NSImage imageWithSystemSymbolName:@"exclamationmark.triangle.fill"
+	                     accessibilityDescription:@"Warning"];
+	mi.attributedTitle = [[NSAttributedString alloc]
+	    initWithString:title
+	        attributes:@{ NSFontAttributeName : [NSFont boldSystemFontOfSize:NSFont.systemFontSize] }];
+	return mi;
+}
+
 - (void)menuNeedsUpdate:(NSMenu*)menu
 {
 	[menu removeAllItems];
+
+	// What's missing comes first, since nothing works without it.
+	const BOOL screen = mrdp_capture_has_access();
+	const BOOL input = AXIsProcessTrusted();
+	if (!screen)
+	{
+		[self warn:menu
+		     title:@"Screen Recording is off: clients see nothing"
+		    action:@selector(openScreenSettings:)];
+		[self add:menu title:@"    Turn on macrdp in Screen & System Audio Recording…"
+		       action:@selector(openScreenSettings:)];
+		[self add:menu title:@"    Then reopen macrdp" action:@selector(reopen:)];
+	}
+	if (!input)
+	{
+		[self warn:menu
+		     title:@"Accessibility is off: clients can't use the keyboard or mouse"
+		    action:@selector(openAccessibilitySettings:)];
+		[self add:menu title:@"    Turn on macrdp in Accessibility…"
+		       action:@selector(openAccessibilitySettings:)];
+	}
+	if (!screen || !input)
+		[menu addItem:NSMenuItem.separatorItem];
 	NSArray<NSString*>* ips = addresses();
 	if (!self.listening)
 		[self add:menu title:[NSString stringWithFormat:@"Not running: port %ld is in use", self.port] action:NULL];
@@ -161,14 +210,10 @@ static NSArray<NSString*>* addresses(void)
 	            @"Applies to new connections.";
 	[menu addItem:NSMenuItem.separatorItem];
 
-	const BOOL screen = mrdp_capture_has_access();
-	const BOOL input = AXIsProcessTrusted();
-	[self add:menu
-	     title:screen ? @"Screen Recording: allowed" : @"Screen Recording: not allowed. Open Settings…"
-	    action:screen ? NULL : @selector(openScreenSettings:)];
-	[self add:menu
-	     title:input ? @"Accessibility: allowed" : @"Accessibility: not allowed. Open Settings…"
-	    action:input ? NULL : @selector(openAccessibilitySettings:)];
+	if (screen)
+		[self add:menu title:@"Screen Recording: on" action:NULL];
+	if (input)
+		[self add:menu title:@"Accessibility: on" action:NULL];
 	[self add:menu title:@"Show Log" action:@selector(showLog:)];
 	[menu addItem:NSMenuItem.separatorItem];
 	NSMenuItem* quit = [menu addItemWithTitle:@"Quit macrdp" action:@selector(terminate:) keyEquivalent:@"q"];
@@ -204,6 +249,17 @@ static NSArray<NSString*>* addresses(void)
 {
 	[NSWorkspace.sharedWorkspace
 	    openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
+}
+
+// Screen Recording given while running only counts after a restart.
+- (void)reopen:(id)sender
+{
+	NSString* app = NSBundle.mainBundle.bundlePath;
+	NSTask* task = [NSTask new];
+	task.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
+	task.arguments = @[ @"-c", @"sleep 1; /usr/bin/open \"$0\"", app ];
+	[task launchAndReturnError:nil];
+	[NSApp terminate:nil];
 }
 
 - (void)showLog:(id)sender

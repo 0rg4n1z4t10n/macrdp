@@ -30,7 +30,9 @@ macOS asks a few extra questions the first time.
 4. **Incoming connections.** If the macOS firewall is on, it asks whether macrdp may
    accept incoming network connections. Click **Allow**.
 
-macrdp then shows a screen icon in the menu bar. Its menu shows the address to
+macrdp then shows a screen icon in the menu bar. While a permission is missing the icon
+is a warning sign, and the menu says at the top which permission is off and what that
+breaks; after turning on Screen Recording, choose **Then reopen macrdp** in that menu. Its menu shows the address to
 connect to and whether both permissions are on. It needs no window and keeps
 running until you choose **Quit macrdp**.
 
@@ -47,7 +49,14 @@ menu) and your Mac password.
   accept the certificate warning (macrdp makes its own certificate). If Windows
   insists on Network Level Authentication, see the last section.
 - **Mac:** Windows App (formerly Microsoft Remote Desktop) from the App Store.
+- **iPhone, iPad, Android:** Windows App. Add a user account with your Mac's short user
+  name and password to the PC; without a user name macrdp turns the connection away.
+  These apps have no H.264 decoder, so macrdp sends RemoteFX to them instead, which
+  costs the Mac more processor time and the network more bandwidth.
 - **Linux:** `xfreerdp3 /v:ADDRESS /u:USER /dynamic-resolution /gfx:avc420`.
+
+macrdp scales the Mac's screen down to the size the client asks for (never up), so a
+phone gets a picture the size of its own screen, not the Mac's full resolution.
 
 Two settings in macrdp's menu apply to the next connection:
 

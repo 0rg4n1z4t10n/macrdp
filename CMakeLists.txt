@@ -18,6 +18,7 @@ add_executable(macrdp
   server/avc444.m
   server/h264join.c
   server/encoder.m
+  server/rfx.m
   server/input.m
   server/auth.m
   server/vdisplay.m

@@ -14,6 +14,8 @@
 // that made both pictures took.
 @property(nonatomic, strong) NSData *auxAnnexB;
 @property(nonatomic) uint64_t convertNs;
+// The picture is RemoteFX (in annexB's place), not H.264.
+@property(nonatomic) BOOL remoteFX;
 @end
 
 // Called once for every submitted picture: with the encoded frame, or nil when

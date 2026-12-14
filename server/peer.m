@@ -18,6 +18,7 @@
 
 #import <Foundation/Foundation.h>
 #include <os/lock.h>
+#include <math.h>
 #include <stdatomic.h>
 
 #include <freerdp/channels/cliprdr.h>
@@ -39,6 +40,7 @@
 #import "cursor.h"
 #import "avc444.h"
 #import "encoder.h"
+#import "rfx.h"
 #import "vdisplay.h"
 #include "input.h"
 #include "log.h"
@@ -54,6 +56,10 @@
 // each one followed restarts capture and encoding, so they are spaced out.
 #define MRDP_RESIZE_GAP_NS (300ull * 1000000ull)
 #define MRDP_MIN_SIDE 200
+// The largest picture H.264 decoders take: mstsc and most hardware decoders
+// refuse a side over 4096 x 2304 (level 5.1).
+#define MRDP_H264_MAX_WIDTH 4096
+#define MRDP_H264_MAX_HEIGHT 2304
 
 // Frame timing, kept from send until acknowledgement.
 typedef struct
@@ -97,6 +103,7 @@ typedef struct
 	BOOL gfxOpened;
 	BOOL gfxConfirmed;
 	BOOL avc444; // the client takes AVC444v2 and --avc444 asks for it
+	BOOL remoteFX; // the client takes no H.264: send RemoteFX instead
 	BOOL activated;
 	BOOL surfaceCreated;
 	BOOL graphicsStarted;
@@ -249,11 +256,10 @@ static BOOL start_pipeline(MRDPSession* s)
 	                                                      queue:s->encodeQueue];
 	if (!capture)
 		return NO;
-	// The surface the client has is the size of the virtual display; capture
-	// at exactly that.
-	if (s->vdisplay)
-		[capture setOutputWidth:(int)s->desktopWidth height:(int)s->desktopHeight];
-	capture.capturesBGRA = s->avc444;
+	// Capture at exactly the size of the client's surface (the virtual
+	// display's, or the Mac's screen scaled to fit the client).
+	[capture setOutputWidth:(int)s->desktopWidth height:(int)s->desktopHeight];
+	capture.capturesBGRA = s->avc444 || s->remoteFX;
 
 	int bitrate = s->config.bitrateKbps;
 	if (bitrate <= 0)
@@ -264,7 +270,13 @@ static BOOL start_pipeline(MRDPSession* s)
 	}
 
 	id<MRDPVideoEncoder> encoder = nil;
-	if (s->avc444)
+	if (s->remoteFX)
+	{
+		encoder = [[MRDPRemoteFXEncoder alloc] initWithWidth:capture.width height:capture.height];
+		if (!encoder)
+			return NO;
+	}
+	else if (s->avc444)
 	{
 		encoder = [[MRDPAVC444Encoder alloc] initWithWidth:capture.width
 		                                            height:capture.height
@@ -354,9 +366,14 @@ static BOOL start_pipeline(MRDPSession* s)
 		return NO;
 	}
 
-	MRDP_INFO("streaming %dx%d at %d fps, %d kbit/s, %s, %s encoder", capture.width,
-	          capture.height, s->config.fps, bitrate, encoder.codecName,
-	          encoder.usingHardware ? "hardware" : "software");
+	if (s->remoteFX)
+		MRDP_INFO("streaming %dx%d at up to %d fps, %s, %s encoder", capture.width,
+		          capture.height, s->config.fps, encoder.codecName,
+		          encoder.usingHardware ? "hardware" : "software");
+	else
+		MRDP_INFO("streaming %dx%d at %d fps, %d kbit/s, %s, %s encoder", capture.width,
+		          capture.height, s->config.fps, bitrate, encoder.codecName,
+		          encoder.usingHardware ? "hardware" : "software");
 	return YES;
 }
 
@@ -552,6 +569,15 @@ static BOOL send_frame(MRDPSession* s, MRDPEncodedFrame* frame)
 	cmd.data = avc420.data;
 	cmd.extra = &avc420;
 
+	if (frame.remoteFX)
+	{
+		// The tiles' own positions say where they go on the surface.
+		cmd.codecId = RDPGFX_CODECID_CAVIDEO;
+		cmd.data = (BYTE*)frame.annexB.bytes;
+		cmd.length = (UINT32)frame.annexB.length;
+		cmd.extra = NULL;
+	}
+
 	// AVC444v2: the same picture as two 4:2:0 streams, the second carrying
 	// the colour detail. Both cover the whole surface.
 	RDPGFX_AVC444_BITMAP_STREAM avc444 = { 0 };
@@ -691,9 +717,31 @@ static BOOL send_cursor(MRDPSession* s)
 	return YES;
 }
 
+static UINT confirm_caps(MRDPSession* s, const RDPGFX_CAPSET* caps)
+{
+	RdpgfxServerContext* gfx = s->gfx;
+	// Confirm the client's own flags: clients such as FreeRDP drop the
+	// channel if flags they set (small cache, thin client) are not echoed back.
+	RDPGFX_CAPSET confirmed = { .version = caps->version,
+		                        .length = caps->length,
+		                        .flags = caps->flags };
+	const RDPGFX_CAPS_CONFIRM_PDU confirm = { .capsSet = &confirmed };
+	MRDP_INFO("graphics pipeline: version 0x%08x, flags 0x%08x, %s", confirmed.version,
+	          confirmed.flags, s->remoteFX ? "RemoteFX" : "H.264");
+	const UINT rc = gfx->CapsConfirm(gfx, &confirm);
+	if (rc != CHANNEL_RC_OK)
+		return rc;
+	s->gfxConfirmed = YES;
+	return start_graphics(s) ? CHANNEL_RC_OK : ERROR_INTERNAL_ERROR;
+}
+
 static UINT on_caps_advertise(RdpgfxServerContext* gfx, const RDPGFX_CAPS_ADVERTISE_PDU* advertise)
 {
 	MRDPSession* s = (__bridge MRDPSession*)gfx->custom;
+
+	for (UINT16 i = 0; i < advertise->capsSetCount; i++)
+		MRDP_INFO("the client offers graphics version 0x%08x, flags 0x%08x",
+		          advertise->capsSets[i].version, advertise->capsSets[i].flags);
 
 	// Newest first. Every version from 10 on can do AVC420 unless the client
 	// says AVC is disabled; 8.1 needs the AVC420 flag. 8.0 has no H.264.
@@ -701,17 +749,18 @@ static UINT on_caps_advertise(RdpgfxServerContext* gfx, const RDPGFX_CAPS_ADVERT
 		                               RDPGFX_CAPVERSION_106_ERR, RDPGFX_CAPVERSION_105,
 		                               RDPGFX_CAPVERSION_104, RDPGFX_CAPVERSION_103,
 		                               RDPGFX_CAPVERSION_102, RDPGFX_CAPVERSION_101,
-		                               RDPGFX_CAPVERSION_10,  RDPGFX_CAPVERSION_81 };
+		                               RDPGFX_CAPVERSION_10,  RDPGFX_CAPVERSION_81,
+		                               RDPGFX_CAPVERSION_8 };
 
 	for (size_t v = 0; v < ARRAYSIZE(versions); v++)
 	{
 		for (UINT16 i = 0; i < advertise->capsSetCount; i++)
 		{
 			const RDPGFX_CAPSET* caps = &advertise->capsSets[i];
-			if (caps->version != versions[v])
+			if (caps->version != versions[v] || caps->version == RDPGFX_CAPVERSION_8)
 				continue;
 
-			UINT32 flags = caps->flags;
+			const UINT32 flags = caps->flags;
 			if (caps->version == RDPGFX_CAPVERSION_81)
 			{
 				if (!(flags & RDPGFX_CAPS_FLAG_AVC420_ENABLED))
@@ -720,33 +769,40 @@ static UINT on_caps_advertise(RdpgfxServerContext* gfx, const RDPGFX_CAPS_ADVERT
 			else if (flags & RDPGFX_CAPS_FLAG_AVC_DISABLED)
 				continue;
 
-			// Confirm the client's own flags: clients such as FreeRDP drop
-			// the channel if flags they set (small cache, thin client) are
-			// not echoed back.
-			RDPGFX_CAPSET confirmed = { .version = caps->version,
-				                        .length = caps->length,
-				                        .flags = flags };
-			const RDPGFX_CAPS_CONFIRM_PDU confirm = { .capsSet = &confirmed };
-			MRDP_INFO("graphics pipeline: version 0x%08x, flags 0x%08x", confirmed.version,
-			          confirmed.flags);
-			const UINT rc = gfx->CapsConfirm(gfx, &confirm);
-			if (rc != CHANNEL_RC_OK)
-				return rc;
-			s->gfxConfirmed = YES;
 			// AVC444v2 is part of every version from 10 on (unless AVC is
 			// disabled, checked above). The mode is set when streaming starts.
 			if (!s->graphicsStarted)
 			{
+				s->remoteFX = NO;
 				s->avc444 = s->config.avc444 && caps->version != RDPGFX_CAPVERSION_81;
 				if (s->config.avc444 && !s->avc444)
 					MRDP_INFO("the client cannot take AVC444; sending AVC420");
 			}
-			return start_graphics(s) ? CHANNEL_RC_OK : ERROR_INTERNAL_ERROR;
+			return confirm_caps(s, caps);
 		}
 	}
 
-	MRDP_ERR("the client offers no H.264 graphics mode; macrdp needs RDP 8.1 or newer with "
-	         "AVC420");
+	// No H.264 (Windows App on iPhone, iPad and Android, for one): RemoteFX,
+	// which every version of the graphics pipeline has, with the newest
+	// version the client offers.
+	for (size_t v = 0; v < ARRAYSIZE(versions); v++)
+	{
+		for (UINT16 i = 0; i < advertise->capsSetCount; i++)
+		{
+			const RDPGFX_CAPSET* caps = &advertise->capsSets[i];
+			if (caps->version != versions[v])
+				continue;
+			if (!s->graphicsStarted)
+			{
+				s->remoteFX = YES;
+				s->avc444 = NO;
+				MRDP_INFO("the client takes no H.264; sending RemoteFX");
+			}
+			return confirm_caps(s, caps);
+		}
+	}
+
+	MRDP_ERR("the client offers no graphics pipeline version macrdp knows");
 	return ERROR_NOT_SUPPORTED;
 }
 
@@ -820,6 +876,14 @@ static atomic_bool g_vdisplayInUse;
 // A client size, made something a display can show: even, within limits.
 static void fit_size(UINT32* width, UINT32* height)
 {
+	// Keep within what H.264 decoders take, at the same shape.
+	const double w = *width, h = *height;
+	const double scale = MIN(1.0, MIN(MRDP_H264_MAX_WIDTH / MAX(w, 1.0), MRDP_H264_MAX_HEIGHT / MAX(h, 1.0)));
+	if (scale < 1.0)
+	{
+		*width = (UINT32)floor(w * scale);
+		*height = (UINT32)floor(h * scale);
+	}
 	*width = MIN(MAX(*width, MRDP_MIN_SIDE), MRDP_VDISPLAY_MAX_SIDE) & ~1u;
 	*height = MIN(MAX(*height, MRDP_MIN_SIDE), MRDP_VDISPLAY_MAX_SIDE) & ~1u;
 }
@@ -1068,6 +1132,36 @@ static BOOL on_logon(freerdp_peer* client, const SEC_WINNT_AUTH_IDENTITY* identi
 	return TRUE;
 }
 
+// Peer thread, before activation: scales the Mac's screen down (never up),
+// keeping its shape, to fit inside the client's size and H.264's limits.
+static void fit_to_client(MRDPSession* s, UINT32 clientWidth, UINT32 clientHeight)
+{
+	const double mw = s->desktopWidth, mh = s->desktopHeight;
+	if (mw < 1 || mh < 1)
+		return;
+	double boxW = clientWidth, boxH = clientHeight;
+	// A client held the other way round (a phone in portrait) still shows a
+	// landscape Mac best at its long side.
+	if (boxW > 0 && boxH > 0 && ((mw >= mh) != (boxW >= boxH)))
+	{
+		const double t = boxW;
+		boxW = boxH;
+		boxH = t;
+	}
+	double scale = 1.0;
+	if (boxW >= MRDP_MIN_SIDE && boxH >= MRDP_MIN_SIDE)
+		scale = MIN(scale, MIN(boxW / mw, boxH / mh));
+	scale = MIN(scale, MIN(MRDP_H264_MAX_WIDTH / mw, MRDP_H264_MAX_HEIGHT / mh));
+	if (scale >= 1.0)
+		return;
+	const UINT32 w = (UINT32)MAX(MRDP_MIN_SIDE, floor(mw * scale + 1e-6)) & ~1u;
+	const UINT32 h = (UINT32)MAX(MRDP_MIN_SIDE, floor(mh * scale + 1e-6)) & ~1u;
+	MRDP_INFO("the client asked for %ux%u; sending the Mac's %.0fx%.0f screen at %ux%u",
+	          clientWidth, clientHeight, mw, mh, w, h);
+	s->desktopWidth = w;
+	s->desktopHeight = h;
+}
+
 static BOOL on_post_connect(freerdp_peer* client)
 {
 	MRDPSession* s = session_of(client->context);
@@ -1089,6 +1183,12 @@ static BOOL on_post_connect(freerdp_peer* client)
 		if (s->nlaUser.length)
 			user = s->nlaUser.UTF8String;
 	}
+	else if (s->config.auth != MRDP_AUTH_NONE && (!user || !*user))
+	{
+		MRDP_ERR("%s sent no user name: enter %s as the user name in the client", client->hostname,
+		         NSUserName().UTF8String);
+		return FALSE;
+	}
 	else if (!mrdp_authenticate(s->config.auth, user, domain, password))
 	{
 		MRDP_ERR("authentication failed for user '%s' from %s", user ? user : "", client->hostname);
@@ -1101,6 +1201,12 @@ static BOOL on_post_connect(freerdp_peer* client)
 		MRDP_ERR("the client does not support the graphics pipeline (RDP 8 or newer)");
 		return FALSE;
 	}
+
+	// Without a virtual display, the Mac's screen scaled down to fit the
+	// size the client asked for, so a phone isn't sent a 4K picture.
+	if (!s->config.virtualDisplay)
+		fit_to_client(s, freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
+		              freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
 
 	// With a virtual display the client gets the size it asked for.
 	if (s->config.virtualDisplay && !s->vdisplay)
