@@ -21,7 +21,10 @@ for the protocol choice and architecture.
 - Optional virtual display (`--virtual-display`) the size of the client's window, which
   follows the window when it is resized (RDP display control, `/dynamic-resolution` in FreeRDP).
 
-Not yet: multiple monitors, Network Level Authentication (NLA), files on the clipboard,
+- Optional Network Level Authentication (`--nla`, with `--auth password` for now): the password
+  is checked before a session starts, and clients that offer only TLS are turned away.
+
+Not yet: multiple monitors, NLA with the Mac account's own password, files on the clipboard,
 HiDPI on the virtual display (the CI virtual machines offer no HiDPI modes, so it is untested).
 
 ## Build
@@ -56,6 +59,7 @@ Options:
 | `--max-width N` | scale wider screens down to this width |
 | `--bitrate KBPS` | video bit rate (default: from the resolution) |
 | `--inflight N` | frames sent ahead of the client's acknowledgement (default 2) |
+| `--nla` | require Network Level Authentication; needs `--auth password` for now, since NLA's NTLM exchange needs the password's NT hash, which macOS does not keep for its accounts in a form macrdp can read |
 | `--virtual-display` | give the session a virtual display of the client's size, mirror the Mac's screens to it, and resize it when the client's window changes; removed when the client leaves |
 | `--avc444` | full colour detail for clients that support AVC444; about twice the encoder work |
 | `--no-clipboard` | do not share the clipboard |

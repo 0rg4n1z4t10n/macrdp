@@ -1049,8 +1049,15 @@ static BOOL on_logon(freerdp_peer* client, const SEC_WINNT_AUTH_IDENTITY* identi
 	{
 		s->nlaUser = @"";
 		if (identity && identity->User && identity->UserLength)
-			s->nlaUser = [[NSString alloc] initWithCharacters:(const unichar*)identity->User
-			                                           length:identity->UserLength];
+		{
+			if (identity->Flags & SEC_WINNT_AUTH_IDENTITY_ANSI)
+				s->nlaUser = [[NSString alloc] initWithBytes:identity->User
+				                                      length:identity->UserLength
+				                                    encoding:NSUTF8StringEncoding] ?: @"";
+			else
+				s->nlaUser = [[NSString alloc] initWithCharacters:(const unichar*)identity->User
+				                                           length:identity->UserLength];
+		}
 		return TRUE;
 	}
 	if (s->config.samFile)
@@ -1077,7 +1084,10 @@ static BOOL on_post_connect(freerdp_peer* client)
 			MRDP_ERR("%s did not sign in with NLA", client->hostname);
 			return FALSE;
 		}
-		user = s->nlaUser.UTF8String;
+		// The name NLA checked; if FreeRDP passed none, the one the client
+		// sent in its logon info, which NLA's delegated credentials carry.
+		if (s->nlaUser.length)
+			user = s->nlaUser.UTF8String;
 	}
 	else if (!mrdp_authenticate(s->config.auth, user, domain, password))
 	{
