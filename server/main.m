@@ -368,7 +368,9 @@ int main(int argc, char* argv[])
 				MRDP_ERR("--nla needs --auth password for now");
 				return 2;
 			}
-			if (!write_sam_file(getenv("MACRDP_PASSWORD"), &g_config.samFile))
+			// The NT hash is MD4, from OpenSSL's legacy provider, which this loads.
+			if (!winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT) ||
+			    !write_sam_file(getenv("MACRDP_PASSWORD"), &g_config.samFile))
 			{
 				MRDP_ERR("cannot write the NLA user list");
 				return 1;
