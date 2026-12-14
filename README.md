@@ -8,6 +8,13 @@ Status: early. It works end to end in CI on GitHub's macOS runners (virtual mach
 it has not yet been measured on real hardware. See [docs/research.md](docs/research.md)
 for the protocol choice and architecture.
 
+## Install
+
+Download the DMG from [Releases](https://github.com/t0rr3sp3dr0/macrdp/releases) and drag macrdp
+to Applications (Apple silicon, macOS 15 or later). It runs as a menu bar app. The build is not
+notarized, so the first launch needs System Settings > Privacy & Security > Open Anyway;
+[docs/testing-on-a-mac.md](docs/testing-on-a-mac.md) walks through it and the permissions it asks for.
+
 ## What works
 
 - The screen as H.264 (hardware VideoToolbox, low-latency mode), captured with ScreenCaptureKit.
@@ -20,7 +27,6 @@ for the protocol choice and architecture.
 - TLS with a generated self-signed certificate; sign-in with the Mac user's password.
 - Optional virtual display (`--virtual-display`) the size of the client's window, which
   follows the window when it is resized (RDP display control, `/dynamic-resolution` in FreeRDP).
-
 - Optional Network Level Authentication (`--nla`, with `--auth password` for now): the password
   is checked before a session starts, and clients that offer only TLS are turned away.
 
