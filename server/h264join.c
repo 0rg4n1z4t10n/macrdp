@@ -641,11 +641,12 @@ static const char* rewrite_slice(const uint8_t* d, size_t len, const sps_t* sps,
 	if (wasIdr)
 	{
 		noOutputOfPriorPics = br_bit(&r);
-		if (br_bit(&r))
-		{
-			free(w.d);
-			return "long-term reference";
-		}
+		// VideoToolbox keeps its keyframes as long-term references. Without
+		// reference list changes or marking commands (refused here) a P slice
+		// only ever uses the first entry of its list, which is the previous
+		// picture, or the keyframe right after one; so the keyframe can be an
+		// ordinary short-term reference in the joined stream.
+		br_bit(&r); // long_term_reference_flag
 	}
 	else if (br_bit(&r))
 	{
