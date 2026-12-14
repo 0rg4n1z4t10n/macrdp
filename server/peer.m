@@ -164,7 +164,8 @@ typedef struct
 	uint64_t skipped;           // frames replaced by a newer one while waiting
 	uint64_t submitSerial;      // counts submissions, to spot a quiet screen
 	BOOL refreshing;            // the next submission is the quiet-screen refresh
-	uint64_t refreshes;
+	uint64_t refreshes;         // encode queue; read for the stats line
+	uint64_t refreshesLogged;   // peer thread
 
 	// Encoded frames waiting for the peer thread, under queueLock. generation
 	// changes with every pipeline, so a late frame of an old one is dropped.
@@ -634,6 +635,13 @@ static void log_stats(MRDPSession* s, uint64_t now)
 		if (s->avc444)
 			MRDP_INFO("AVC444 colour conversion %.2f ms per frame",
 			          (double)s->statsConvertNs / n / 1e6);
+	}
+	const uint64_t refreshes = s->refreshes;
+	if (refreshes != s->refreshesLogged)
+	{
+		MRDP_INFO("sent the whole picture again %llu times once the screen was still",
+		          (unsigned long long)refreshes);
+		s->refreshesLogged = refreshes;
 	}
 	if (s->statsInputs > 0)
 		MRDP_INFO("key press or click -> picture sent: avg %.1f ms, max %.1f ms (%u)",

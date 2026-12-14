@@ -14,6 +14,8 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
+**What's new in 0.0.5:** Windows App on iPhone and iPad no longer keeps old patches of the screen. RemoteFX Progressive numbers its frames, and macrdp went back to 0 each time it sent the whole picture again; Windows App ignores a frame whose number isn't higher than the last one, so parts of the picture stopped updating. The numbers now only go up.
+
 **What's new in 0.0.4** (for Windows App on iPhone and iPad):
 - No more "Allow Paste?" over and over. macrdp used to read the phone's clipboard every time the app announced it; now it reads it only when you paste on the Mac.
 - No more patches of old picture: macrdp keeps its own copy of what the phone shows, and once the screen is still it sends the whole picture again.

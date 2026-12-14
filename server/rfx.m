@@ -3,6 +3,8 @@
 
 #import "rfx.h"
 
+#include <stdatomic.h>
+
 #include <freerdp/codec/color.h>
 #include <freerdp/codec/region.h>
 #include <freerdp/codec/rfx.h>
@@ -36,6 +38,33 @@
 // 2 to 3 bits of the finest detail, which smears text; we drop none, which
 // is near lossless and about twice the size, fine on a local network.
 static const UINT32 kSharpQuant[10] = { 6, 6, 6, 6, 6, 6, 6, 6, 6, 6 };
+
+// Progressive frames carry a frame index (MS-RDPEGFX 2.2.4.2.1.2). FreeRDP
+// numbers them per RFX context and starts again at 0 whenever the context is
+// reset or made anew (a resize). Microsoft's decoder (Windows App) keeps the
+// index and does not apply a frame numbered at or below one it has already
+// seen, so tiles froze with old content after a reset. Every progressive
+// message gets the next number of one counter that never goes back, for as
+// long as macrdp runs.
+static _Atomic uint32_t g_progressiveFrameIndex;
+
+static BOOL stamp_progressive_frame(wStream *stream)
+{
+	// SYNC (12 bytes) and CONTEXT (10 bytes) come first, then FRAME_BEGIN:
+	// blockType (2), blockLen (4), frameIndex (4).
+	enum { kFrameBegin = 22, kFrameBeginType = 0xCCC1 };
+	if (Stream_GetPosition(stream) < kFrameBegin + 12)
+		return FALSE;
+	BYTE *frame = Stream_Buffer(stream) + kFrameBegin;
+	if ((UINT16)(frame[0] | (frame[1] << 8)) != kFrameBeginType)
+		return FALSE;
+	const uint32_t index = atomic_fetch_add(&g_progressiveFrameIndex, 1) + 1;
+	frame[6] = (BYTE)index;
+	frame[7] = (BYTE)(index >> 8);
+	frame[8] = (BYTE)(index >> 16);
+	frame[9] = (BYTE)(index >> 24);
+	return TRUE;
+}
 
 @implementation MRDPRemoteFXEncoder
 
@@ -257,7 +286,10 @@ static void copy_rect(uint8_t *dst, size_t dstStride, const uint8_t *src, size_t
 		count = 1;
 		// A full picture also carries the stream headers again, in case the
 		// client made a new surface (and a new decoder) since the last ones.
-		(void)rfx_context_reset(_rfx, (UINT32)_width, (UINT32)_height);
+		// Progressive messages carry them every time, and a reset would take
+		// the frame index back to 0 (see stamp_progressive_frame).
+		if (!_progressive)
+			(void)rfx_context_reset(_rfx, (UINT32)_width, (UINT32)_height);
 	}
 	// Exactly what is sent goes into the shadow, read once from the capture.
 	for (size_t i = 0; i < count; i++)
@@ -281,7 +313,8 @@ static void copy_rect(uint8_t *dst, size_t dstStride, const uint8_t *src, size_t
 		                                          (UINT32)_height, (UINT32)_shadowStride);
 		if (message)
 		{
-			ok = rfx_write_message_progressive_simple(_rfx, _stream, message);
+			ok = rfx_write_message_progressive_simple(_rfx, _stream, message) &&
+			     stamp_progressive_frame(_stream);
 			rfx_message_free(_rfx, message);
 		}
 	}

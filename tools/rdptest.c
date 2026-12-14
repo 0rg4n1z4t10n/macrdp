@@ -314,6 +314,50 @@ static UINT ios_caps_advertise(RdpgfxClientContext* context, const RDPGFX_CAPS_A
 	return g_origCapsAdvertise(context, &ios);
 }
 
+// Windows App (Microsoft's decoder) keeps the frame index of the progressive
+// stream and does not apply a frame whose index is not above the last one it
+// saw; FreeRDP's decoder ignores the index. As the iPhone, rdptest drops such
+// frames too, so a server that numbers them wrongly leaves old tiles on screen.
+static unsigned long g_progressiveFrames;
+static unsigned long g_progressiveIgnored;
+static BOOL g_progressiveSeen;
+static UINT32 g_progressiveLastIndex;
+
+static BOOL progressive_frame_is_new(const RDPGFX_SURFACE_COMMAND* cmd)
+{
+	const BYTE* p = cmd->data;
+	size_t left = cmd->length;
+	while (left >= 6)
+	{
+		const UINT16 type = (UINT16)(p[0] | (p[1] << 8));
+		const UINT32 len = (UINT32)p[2] | ((UINT32)p[3] << 8) | ((UINT32)p[4] << 16) |
+		                   ((UINT32)p[5] << 24);
+		if (len < 6 || len > left)
+			break;
+		if (type == 0xCCC1 && len >= 12) // FRAME_BEGIN: frameIndex follows the header
+		{
+			const UINT32 index = (UINT32)p[6] | ((UINT32)p[7] << 8) | ((UINT32)p[8] << 16) |
+			                     ((UINT32)p[9] << 24);
+			g_progressiveFrames++;
+			if (g_progressiveSeen && index <= g_progressiveLastIndex)
+			{
+				if (g_progressiveIgnored++ == 0)
+					fprintf(stderr,
+					        "rdptest: progressive frame %u after frame %u: Windows App would "
+					        "not show it\n",
+					        index, g_progressiveLastIndex);
+				return FALSE;
+			}
+			g_progressiveSeen = TRUE;
+			g_progressiveLastIndex = index;
+			return TRUE;
+		}
+		p += len;
+		left -= len;
+	}
+	return TRUE;
+}
+
 static UINT ios_surface_command(RdpgfxClientContext* context, const RDPGFX_SURFACE_COMMAND* cmd)
 {
 	if (cmd->codecId != g_lastCodecId)
@@ -330,6 +374,8 @@ static UINT ios_surface_command(RdpgfxClientContext* context, const RDPGFX_SURFA
 			        cmd->codecId);
 		g_badCodecId = cmd->codecId;
 	}
+	if (cmd->codecId == RDPGFX_CODECID_CAPROGRESSIVE && !progressive_frame_is_new(cmd))
+		return CHANNEL_RC_OK; // what Windows App does: the frame is not applied
 	return g_origSurfaceCommand ? g_origSurfaceCommand(context, cmd) : CHANNEL_RC_OK;
 }
 
@@ -786,6 +832,15 @@ int main(int argc, char* argv[])
 			fprintf(stderr, "rdptest: %lu updates used codecs Windows App on iPhone can't decode (last 0x%04x)\n",
 			        g_badCodec, g_badCodecId);
 			rc = 1;
+		}
+		if (g_progressiveFrames)
+		{
+			fprintf(stderr,
+			        "rdptest: progressive frames: %lu, %lu not shown because their frame index "
+			        "did not go up\n",
+			        g_progressiveFrames, g_progressiveIgnored);
+			if (g_progressiveIgnored)
+				rc = 1;
 		}
 		if (!g_origCapsAdvertise)
 		{
