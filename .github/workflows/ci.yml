@@ -30,7 +30,7 @@ jobs:
       - name: Build server
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build -j 3
+          cmake --build build -j 3 -- -k
       - name: Probe capture and encoder
         run: perl -e 'alarm 180; exec @ARGV' .build/release/macrdp-probe
       - name: Connect a client

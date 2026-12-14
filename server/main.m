@@ -11,6 +11,7 @@
 
 #include <freerdp/freerdp.h>
 #include <freerdp/listener.h>
+#include <freerdp/channels/channels.h>
 #include <freerdp/channels/wtsvc.h>
 #include <winpr/ssl.h>
 #include <winpr/winsock.h>
