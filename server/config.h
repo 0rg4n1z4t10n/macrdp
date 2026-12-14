@@ -19,6 +19,7 @@ typedef struct
 	int desktopHeight;
 	int maxInflight; // frames sent but not yet acknowledged by the client
 	const char* statsFile; // append per-frame timings here (for tests), or NULL
+	const char* dumpFrameFile; // write the last BGRA picture here as a session ends (tests)
 	bool noClipboard;      // do not share the clipboard
 	bool noAudio;          // do not send the Mac's sound
 	bool avc444;           // full colour detail (AVC444v2) when the client can

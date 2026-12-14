@@ -14,9 +14,14 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
-**What's new in 0.0.3:**
-- Windows App on iPhone, iPad and Android can connect. 0.0.2 sent them plain RemoteFX, which these apps cannot decode (error 0x200d); macrdp now sends RemoteFX Progressive, as Windows servers do. It uses more CPU and bandwidth than H.264.
-- If macOS shows macrdp as allowed but the menu still says a permission is off (common after an update), the menu offers to clear macrdp's old permissions and ask again.
+**What's new in 0.0.4** (for Windows App on iPhone and iPad):
+- No more "Allow Paste?" over and over. macrdp used to read the phone's clipboard every time the app announced it; now it reads it only when you paste on the Mac.
+- No more patches of old picture: macrdp keeps its own copy of what the phone shows, and once the screen is still it sends the whole picture again.
+- Sharper text: phones and tablets get twice the pixels they ask for, and RemoteFX keeps full detail instead of FreeRDP's coarser default.
+- Turning the phone upright gives an upright desktop, with the Mac's screen centred between black bars instead of squashed. Every client can now resize the session, not only with the virtual display.
+- The log shows how long a key press or click takes to show on the Mac's side, and what the client says about itself (system, size, scale).
+
+**In 0.0.3:** Windows App on iPhone, iPad and Android can connect (RemoteFX Progressive), and the menu offers to clear macrdp's old permissions when macOS and the menu disagree.
 
 **Since 0.0.1:** the Mac's screen is scaled to fit the client, the menu bar icon warns when a permission is off, and a client that sends no user name gets a clear message in the log.
 

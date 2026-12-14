@@ -126,6 +126,9 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	cfg.queueDepth = 6;
 	cfg.showsCursor = NO;
 	cfg.scalesToFit = YES;
+	// A screen of another shape than the frame is centred, with black bars
+	// (the session maps the pointer around them), never stretched.
+	cfg.preservesAspectRatio = YES;
 	if (@available(macOS 14.0, *))
 	{
 		cfg.captureResolution = SCCaptureResolutionBest;

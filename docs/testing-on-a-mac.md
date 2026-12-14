@@ -57,8 +57,11 @@ menu) and your Mac password.
   costs the Mac more processor time and the network more bandwidth.
 - **Linux:** `xfreerdp3 /v:ADDRESS /u:USER /dynamic-resolution /gfx:avc420`.
 
-macrdp scales the Mac's screen down to the size the client asks for (never up), so a
-phone gets a picture the size of its own screen, not the Mac's full resolution.
+macrdp scales the Mac's screen down to the size the client asks for (never up). Phones
+and tablets get twice the pixels they ask for, so text stays sharp on their screens. If
+the client's window has another shape than the Mac's screen (a phone held upright), the
+Mac's screen is centred between black bars, and macrdp follows the client when it
+rotates or resizes.
 
 Two settings in macrdp's menu apply to the next connection:
 

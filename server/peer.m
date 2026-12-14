@@ -27,6 +27,7 @@
 #include <freerdp/channels/drdynvc.h>
 #include <freerdp/channels/wtsvc.h>
 #include <freerdp/codec/color.h>
+#include <freerdp/constants.h>
 #include <freerdp/crypto/certificate.h>
 #include <freerdp/crypto/privatekey.h>
 #include <freerdp/freerdp.h>
@@ -86,6 +87,14 @@ typedef struct
 	CGDirectDisplayID display; // the display shared
 	UINT32 desktopWidth;       // the client's desktop: the capture size
 	UINT32 desktopHeight;
+	// Where the Mac's picture lies on the desktop, in desktop pixels: all of
+	// it, or less when the Mac is letterboxed to the client's shape (a Mac
+	// shown on a phone held upright).
+	CGRect content;
+	UINT32 macWidth; // the Mac's display in pixels (without a virtual display)
+	UINT32 macHeight;
+	BOOL sized;  // the desktop size has been chosen for this client
+	BOOL mobile; // Windows App on a phone or tablet: send twice the pixels
 	MRDPVirtualDisplay* vdisplay; // with --virtual-display
 	DispServerContext* disp;
 	BOOL dispTried;
@@ -134,6 +143,12 @@ typedef struct
 	uint64_t statsSendNs;   // capture -> written to the connection
 	uint32_t statsAcked;
 	uint64_t statsAckNs; // capture -> acknowledged by the client
+	// A key press or click, to the first picture captured after it being
+	// sent: how long the Mac takes to show the result, on our side.
+	uint64_t inputWaitNs; // the press waiting for a picture, or 0
+	uint32_t statsInputs;
+	uint64_t statsInputNs;
+	uint64_t statsInputMaxNs;
 
 	// Encode queue only.
 	id<MRDPFrameSource> source;
@@ -147,6 +162,9 @@ typedef struct
 	CVPixelBufferRef lastFrame; // last frame encoded, to resend as a keyframe
 	uint64_t captured;          // frames received from the source
 	uint64_t skipped;           // frames replaced by a newer one while waiting
+	uint64_t submitSerial;      // counts submissions, to spot a quiet screen
+	BOOL refreshing;            // the next submission is the quiet-screen refresh
+	uint64_t refreshes;
 
 	// Encoded frames waiting for the peer thread, under queueLock. generation
 	// changes with every pipeline, so a late frame of an old one is dropped.
@@ -183,11 +201,41 @@ static MRDPSession* session_of(rdpContext* context)
 // ---------------------------------------------------------------------------
 // Encode queue
 
+static void pump(MRDPSession* s);
+
+// How long the screen must stay still before the whole picture is sent again.
+#define MRDP_QUIET_REFRESH_MS 300
+
+// Encode queue only. Once the screen has been still for a moment, sends the
+// whole picture once more (RemoteFX only, where that is cheap): whatever a
+// client missed or decoded wrong is put right without anyone asking.
+static void schedule_quiet_refresh(MRDPSession* s)
+{
+	const uint64_t serial = s->submitSerial;
+	__weak MRDPSession* weak = s;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, MRDP_QUIET_REFRESH_MS * NSEC_PER_MSEC),
+	               s->encodeQueue, ^{
+		               MRDPSession* strong = weak;
+		               if (!strong || strong->submitSerial != serial || !strong->encoder ||
+		                   strong->pending)
+			               return;
+		               strong->refreshing = YES;
+		               strong->needKeyframe = YES;
+		               pump(strong);
+	               });
+}
+
 // Encode queue only.
-static void submit_frame(MRDPSession* s, CVPixelBufferRef frame, uint64_t captureNs)
+// refresh: this is the quiet-screen refresh itself.
+static void submit_frame(MRDPSession* s, CVPixelBufferRef frame, uint64_t captureNs, BOOL refresh)
 {
 	const BOOL keyframe = s->needKeyframe;
 	s->needKeyframe = NO;
+	s->submitSerial++;
+	if (refresh)
+		s->refreshes++;
+	else if (s->remoteFX)
+		schedule_quiet_refresh(s);
 	s->outstanding++;
 	if (frame != s->lastFrame)
 	{
@@ -214,13 +262,16 @@ static void pump(MRDPSession* s)
 	{
 		CVPixelBufferRef frame = s->pending;
 		s->pending = NULL;
-		submit_frame(s, frame, s->pendingNs);
+		s->refreshing = NO; // a new picture goes in full if one is due
+		submit_frame(s, frame, s->pendingNs, NO);
 		CVPixelBufferRelease(frame);
 	}
 	else if (s->needKeyframe && s->lastFrame)
 	{
 		// Nothing changed on screen, but the client needs a full picture.
-		submit_frame(s, s->lastFrame, mrdp_now_ns());
+		const BOOL refresh = s->refreshing;
+		s->refreshing = NO;
+		submit_frame(s, s->lastFrame, mrdp_now_ns(), refresh);
 	}
 }
 
@@ -379,9 +430,58 @@ static BOOL start_pipeline(MRDPSession* s)
 	return YES;
 }
 
+static void put_le(FILE* f, uint32_t v, int bytes)
+{
+	for (int i = 0; i < bytes; i++)
+		fputc((int)((v >> (8 * i)) & 0xff), f);
+}
+
+// Encode queue only, for tests: writes the last picture captured as a
+// top-down 32-bit BMP, the format rdptest saves what the client shows in.
+static void dump_frame(MRDPSession* s)
+{
+	CVPixelBufferRef frame = s->lastFrame;
+	if (!s->config.dumpFrameFile || !frame ||
+	    CVPixelBufferGetPixelFormatType(frame) != kCVPixelFormatType_32BGRA)
+		return;
+	if (CVPixelBufferLockBaseAddress(frame, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
+		return;
+	FILE* f = fopen(s->config.dumpFrameFile, "wb");
+	if (f)
+	{
+		const uint32_t w = (uint32_t)CVPixelBufferGetWidth(frame);
+		const uint32_t h = (uint32_t)CVPixelBufferGetHeight(frame);
+		const uint8_t* base = CVPixelBufferGetBaseAddress(frame);
+		const size_t stride = CVPixelBufferGetBytesPerRow(frame);
+		const uint32_t size = w * h * 4;
+		fputc('B', f);
+		fputc('M', f);
+		put_le(f, 54 + size, 4);
+		put_le(f, 0, 4);
+		put_le(f, 54, 4);
+		put_le(f, 40, 4);
+		put_le(f, w, 4);
+		put_le(f, (uint32_t)(-(int32_t)h), 4);
+		put_le(f, 1, 2);
+		put_le(f, 32, 2);
+		put_le(f, 0, 4);
+		put_le(f, size, 4);
+		put_le(f, 2835, 4);
+		put_le(f, 2835, 4);
+		put_le(f, 0, 4);
+		put_le(f, 0, 4);
+		for (uint32_t y = 0; y < h; y++)
+			fwrite(base + y * stride, 4, w, f);
+		fclose(f);
+		MRDP_INFO("wrote the last picture (%ux%u) to %s", w, h, s->config.dumpFrameFile);
+	}
+	CVPixelBufferUnlockBaseAddress(frame, kCVPixelBufferLock_ReadOnly);
+}
+
 // Encode queue only.
 static void stop_pipeline(MRDPSession* s)
 {
+	dump_frame(s);
 	os_unfair_lock_lock(&s->queueLock);
 	s->generation++;
 	[s->encoded removeAllObjects];
@@ -535,6 +635,13 @@ static void log_stats(MRDPSession* s, uint64_t now)
 			MRDP_INFO("AVC444 colour conversion %.2f ms per frame",
 			          (double)s->statsConvertNs / n / 1e6);
 	}
+	if (s->statsInputs > 0)
+		MRDP_INFO("key press or click -> picture sent: avg %.1f ms, max %.1f ms (%u)",
+		          (double)s->statsInputNs / s->statsInputs / 1e6, (double)s->statsInputMaxNs / 1e6,
+		          s->statsInputs);
+	s->statsInputs = 0;
+	s->statsInputNs = 0;
+	s->statsInputMaxNs = 0;
 	s->statsStartNs = now;
 	s->statsFrames = 0;
 	s->statsKeyframes = 0;
@@ -639,7 +746,25 @@ static BOOL send_frame(MRDPSession* s, MRDPEncodedFrame* frame)
 	s->statsConvertNs += frame.convertNs;
 	s->statsEncodeNs += frame.encodedNs > frame.captureNs ? frame.encodedNs - frame.captureNs : 0;
 	s->statsSendNs += now > frame.captureNs ? now - frame.captureNs : 0;
+	if (s->inputWaitNs && frame.captureNs >= s->inputWaitNs)
+	{
+		const uint64_t took = now - s->inputWaitNs;
+		s->inputWaitNs = 0;
+		s->statsInputs++;
+		s->statsInputNs += took;
+		s->statsInputMaxNs = MAX(s->statsInputMaxNs, took);
+	}
 	return YES;
+}
+
+// Peer thread: a key press or click, timed until a picture shows its result.
+static void note_press(MRDPSession* s)
+{
+	const uint64_t now = mrdp_now_ns();
+	// One that showed nothing within a second (a key that changes nothing on
+	// screen) is not counted.
+	if (!s->inputWaitNs || now - s->inputWaitNs > NSEC_PER_SEC)
+		s->inputWaitNs = now;
 }
 
 static BOOL send_encoded_frames(MRDPSession* s)
@@ -916,20 +1041,48 @@ static void fit_size(UINT32* width, UINT32* height)
 	*height = MIN(MAX(*height, MRDP_MIN_SIDE), MRDP_VDISPLAY_MAX_SIDE) & ~1u;
 }
 
-// HiDPI (macOS draws at twice the scale) when the client's own scale is
-// 150% or more.
 // Set once this Mac has turned down a HiDPI mode, so later resizes don't wait
 // for it again.
 static atomic_bool g_noHiDPI;
 
-static BOOL wants_hidpi(UINT32 scale)
+// The picture a client should get for a window of width x height at its
+// scale (percent): how many pixels, and whether macOS should draw them at
+// twice the scale (HiDPI).
+//
+// Phones and tablets ask for a desktop in their own points or less (Windows
+// App on an iPhone asked for 952x482 on a 2556x1179 screen), then stretch it
+// over the screen, so text comes out soft. They get twice the pixels, drawn
+// at twice the scale: the same layout, sharp. Other clients get what they
+// asked for, at twice the scale when theirs is 150% or more.
+static void client_pixels(const MRDPSession* s, UINT32 width, UINT32 height, UINT32 scale,
+                          UINT32* outWidth, UINT32* outHeight, BOOL* hidpi)
 {
-	return scale >= 150 && !atomic_load(&g_noHiDPI);
+	*outWidth = width;
+	*outHeight = height;
+	*hidpi = scale >= 150;
+	if (s->mobile && MAX(width, height) < 1600)
+	{
+		*outWidth = width * 2;
+		*outHeight = height * 2;
+		*hidpi = YES;
+	}
+	if (atomic_load(&g_noHiDPI))
+		*hidpi = NO;
 }
 
-// Peer thread: gives the session a virtual display of the client's size.
+// HiDPI modes need sizes that halve to even numbers.
+static void fit_hidpi(UINT32* width, UINT32* height, BOOL hidpi)
+{
+	if (hidpi)
+	{
+		*width &= ~3u;
+		*height &= ~3u;
+	}
+}
+
+// Peer thread: gives the session a virtual display of width x height pixels.
 // Without one, the session shares the Mac's display at its own size.
-static void create_virtual_display(MRDPSession* s, UINT32 width, UINT32 height, UINT32 scale)
+static void create_virtual_display(MRDPSession* s, UINT32 width, UINT32 height, BOOL hidpi)
 {
 	bool expected = false;
 	if (!atomic_compare_exchange_strong(&g_vdisplayInUse, &expected, true))
@@ -938,7 +1091,7 @@ static void create_virtual_display(MRDPSession* s, UINT32 width, UINT32 height, 
 		return;
 	}
 	fit_size(&width, &height);
-	const BOOL hidpi = wants_hidpi(scale);
+	fit_hidpi(&width, &height, hidpi);
 	__block MRDPVirtualDisplay* vd = nil;
 	dispatch_sync(display_queue(), ^{
 		vd = [[MRDPVirtualDisplay alloc] initWithWidth:(int)width
@@ -969,6 +1122,7 @@ static void create_virtual_display(MRDPSession* s, UINT32 width, UINT32 height, 
 	s->display = vd.displayID;
 	s->desktopWidth = (UINT32)vd.pixelWidth;
 	s->desktopHeight = (UINT32)vd.pixelHeight;
+	s->content = CGRectMake(0, 0, s->desktopWidth, s->desktopHeight);
 }
 
 // Peer thread.
@@ -1012,8 +1166,9 @@ static UINT on_disp_layout(DispServerContext* context, const DISPLAY_CONTROL_MON
 	return CHANNEL_RC_OK;
 }
 
-// Peer thread: lets the client ask for other sizes. Only offered with a
-// virtual display, so a client never asks for a size that cannot follow.
+// Peer thread: lets the client ask for other sizes (a window resized, a
+// phone turned). With a virtual display it takes the new size; without one,
+// the Mac's screen is fitted to the new shape.
 static void open_disp(MRDPSession* s)
 {
 	s->dispTried = YES;
@@ -1035,10 +1190,68 @@ static void open_disp(MRDPSession* s)
 	s->disp = disp;
 }
 
+// The display's bounds in global points, widened by the letterbox bars so
+// that mapping the whole desktop onto it puts the picture on the display.
+static CGRect desktop_bounds(const MRDPSession* s)
+{
+	const CGRect display = CGDisplayBounds(s->display);
+	const CGRect c = s->content;
+	if (c.size.width < 1 || c.size.height < 1 || CGRectIsEmpty(display))
+		return display;
+	const CGFloat sx = display.size.width / c.size.width;
+	const CGFloat sy = display.size.height / c.size.height;
+	return CGRectMake(display.origin.x - c.origin.x * sx, display.origin.y - c.origin.y * sy,
+	                  s->desktopWidth * sx, s->desktopHeight * sy);
+}
+
+// Peer thread, without a virtual display: the desktop for a client window
+// of boxWidth x boxHeight pixels. The Mac's screen is scaled down (never up)
+// to fit, and the desktop takes the window's shape, with black bars where
+// the Mac's shape differs: a client stretches a desktop of another shape
+// over its window, so a landscape Mac sent to a phone held upright came out
+// squashed.
+static void fit_mac(MRDPSession* s, UINT32 boxWidth, UINT32 boxHeight)
+{
+	const double mw = s->macWidth, mh = s->macHeight;
+	if (mw < 1 || mh < 1)
+		return;
+	double bw = boxWidth, bh = boxHeight;
+	if (bw < MRDP_MIN_SIDE || bh < MRDP_MIN_SIDE)
+	{
+		bw = mw;
+		bh = mh;
+	}
+	// Within what H.264 decoders take, at the same shape.
+	const double limit = MIN(1.0, MIN(MRDP_H264_MAX_WIDTH / bw, MRDP_H264_MAX_HEIGHT / bh));
+	bw *= limit;
+	bh *= limit;
+	const double scale = MIN(1.0, MIN(bw / mw, bh / mh));
+	// The smallest desktop of the window's shape that holds the picture.
+	const double k = MAX(mw * scale / bw, mh * scale / bh);
+	UINT32 w = (UINT32)MAX(MRDP_MIN_SIDE, floor(bw * k + 0.5)) & ~1u;
+	UINT32 h = (UINT32)MAX(MRDP_MIN_SIDE, floor(bh * k + 0.5)) & ~1u;
+	// ScreenCaptureKit fits the screen into that, centred.
+	const double fit = MIN(w / mw, h / mh);
+	const double cw = mw * fit, ch = mh * fit;
+	CGRect content = CGRectMake((w - cw) / 2, (h - ch) / 2, cw, ch);
+	if (w - cw < 2 && h - ch < 2)
+		content = CGRectMake(0, 0, w, h);
+	s->desktopWidth = w;
+	s->desktopHeight = h;
+	s->content = content;
+	if (content.size.width < w || content.size.height < h)
+		MRDP_INFO("sending the Mac's %.0fx%.0f screen at %.0fx%.0f in a %ux%u desktop for the "
+		          "client's %ux%u window",
+		          mw, mh, cw, ch, w, h, boxWidth, boxHeight);
+	else if (w != (UINT32)mw || h != (UINT32)mh)
+		MRDP_INFO("sending the Mac's %.0fx%.0f screen at %ux%u for the client's %ux%u window", mw,
+		          mh, w, h, boxWidth, boxHeight);
+}
+
 // Peer thread: tells the input and pointer code where the display is now.
 static void update_geometry(MRDPSession* s)
 {
-	const CGRect bounds = CGDisplayBounds(s->display);
+	const CGRect bounds = desktop_bounds(s);
 	if (s->input)
 		mrdp_input_set_geometry(s->input, bounds, s->desktopWidth, s->desktopHeight);
 	if (s->cursor)
@@ -1048,46 +1261,68 @@ static void update_geometry(MRDPSession* s)
 // Peer thread: follows the newest layout the client asked for, if any.
 static BOOL follow_layout(MRDPSession* s)
 {
-	if (!s->vdisplay || !s->graphicsStarted)
+	if (!s->graphicsStarted)
 		return YES;
 	const uint64_t start = mrdp_now_ns();
 	if (start - s->lastResizeNs < MRDP_RESIZE_GAP_NS)
 		return YES;
 	os_unfair_lock_lock(&s->layoutLock);
 	const BOOL pending = s->layoutPending;
-	UINT32 width = s->layoutWidth;
-	UINT32 height = s->layoutHeight;
+	const UINT32 askedWidth = s->layoutWidth;
+	const UINT32 askedHeight = s->layoutHeight;
 	const UINT32 scale = s->layoutScale;
 	s->layoutPending = NO;
 	os_unfair_lock_unlock(&s->layoutLock);
 	if (!pending)
 		return YES;
 
-	fit_size(&width, &height);
-	const BOOL hidpi = wants_hidpi(scale);
+	UINT32 width = 0, height = 0;
+	BOOL hidpi = NO;
+	client_pixels(s, askedWidth, askedHeight, scale, &width, &height, &hidpi);
 	MRDPVirtualDisplay* vd = s->vdisplay;
-	if (width == s->desktopWidth && height == s->desktopHeight && hidpi == vd.hiDPI)
-		return YES;
+	BOOL resized = NO;
+	if (vd)
+	{
+		fit_size(&width, &height);
+		fit_hidpi(&width, &height, hidpi);
+		if (width == s->desktopWidth && height == s->desktopHeight && hidpi == vd.hiDPI)
+			return YES;
+	}
+	else
+	{
+		const UINT32 oldWidth = s->desktopWidth, oldHeight = s->desktopHeight;
+		const CGRect oldContent = s->content;
+		fit_mac(s, width, height);
+		if (s->desktopWidth == oldWidth && s->desktopHeight == oldHeight &&
+		    CGRectEqualToRect(s->content, oldContent))
+			return YES;
+		resized = YES;
+	}
 
 	dispatch_sync(s->encodeQueue, ^{
 		stop_pipeline(s);
 	});
-	__block BOOL resized = NO;
-	dispatch_sync(display_queue(), ^{
-		resized = [vd resizeToWidth:(int)width height:(int)height hiDPI:hidpi];
-		if (!resized && hidpi)
-		{
-			// Some Macs (virtual machines among them) offer no HiDPI mode at
-			// this size; sharp text is not worth a failed resize.
-			MRDP_INFO("no HiDPI mode at %ux%u; using it at 1x", width, height);
-			atomic_store(&g_noHiDPI, true);
-			resized = [vd resizeToWidth:(int)width height:(int)height hiDPI:NO];
-		}
-	});
-	if (vd.pixelWidth >= MRDP_MIN_SIDE && vd.pixelHeight >= MRDP_MIN_SIDE)
+	if (vd)
 	{
-		s->desktopWidth = (UINT32)vd.pixelWidth & ~1u;
-		s->desktopHeight = (UINT32)vd.pixelHeight & ~1u;
+		__block BOOL ok = NO;
+		dispatch_sync(display_queue(), ^{
+			ok = [vd resizeToWidth:(int)width height:(int)height hiDPI:hidpi];
+			if (!ok && hidpi)
+			{
+				// Some Macs (virtual machines among them) offer no HiDPI mode
+				// at this size; sharp text is not worth a failed resize.
+				MRDP_INFO("no HiDPI mode at %ux%u; using it at 1x", width, height);
+				atomic_store(&g_noHiDPI, true);
+				ok = [vd resizeToWidth:(int)width height:(int)height hiDPI:NO];
+			}
+		});
+		resized = ok;
+		if (vd.pixelWidth >= MRDP_MIN_SIDE && vd.pixelHeight >= MRDP_MIN_SIDE)
+		{
+			s->desktopWidth = (UINT32)vd.pixelWidth & ~1u;
+			s->desktopHeight = (UINT32)vd.pixelHeight & ~1u;
+		}
+		s->content = CGRectMake(0, 0, s->desktopWidth, s->desktopHeight);
 	}
 	rdpSettings* settings = s->peer->context->settings;
 	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, s->desktopWidth) ||
@@ -1102,8 +1337,9 @@ static BOOL follow_layout(MRDPSession* s)
 		started = start_pipeline(s);
 	});
 	s->lastResizeNs = mrdp_now_ns();
-	MRDP_INFO("%s %ux%u%s for the client in %.0f ms", resized ? "resized to" : "kept",
-	          s->desktopWidth, s->desktopHeight, vd.hiDPI ? " (HiDPI)" : "",
+	MRDP_INFO("%s %ux%u%s for the client's %ux%u window in %.0f ms",
+	          resized ? "resized to" : "kept", s->desktopWidth, s->desktopHeight,
+	          vd.hiDPI ? " (HiDPI)" : "", askedWidth, askedHeight,
 	          (double)(s->lastResizeNs - start) / 1e6);
 	if (!started)
 		MRDP_ERR("could not restart screen capture after resizing");
@@ -1160,34 +1396,58 @@ static BOOL on_logon(freerdp_peer* client, const SEC_WINNT_AUTH_IDENTITY* identi
 	return TRUE;
 }
 
-// Peer thread, before activation: scales the Mac's screen down (never up),
-// keeping its shape, to fit inside the client's size and H.264's limits.
-static void fit_to_client(MRDPSession* s, UINT32 clientWidth, UINT32 clientHeight)
+static const char* os_name(UINT32 major)
 {
-	const double mw = s->desktopWidth, mh = s->desktopHeight;
-	if (mw < 1 || mh < 1)
-		return;
-	double boxW = clientWidth, boxH = clientHeight;
-	// A client held the other way round (a phone in portrait) still shows a
-	// landscape Mac best at its long side.
-	if (boxW > 0 && boxH > 0 && ((mw >= mh) != (boxW >= boxH)))
+	switch (major)
 	{
-		const double t = boxW;
-		boxW = boxH;
-		boxH = t;
+		case OSMAJORTYPE_WINDOWS:
+			return "Windows";
+		case OSMAJORTYPE_MACINTOSH:
+			return "Mac";
+		case OSMAJORTYPE_UNIX:
+			return "Unix";
+		case OSMAJORTYPE_IOS:
+			return "iOS";
+		case OSMAJORTYPE_OSX:
+			return "macOS";
+		case OSMAJORTYPE_ANDROID:
+			return "Android";
+		case OSMAJORTYPE_CHROME_OS:
+			return "ChromeOS";
+		default:
+			return "an unnamed system";
 	}
-	double scale = 1.0;
-	if (boxW >= MRDP_MIN_SIDE && boxH >= MRDP_MIN_SIDE)
-		scale = MIN(scale, MIN(boxW / mw, boxH / mh));
-	scale = MIN(scale, MIN(MRDP_H264_MAX_WIDTH / mw, MRDP_H264_MAX_HEIGHT / mh));
-	if (scale >= 1.0)
-		return;
-	const UINT32 w = (UINT32)MAX(MRDP_MIN_SIDE, floor(mw * scale + 1e-6)) & ~1u;
-	const UINT32 h = (UINT32)MAX(MRDP_MIN_SIDE, floor(mh * scale + 1e-6)) & ~1u;
-	MRDP_INFO("the client asked for %ux%u; sending the Mac's %.0fx%.0f screen at %ux%u",
-	          clientWidth, clientHeight, mw, mh, w, h);
-	s->desktopWidth = w;
-	s->desktopHeight = h;
+}
+
+// Peer thread, at the first activation, when the client's capabilities
+// (its system among them) are known: picks the desktop for its window.
+static void choose_size(MRDPSession* s, rdpSettings* settings)
+{
+	const UINT32 width = freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
+	const UINT32 height = freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
+	const UINT32 scale = freerdp_settings_get_uint32(settings, FreeRDP_DesktopScaleFactor);
+	const UINT32 os = freerdp_settings_get_uint32(settings, FreeRDP_OsMajorType);
+	s->mobile = os == OSMAJORTYPE_IOS || os == OSMAJORTYPE_ANDROID;
+	MRDP_INFO("the client runs on %s and asks for %ux%u at %u%% (device %u%%, %ux%u mm, %s)",
+	          os_name(os), width, height, scale,
+	          freerdp_settings_get_uint32(settings, FreeRDP_DeviceScaleFactor),
+	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopPhysicalWidth),
+	          freerdp_settings_get_uint32(settings, FreeRDP_DesktopPhysicalHeight),
+	          freerdp_settings_get_uint16(settings, FreeRDP_DesktopOrientation) % 180 ? "portrait"
+	                                                                                   : "landscape");
+	UINT32 pw = 0, ph = 0;
+	BOOL hidpi = NO;
+	client_pixels(s, width, height, scale, &pw, &ph, &hidpi);
+	if (s->mobile && pw != width)
+		MRDP_INFO("a phone or tablet: sending twice the pixels, %ux%u, for sharp text", pw, ph);
+
+	// With a virtual display the client gets the size it asked for.
+	if (s->config.virtualDisplay && !s->vdisplay)
+		create_virtual_display(s, pw, ph, hidpi);
+	// Without one, the Mac's screen fitted to the client's window, so a
+	// phone isn't sent a 4K picture.
+	if (!s->vdisplay)
+		fit_mac(s, pw, ph);
 }
 
 static BOOL on_post_connect(freerdp_peer* client)
@@ -1230,17 +1490,6 @@ static BOOL on_post_connect(freerdp_peer* client)
 		return FALSE;
 	}
 
-	// Without a virtual display, the Mac's screen scaled down to fit the
-	// size the client asked for, so a phone isn't sent a 4K picture.
-	if (!s->config.virtualDisplay)
-		fit_to_client(s, freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
-		              freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
-
-	// With a virtual display the client gets the size it asked for.
-	if (s->config.virtualDisplay && !s->vdisplay)
-		create_virtual_display(s, freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth),
-		                       freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight),
-		                       freerdp_settings_get_uint32(settings, FreeRDP_DesktopScaleFactor));
 	return TRUE;
 }
 
@@ -1249,12 +1498,12 @@ static BOOL on_activate(freerdp_peer* client)
 	MRDPSession* s = session_of(client->context);
 	rdpSettings* settings = client->context->settings;
 
-	__block CGRect bounds = CGRectZero;
-	dispatch_sync(s->encodeQueue, ^{
-		bounds = s->source ? s->source.bounds : CGRectZero;
-	});
-	if (CGRectIsEmpty(bounds))
-		bounds = CGDisplayBounds(s->display);
+	if (!s->sized)
+	{
+		s->sized = YES;
+		choose_size(s, settings);
+	}
+	const CGRect bounds = desktop_bounds(s);
 
 	// The client may have asked for another size: make it take ours.
 	const UINT32 mrdp_desktop_width = s->desktopWidth;
@@ -1317,6 +1566,8 @@ static BOOL on_synchronize(rdpInput* input, UINT32 flags)
 static BOOL on_keyboard(rdpInput* input, UINT16 flags, UINT8 code)
 {
 	MRDPSession* s = session_of(input->context);
+	if (!(flags & KBD_FLAGS_RELEASE))
+		note_press(s);
 	if (s->input)
 		mrdp_input_keyboard(s->input, flags, code);
 	return TRUE;
@@ -1325,17 +1576,35 @@ static BOOL on_keyboard(rdpInput* input, UINT16 flags, UINT8 code)
 static BOOL on_unicode(rdpInput* input, UINT16 flags, UINT16 code)
 {
 	MRDPSession* s = session_of(input->context);
+	if (!(flags & KBD_FLAGS_RELEASE))
+		note_press(s);
 	if (s->input)
 		mrdp_input_unicode(s->input, flags, code);
 	return TRUE;
 }
 
+// Keeps the pointer on the Mac's picture when the client points into the
+// letterbox bars.
+static void clamp_to_content(const MRDPSession* s, UINT16* x, UINT16* y)
+{
+	const CGRect c = s->content;
+	if (c.size.width < 1 || c.size.height < 1)
+		return;
+	const double minX = ceil(c.origin.x), maxX = floor(c.origin.x + c.size.width) - 1;
+	const double minY = ceil(c.origin.y), maxY = floor(c.origin.y + c.size.height) - 1;
+	*x = (UINT16)MIN(MAX((double)*x, minX), maxX);
+	*y = (UINT16)MIN(MAX((double)*y, minY), maxY);
+}
+
 static BOOL on_mouse(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	MRDPSession* s = session_of(input->context);
+	clamp_to_content(s, &x, &y);
 	s->lastClientMouseNs = mrdp_now_ns();
 	s->pointerX = x;
 	s->pointerY = y;
+	if (flags & PTR_FLAGS_DOWN)
+		note_press(s);
 	if (s->input)
 		mrdp_input_mouse(s->input, flags, x, y);
 	return TRUE;
@@ -1344,9 +1613,12 @@ static BOOL on_mouse(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 static BOOL on_extended_mouse(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	MRDPSession* s = session_of(input->context);
+	clamp_to_content(s, &x, &y);
 	s->lastClientMouseNs = mrdp_now_ns();
 	s->pointerX = x;
 	s->pointerY = y;
+	if (flags & PTR_XFLAGS_DOWN)
+		note_press(s);
 	if (s->input)
 		mrdp_input_extended_mouse(s->input, flags, x, y);
 	return TRUE;
@@ -1479,6 +1751,9 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 		mrdp_capture_size(s->display, config->maxWidth, &width, &height);
 		s->desktopWidth = (UINT32)(width > 0 ? width : config->desktopWidth);
 		s->desktopHeight = (UINT32)(height > 0 ? height : config->desktopHeight);
+		s->macWidth = s->desktopWidth;
+		s->macHeight = s->desktopHeight;
+		s->content = CGRectMake(0, 0, s->desktopWidth, s->desktopHeight);
 		if (config->statsFile)
 		{
 			s->statsFile = fopen(config->statsFile, "a");
@@ -1563,7 +1838,7 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 					break;
 			}
 
-			if (s->activated && s->vdisplay && !s->dispTried &&
+			if (s->activated && !s->dispTried &&
 			    WTSVirtualChannelManagerIsChannelJoined(s->vcm, DRDYNVC_SVC_CHANNEL_NAME) &&
 			    WTSVirtualChannelManagerGetDrdynvcState(s->vcm) == DRDYNVC_STATE_READY)
 				open_disp(s);

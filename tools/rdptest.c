@@ -20,6 +20,7 @@
 #include <freerdp/client/channels.h>
 #include <freerdp/client/cliprdr.h>
 #include <freerdp/client/cmdline.h>
+#include <freerdp/constants.h>
 #include <freerdp/client/disp.h>
 #include <freerdp/client/rdpgfx.h>
 #include <freerdp/freerdp.h>
@@ -130,9 +131,16 @@ static pPointerPosition g_origPointerPosition;
 static const char* g_clipSend;
 static char g_clipReceived[256];
 static unsigned long g_clipServerRequests;
+// --clip-reannounce: announce our text again every second, as Windows App on
+// iPhone does whenever it comes to the front, until the server first fetches
+// it (so later steps of a test are not raced by new announcements).
+static BOOL g_clipReannounce;
+static CliprdrClientContext* g_clip;
+static unsigned long g_clipAnnounced;
 
 static UINT clip_send_list(CliprdrClientContext* clip)
 {
+	g_clipAnnounced++;
 	CLIPRDR_FORMAT format = { .formatId = CF_UNICODETEXT, .formatName = NULL };
 	CLIPRDR_FORMAT_LIST list = { 0 };
 	list.common.msgType = CB_FORMAT_LIST;
@@ -233,6 +241,13 @@ static UINT clip_server_data_request(CliprdrClientContext* clip,
 // does when its window is resized.
 static DispClientContext* g_disp;
 static UINT32 g_resizeW, g_resizeH, g_resizeScale = 100;
+// The desktop size the resize should bring (the server may send a phone
+// twice the pixels it asks for); by default the size asked for. With
+// --resize-expect shape, any new size of the asked-for shape (portrait or
+// landscape) will do.
+static UINT32 g_expectW, g_expectH;
+static BOOL g_expectShape;
+static int g_firstW, g_firstH; // the desktop before the resize
 static double g_resizeAt = 4;
 static double g_resizeSent;  // seconds since start, or 0
 static double g_resizeShown; // seconds since start, or 0
@@ -246,7 +261,7 @@ static BOOL send_resize(void)
 	m.Height = g_resizeH;
 	m.PhysicalWidth = g_resizeW * 254 / 960; // about 96 dpi, in mm
 	m.PhysicalHeight = g_resizeH * 254 / 960;
-	m.Orientation = ORIENTATION_LANDSCAPE;
+	m.Orientation = g_resizeH > g_resizeW ? ORIENTATION_PORTRAIT : ORIENTATION_LANDSCAPE;
 	m.DesktopScaleFactor = g_resizeScale;
 	m.DeviceScaleFactor = g_resizeScale >= 150 ? 180 : 100;
 	return g_disp->SendMonitorLayout(g_disp, 1, &m) == CHANNEL_RC_OK;
@@ -341,6 +356,7 @@ static void on_channel_connected(void* ctx, const ChannelConnectedEventArgs* e)
 	if (strcmp(e->name, CLIPRDR_SVC_CHANNEL_NAME) != 0)
 		return;
 	CliprdrClientContext* clip = (CliprdrClientContext*)e->pInterface;
+	g_clip = clip;
 	clip->MonitorReady = clip_monitor_ready;
 	clip->ServerCapabilities = clip_server_caps;
 	clip->ServerFormatList = clip_server_format_list;
@@ -392,7 +408,17 @@ static BOOL on_end_paint(rdpContext* context)
 	if (tc->paints == 0)
 		tc->firstPaint = now_s() - g_start;
 	tc->paints++;
-	if (g_resizeSent > 0 && (UINT32)gdi->width == g_resizeW && (UINT32)gdi->height == g_resizeH)
+	if (g_resizeSent == 0)
+	{
+		g_firstW = gdi->width;
+		g_firstH = gdi->height;
+	}
+	const BOOL expected =
+	    g_expectShape
+	        ? ((gdi->height > gdi->width) == (g_resizeH > g_resizeW) &&
+	           (gdi->width != g_firstW || gdi->height != g_firstH))
+	        : ((UINT32)gdi->width == g_expectW && (UINT32)gdi->height == g_expectH);
+	if (g_resizeSent > 0 && expected)
 	{
 		if (g_resizeShown == 0)
 			g_resizeShown = now_s() - g_start;
@@ -553,6 +579,8 @@ int main(int argc, char* argv[])
 			latencyPath = argv[++i];
 		else if (strcmp(argv[i], "--clip-send") == 0 && i + 1 < argc)
 			g_clipSend = argv[++i];
+		else if (strcmp(argv[i], "--clip-reannounce") == 0)
+			g_clipReannounce = TRUE;
 		else if (strcmp(argv[i], "--resize") == 0 && i + 1 < argc)
 		{
 			// WxH, or WxH@scale for a scale in percent
@@ -562,10 +590,29 @@ int main(int argc, char* argv[])
 				return 2;
 			}
 		}
+		else if (strcmp(argv[i], "--resize-expect") == 0 && i + 1 < argc)
+		{
+			if (strcmp(argv[i + 1], "shape") == 0)
+			{
+				g_expectShape = TRUE;
+				i++;
+			}
+			else if (sscanf(argv[++i], "%ux%u", &g_expectW, &g_expectH) != 2)
+			{
+				fprintf(stderr, "rdptest: --resize-expect takes WxH or shape\n");
+				return 2;
+			}
+		}
 		else if (strcmp(argv[i], "--resize-at") == 0 && i + 1 < argc)
 			g_resizeAt = atof(argv[++i]);
 		else
 			rest[nrest++] = argv[i];
+	}
+
+	if (!g_expectW && !g_expectShape)
+	{
+		g_expectW = g_resizeW;
+		g_expectH = g_resizeH;
 	}
 
 	if (latencyPath)
@@ -597,6 +644,10 @@ int main(int argc, char* argv[])
 	if (status)
 		return freerdp_client_settings_command_line_status_print(context->settings, status, nrest,
 		                                                         rest);
+	// Windows App on iPhone says it runs on iOS.
+	if (g_asIOS &&
+	    !freerdp_settings_set_uint32(context->settings, FreeRDP_OsMajorType, OSMAJORTYPE_IOS))
+		return 2;
 
 	if (freerdp_client_start(context) != 0)
 		return 2;
@@ -614,6 +665,7 @@ int main(int argc, char* argv[])
 	fprintf(stderr, "rdptest: connected in %.2f s\n", connected);
 
 	double lastMove = 0;
+	double lastAnnounce = 0;
 	int step = 0;
 	while (!freerdp_shall_disconnect_context(context))
 	{
@@ -658,6 +710,13 @@ int main(int argc, char* argv[])
 			}
 		}
 
+		if (g_clipReannounce && g_clipSend && g_clip && g_clipAnnounced > 0 && g_clipServerRequests == 0 &&
+		    t - lastAnnounce >= 1.0)
+		{
+			lastAnnounce = t;
+			(void)clip_send_list(g_clip);
+		}
+
 		if (moveMouse && context->gdi && t - lastMove > 0.05)
 		{
 			lastMove = t;
@@ -682,8 +741,10 @@ int main(int argc, char* argv[])
 	        "%lu moves\n",
 	        g_pointerNew, g_pointerW, g_pointerH, g_pointerBpp, g_pointerOpaque, g_pointerCached,
 	        g_pointerPosition);
-	fprintf(stderr, "rdptest: clipboard: server fetched our text %lu times, got '%s' from it\n",
-	        g_clipServerRequests, g_clipReceived);
+	fprintf(stderr,
+	        "rdptest: clipboard: announced our text %lu times, server fetched it %lu times, "
+	        "got '%s' from it\n",
+	        g_clipAnnounced, g_clipServerRequests, g_clipReceived);
 	if (g_nlatency > 0)
 	{
 		qsort(g_latency, g_nlatency, sizeof(double), cmp_double);
@@ -707,11 +768,13 @@ int main(int argc, char* argv[])
 	if (g_resizeW)
 	{
 		if (g_resizeShown > 0)
-			fprintf(stderr, "rdptest: resize to %ux%u: shown after %.0f ms, %lu updates at that size\n",
-			        g_resizeW, g_resizeH, (g_resizeShown - g_resizeSent) * 1000, g_paintsAfterResize);
+			fprintf(stderr, "rdptest: resize to %ux%u: shown after %.0f ms, %lu updates at %dx%d\n",
+			        g_resizeW, g_resizeH, (g_resizeShown - g_resizeSent) * 1000, g_paintsAfterResize,
+			        gdi ? gdi->width : 0, gdi ? gdi->height : 0);
 		else
-			fprintf(stderr, "rdptest: resize to %ux%u: not shown (desktop %dx%d)\n", g_resizeW,
-			        g_resizeH, gdi ? gdi->width : 0, gdi ? gdi->height : 0);
+			fprintf(stderr, "rdptest: resize to %ux%u: not shown (desktop %dx%d, expected %ux%u)\n",
+			        g_resizeW, g_resizeH, gdi ? gdi->width : 0, gdi ? gdi->height : 0, g_expectW,
+			        g_expectH);
 	}
 	if (screenshot && gdi)
 	{

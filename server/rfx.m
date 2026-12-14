@@ -4,7 +4,6 @@
 #import "rfx.h"
 
 #include <freerdp/codec/color.h>
-#include <freerdp/codec/progressive.h>
 #include <freerdp/codec/region.h>
 #include <freerdp/codec/rfx.h>
 #include <winpr/stream.h>
@@ -18,12 +17,25 @@
 @interface MRDPRemoteFXEncoder ()
 {
 	RFX_CONTEXT *_rfx;
-	PROGRESSIVE_CONTEXT *_progressiveCtx;
 	dispatch_queue_t _queue;
-	CVPixelBufferRef _prev; // the last frame encoded, encoder queue only
+	wStream *_stream;
+	// What the client's surface shows: every tile sent is copied here
+	// first and encoded from here. Changes are found against it, not
+	// against the last captured buffer, which ScreenCaptureKit may reuse
+	// for a newer picture while we still hold it (and then nothing would
+	// look changed, leaving old pictures on the client).
+	uint8_t *_shadow;
+	size_t _shadowStride;
+	BOOL _haveShadow;
 	BOOL _invalid;
 }
 @end
+
+// Quantization (MS-RDPRFX 2.2.2.1.5): how many low bits of each band are
+// dropped, 6 dropping none. FreeRDP's default (6,6,6,6,7,7,8,8,8,9) drops
+// 2 to 3 bits of the finest detail, which smears text; we drop none, which
+// is near lossless and about twice the size, fine on a local network.
+static const UINT32 kSharpQuant[10] = { 6, 6, 6, 6, 6, 6, 6, 6, 6, 6 };
 
 @implementation MRDPRemoteFXEncoder
 
@@ -41,40 +53,62 @@
 	_width = width;
 	_height = height;
 	_progressive = progressive;
-	if (progressive)
-	{
-		// Every message carries its own sync and context blocks and whole
-		// ("simple") tiles, so the client needs no earlier state but the
-		// surface's tiles.
-		_progressiveCtx = progressive_context_new(TRUE);
-		if (!_progressiveCtx)
-			return nil;
-		_queue = dispatch_queue_create("macrdp.rfx", DISPATCH_QUEUE_SERIAL);
-		return self;
-	}
+	// Both forms share the RemoteFX tile encoding; the graphics pipeline's
+	// RemoteFX uses RLGR1 (MS-RDPEGFX 2.2.4.1). The progressive form writes
+	// every message with its own sync and context blocks and whole
+	// ("simple") tiles, so the client needs no state but the surface's.
 	_rfx = rfx_context_new_ex(TRUE, 0);
 	if (!_rfx)
 		return nil;
-	// The graphics pipeline's RemoteFX uses RLGR1 (MS-RDPEGFX 2.2.4.1).
 	if (!rfx_context_set_mode(_rfx, RLGR1) || !rfx_context_reset(_rfx, (UINT32)width, (UINT32)height))
-	{
-		rfx_context_free(_rfx);
-		_rfx = NULL;
 		return nil;
-	}
 	rfx_context_set_pixel_format(_rfx, PIXEL_FORMAT_BGRX32);
+	_shadowStride = (size_t)width * 4;
+	_shadow = calloc((size_t)height, _shadowStride);
+	_stream = Stream_New(NULL, 256 * 1024);
+	if (!_shadow || !_stream)
+		return nil;
+	[self sharpen];
 	_queue = dispatch_queue_create("macrdp.rfx", DISPATCH_QUEUE_SERIAL);
 	return self;
+}
+
+// FreeRDP has no setter for the quantization: the context makes its table
+// on the first message, and each message points at it. Encode a throwaway
+// tile, then change the table it points at. Every later message is
+// quantized and labelled with the new values.
+- (void)sharpen
+{
+	RFX_RECT r = { 0, 0, (UINT16)MIN(64, _width), (UINT16)MIN(64, _height) };
+	RFX_MESSAGE *m = rfx_encode_message(_rfx, &r, 1, _shadow, (UINT32)_width, (UINT32)_height,
+	                                    (UINT32)_shadowStride);
+	if (!m)
+		return;
+	UINT16 n = 0;
+	UINT32 *quants = (UINT32 *)rfx_message_get_quants(m, &n);
+	if (quants && n >= 1)
+		memcpy(quants, kSharpQuant, sizeof(kSharpQuant));
+	rfx_message_free(_rfx, m);
+	(void)rfx_context_reset(_rfx, (UINT32)_width, (UINT32)_height);
+
+	m = rfx_encode_message(_rfx, &r, 1, _shadow, (UINT32)_width, (UINT32)_height,
+	                       (UINT32)_shadowStride);
+	if (!m)
+		return;
+	const UINT32 *now = rfx_message_get_quants(m, &n);
+	const BOOL sharp = now && n >= 1 && memcmp(now, kSharpQuant, sizeof(kSharpQuant)) == 0;
+	rfx_message_free(_rfx, m);
+	(void)rfx_context_reset(_rfx, (UINT32)_width, (UINT32)_height);
+	MRDP_INFO("RemoteFX: %s detail", sharp ? "full" : "standard");
 }
 
 - (void)dealloc
 {
 	if (_rfx)
 		rfx_context_free(_rfx);
-	if (_progressiveCtx)
-		progressive_context_free(_progressiveCtx);
-	if (_prev)
-		CVPixelBufferRelease(_prev);
+	if (_stream)
+		Stream_Free(_stream, TRUE);
+	free(_shadow);
 }
 
 - (BOOL)usingHardware
@@ -188,26 +222,34 @@ size_t mrdp_changed_tiles(const uint8_t *cur, size_t curStride, const uint8_t *p
 	return n;
 }
 
+static void copy_rect(uint8_t *dst, size_t dstStride, const uint8_t *src, size_t srcStride,
+                      const RFX_RECT *r)
+{
+	const size_t bytes = (size_t)r->width * 4;
+	for (int row = 0; row < r->height; row++)
+		memcpy(dst + (size_t)(r->y + row) * dstStride + (size_t)r->x * 4,
+		       src + (size_t)(r->y + row) * srcStride + (size_t)r->x * 4, bytes);
+}
+
 // Encoder queue only.
 - (MRDPEncodedFrame *)encodeNow:(CVPixelBufferRef)pixelBuffer keyframe:(BOOL)keyframe
 {
 	if (CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
 		return nil;
-	const BYTE *base = CVPixelBufferGetBaseAddress(pixelBuffer);
+	const uint8_t *base = CVPixelBufferGetBaseAddress(pixelBuffer);
 	const size_t stride = CVPixelBufferGetBytesPerRow(pixelBuffer);
 
 	RFX_RECT rects[MRDP_RFX_MAX_RECTS];
 	size_t count = 0;
-	if (!keyframe && _prev && CVPixelBufferLockBaseAddress(_prev, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess)
+	const BOOL full = keyframe || !_haveShadow;
+	if (!full)
 	{
 		int r[MRDP_RFX_MAX_RECTS * 4];
-		count = mrdp_changed_tiles(base, stride, CVPixelBufferGetBaseAddress(_prev),
-		                           CVPixelBufferGetBytesPerRow(_prev), _width, _height, r,
+		count = mrdp_changed_tiles(base, stride, _shadow, _shadowStride, _width, _height, r,
 		                           MRDP_RFX_MAX_RECTS);
 		for (size_t i = 0; i < count; i++)
 			rects[i] = (RFX_RECT){ (UINT16)r[i * 4], (UINT16)r[i * 4 + 1], (UINT16)r[i * 4 + 2],
 				                   (UINT16)r[i * 4 + 3] };
-		CVPixelBufferUnlockBaseAddress(_prev, kCVPixelBufferLock_ReadOnly);
 	}
 	else
 	{
@@ -215,9 +257,13 @@ size_t mrdp_changed_tiles(const uint8_t *cur, size_t curStride, const uint8_t *p
 		count = 1;
 		// A full picture also carries the stream headers again, in case the
 		// client made a new surface (and a new decoder) since the last ones.
-		if (_rfx)
-			(void)rfx_context_reset(_rfx, (UINT32)_width, (UINT32)_height);
+		(void)rfx_context_reset(_rfx, (UINT32)_width, (UINT32)_height);
 	}
+	// Exactly what is sent goes into the shadow, read once from the capture.
+	for (size_t i = 0; i < count; i++)
+		copy_rect(_shadow, _shadowStride, base, stride, &rects[i]);
+	CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+	_haveShadow = YES;
 
 	if (count == 0)
 	{
@@ -227,67 +273,32 @@ size_t mrdp_changed_tiles(const uint8_t *cur, size_t curStride, const uint8_t *p
 		count = 1;
 	}
 
-	MRDPEncodedFrame *out = nil;
-	if (_progressiveCtx)
+	Stream_ResetPosition(_stream);
+	BOOL ok = NO;
+	if (_progressive)
 	{
-		REGION16 region;
-		region16_init(&region);
-		BOOL ok = YES;
-		for (size_t i = 0; i < count && ok; i++)
+		RFX_MESSAGE *message = rfx_encode_message(_rfx, rects, count, _shadow, (UINT32)_width,
+		                                          (UINT32)_height, (UINT32)_shadowStride);
+		if (message)
 		{
-			const RECTANGLE_16 r = { rects[i].x, rects[i].y, (UINT16)(rects[i].x + rects[i].width),
-				                     (UINT16)(rects[i].y + rects[i].height) };
-			ok = region16_union_rect(&region, &region, &r);
+			ok = rfx_write_message_progressive_simple(_rfx, _stream, message);
+			rfx_message_free(_rfx, message);
 		}
-		BYTE *data = NULL;
-		UINT32 length = 0;
-		const int rc = ok ? progressive_compress(_progressiveCtx, base, (UINT32)(stride * (size_t)_height),
-		                                         PIXEL_FORMAT_BGRX32, (UINT32)_width, (UINT32)_height,
-		                                         (UINT32)stride, &region, &data, &length)
-		                  : -1;
-		region16_uninit(&region);
-		if (rc > 0 && data && length)
-		{
-			out = [MRDPEncodedFrame new];
-			out.annexB = [NSData dataWithBytes:data length:length];
-			out.keyframe = keyframe;
-			out.remoteFX = YES;
-			out.progressive = YES;
-		}
-		else
-			MRDP_ERR("RemoteFX Progressive encoding failed (%d)", rc);
-		CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
-		if (out)
-		{
-			CVPixelBufferRetain(pixelBuffer);
-			if (_prev)
-				CVPixelBufferRelease(_prev);
-			_prev = pixelBuffer;
-		}
-		return out;
-	}
-	wStream *s = Stream_New(NULL, 64 * 1024);
-	if (s && rfx_compose_message(_rfx, s, rects, count, base, (UINT32)_width, (UINT32)_height,
-	                             (UINT32)stride))
-	{
-		out = [MRDPEncodedFrame new];
-		out.annexB = [NSData dataWithBytes:Stream_Buffer(s) length:Stream_GetPosition(s)];
-		out.keyframe = keyframe;
-		out.remoteFX = YES;
 	}
 	else
-		MRDP_ERR("RemoteFX encoding failed");
-	if (s)
-		Stream_Free(s, TRUE);
-	CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
-
-	if (out)
+		ok = rfx_compose_message(_rfx, _stream, rects, count, _shadow, (UINT32)_width,
+		                         (UINT32)_height, (UINT32)_shadowStride);
+	if (!ok || Stream_GetPosition(_stream) == 0)
 	{
-		CVPixelBufferRetain(pixelBuffer);
-		if (_prev)
-			CVPixelBufferRelease(_prev);
-		_prev = pixelBuffer;
+		MRDP_ERR("%s encoding failed", self.codecName);
+		_haveShadow = NO; // the client may lack those tiles: send all next time
+		return nil;
 	}
+	MRDPEncodedFrame *out = [MRDPEncodedFrame new];
+	out.annexB = [NSData dataWithBytes:Stream_Buffer(_stream) length:Stream_GetPosition(_stream)];
+	out.keyframe = full;
+	out.remoteFX = YES;
+	out.progressive = _progressive;
 	return out;
 }
 

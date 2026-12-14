@@ -57,6 +57,8 @@ static void usage(const char* app)
 	        "  --virtual-display give the client a screen of its window's size, following\n"
 	        "                    its resizes; the Mac's screens mirror it while connected\n"
 	        "  --stats FILE      append per-frame timings (frame, encode, send, ack in ms)\n"
+	        "  --dump-frame FILE write the last picture captured (RemoteFX only) as a BMP\n"
+	        "                    when a session ends, to compare with what the client shows\n"
 	        "  --verbose         debug logging\n",
 	        app);
 }
@@ -241,6 +243,7 @@ int main(int argc, char* argv[])
 			OPT_BITRATE,
 			OPT_INFLIGHT,
 			OPT_STATS,
+			OPT_DUMP_FRAME,
 			OPT_NO_CLIPBOARD,
 			OPT_NO_AUDIO,
 			OPT_AVC444,
@@ -261,6 +264,7 @@ int main(int argc, char* argv[])
 			{ "bitrate", required_argument, NULL, OPT_BITRATE },
 			{ "inflight", required_argument, NULL, OPT_INFLIGHT },
 			{ "stats", required_argument, NULL, OPT_STATS },
+			{ "dump-frame", required_argument, NULL, OPT_DUMP_FRAME },
 			{ "no-clipboard", no_argument, NULL, OPT_NO_CLIPBOARD },
 			{ "no-audio", no_argument, NULL, OPT_NO_AUDIO },
 			{ "avc444", no_argument, NULL, OPT_AVC444 },
@@ -318,6 +322,9 @@ int main(int argc, char* argv[])
 					break;
 				case OPT_STATS:
 					g_config.statsFile = optarg;
+					break;
+				case OPT_DUMP_FRAME:
+					g_config.dumpFrameFile = optarg;
 					break;
 				case OPT_NO_CLIPBOARD:
 					g_config.noClipboard = true;

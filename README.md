@@ -21,12 +21,17 @@ notarized, so the first launch needs System Settings > Privacy & Security > Open
   In CI, from the server drawing to the client showing it: about 25 to 35 ms at the median.
 - Optional full colour detail (AVC444v2, `--avc444`) for sharp coloured text.
 - RemoteFX Progressive for clients with no H.264, such as Windows App on iPhone, iPad and Android
-  (encoded on the CPU, only the 64x64 tiles that changed).
+  (encoded on the CPU at full detail, only the 64x64 tiles that changed, and the whole
+  picture again once the screen is still).
+- Phones and tablets get twice the pixels they ask for, so text stays sharp on their screens.
 - The Mac's screen scaled down to the size the client asks for, and never past the
-  4096x2304 that H.264 decoders accept.
+  4096x2304 that H.264 decoders accept; a client window of another shape (a phone held
+  upright) gets the Mac centred between black bars. Clients can resize the session
+  (RDP display control) with or without the virtual display.
 - Keyboard and mouse, including the scroll wheel.
 - The mouse pointer's shape, drawn by the client.
-- Clipboard text in both directions.
+- Clipboard text in both directions, fetched only when someone pastes (so iPhones and iPads
+  don't ask "Allow Paste?" every time the app comes to the front).
 - The Mac's sound on the client (Opus where the client supports it).
 - TLS with a generated self-signed certificate; sign-in with the Mac user's password.
 - Optional virtual display (`--virtual-display`) the size of the client's window, which
@@ -75,6 +80,7 @@ Options:
 | `--no-clipboard` | do not share the clipboard |
 | `--no-audio` | do not play the Mac's sound on the client |
 | `--stats FILE` | append per-frame timings |
+| `--dump-frame FILE` | write the last picture captured as a BMP when a session ends (RemoteFX only; for tests) |
 | `--verbose` | debug logging |
 
 ## How AVC444 works here

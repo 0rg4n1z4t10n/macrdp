@@ -1,8 +1,12 @@
 // macrdp: clipboard sharing over the RDP clipboard channel (MS-RDPECLIP).
 //
-// Text copied on either side can be pasted on the other. Text copied on the
-// client is fetched as soon as the client announces it; text copied on the
-// Mac is announced to the client and sent when the client pastes it.
+// Text copied on either side can be pasted on the other. Both sides only
+// announce what they hold, and the text crosses when someone pastes: text
+// copied on the client goes on the Mac's clipboard as a promise, fetched
+// when a Mac app reads it; text copied on the Mac is announced to the client
+// and sent when the client pastes it. Fetching the client's clipboard as
+// soon as it is announced makes iPhones and iPads ask "Allow Paste?" over
+// and over (they announce it again whenever the app comes to the front).
 #pragma once
 
 #import <Foundation/Foundation.h>

@@ -65,18 +65,23 @@ jobs:
           # Clipboard both ways: the client offers text when it connects;
           # later the Mac copies text, which the client should receive.
           printf 'old Mac text' | pbcopy
-          # Wait for the server to put the client's text on the pasteboard
-          # first; copying on the Mac while that write lands races with it.
+          # The client announces its text again every second, as Windows App
+          # on iPhone does; the server must not fetch it until a Mac app
+          # pastes (each fetch makes iOS ask "Allow Paste?").
           (for i in $(seq 1 60); do
-             grep -q "characters from the client" out/server.log && break; sleep 0.5
+             grep -q "offering it to Mac apps" out/server.log && break; sleep 0.5
            done
-           sleep 1; pbpaste > out/pasteboard-from-client.txt; printf 'copied on the Mac' | pbcopy) &
+           sleep 3
+           grep -c "fetching it" out/server.log > out/fetches-before-paste.txt || true
+           pbpaste > out/pasteboard-from-client.txt; sleep 1
+           pbpaste > out/pasteboard-from-client-2.txt
+           printf 'copied on the Mac' | pbcopy) &
           # Something to hear: the sound channel should carry it.
           (for i in 1 2 3 4 5 6; do afplay /System/Library/Sounds/Glass.aiff; done) > /dev/null 2>&1 &
           set +e
           perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 20 --min-frames 1 \
             --move-mouse --screenshot out/client.bmp --latency /tmp/macrdp-lat \
-            --clip-send 'copied on the client' \
+            --clip-send 'copied on the client' --clip-reannounce \
             /v:127.0.0.1:3390 /u:runner /p:ci-secret /cert:ignore /sec:tls \
             /gfx:avc420 /sound:sys:fake /log-level:WARN > out/client.log 2>&1
           rc=$?
@@ -98,6 +103,16 @@ jobs:
           fi
           if ! grep -q "clipboard from server: 'copied on the Mac'" out/client.log; then
             echo "::error::Mac to client clipboard failed"; rc=1
+          fi
+          echo "server fetches before a Mac app pasted: $(cat out/fetches-before-paste.txt)"
+          if [ "$(cat out/fetches-before-paste.txt)" != "0" ]; then
+            echo "::error::the server fetched the client's clipboard before anything pasted"; rc=1
+          fi
+          if [ "$(cat out/pasteboard-from-client-2.txt)" != "copied on the client" ]; then
+            echo "::error::pasting the client's text a second time failed"; rc=1
+          fi
+          if ! grep -q "server fetched it 1 times" out/client.log; then
+            echo "::error::the server should fetch the client's text exactly once"; rc=1
           fi
           sips -s format png out/client.bmp --out out/client.png >/dev/null 2>&1 || true
           screencapture -x out/server-screen.png || true
@@ -140,20 +155,25 @@ jobs:
           MACRDP_PASSWORD: ci-secret
         run: |
           mkdir -p out
-          ./build/macrdp --port 3395 --auth password --verbose \
+          ./build/macrdp --port 3395 --auth password --verbose --dump-frame out/server-frame-rfx.bmp \
             > out/server-rfx.log 2>&1 &
           echo $! > out/server-rfx.pid
           sleep 3
-          ./build/capturebench --animate-only 25 --shm /tmp/macrdp-latrfx > out/animate-rfx.log 2>&1 &
+          # The square animates for the first part of the session only, so
+          # the screen is still at the end, when what the client shows is
+          # compared with what the server captured.
+          ./build/capturebench --animate-only 9 --shm /tmp/macrdp-latrfx > out/animate-rfx.log 2>&1 &
           sleep 2
           set +e
           # --as-ios offers exactly the graphics capabilities Windows App on
-          # iPhone offers (H.264 off) and fails on any codec it can't decode;
-          # /size is the size the iPhone asked for, and sound is on, as there.
-          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 15 --min-frames 1 --as-ios \
+          # iPhone offers (H.264 off), says it runs on iOS and fails on any
+          # codec it can't decode; /size is the size the iPhone asked for, and
+          # sound is on, as there. Halfway through it turns upright.
+          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 16 --min-frames 1 --as-ios \
             --move-mouse --screenshot out/client-rfx.bmp --latency /tmp/macrdp-latrfx \
+            --resize 482x952 --resize-at 5 --resize-expect shape \
             /v:127.0.0.1:3395 /u:runner /p:ci-secret /cert:ignore /sec:tls \
-            /size:952x482 /gfx:RFX /sound:sys:fake /log-level:WARN > out/client-rfx.log 2>&1
+            /size:952x482 /dynamic-resolution /gfx:RFX /sound:sys:fake /log-level:WARN > out/client-rfx.log 2>&1
           rc=$?
           cat out/client-rfx.log
           set -e
@@ -162,17 +182,32 @@ jobs:
           echo "---- server log ----"
           cat out/server-rfx.log
           grep -q "sending RemoteFX Progressive" out/server-rfx.log || { echo "::error::the server did not fall back to RemoteFX Progressive"; rc=1; }
+          grep -q "RemoteFX: full detail" out/server-rfx.log || { echo "::error::RemoteFX kept FreeRDP's coarser quantization"; rc=1; }
           grep -q "offering Windows App on iPhone" out/client-rfx.log || { echo "::error::the client did not offer the iPhone's capabilities"; rc=1; }
           grep -q "graphics codec 0x0009" out/client-rfx.log || { echo "::error::no RemoteFX Progressive updates reached the client"; rc=1; }
           if grep -q "ERROR: the server sent codec" out/client-rfx.log; then
             echo "::error::the server sent a codec Windows App on iPhone cannot decode"; rc=1
           fi
-          fitted=$(sed -n "s/.*screen at \([0-9]*x[0-9]*\).*/\1/p" out/server-rfx.log | head -1)
-          echo "fitted to the client: ${fitted:-no}"
-          if [ -z "$fitted" ] || ! grep -q "desktop $fitted," out/client-rfx.log; then
-            echo "::error::the client did not get the Mac's screen fitted to 952x482"; rc=1
+          # Sharp: a phone gets twice the pixels it asks for.
+          grep -q "the client runs on iOS" out/server-rfx.log || { echo "::error::the server did not see an iOS client"; rc=1; }
+          grep -q "sending twice the pixels, 1904x964" out/server-rfx.log || { echo "::error::the iPhone did not get twice the pixels"; rc=1; }
+          first=$(sed -n "s/.*in a \([0-9]*x[0-9]*\) desktop for the client's 1904x964.*/\1/p;s/.*screen at \([0-9]*x[0-9]*\) for the client's 1904x964.*/\1/p" out/server-rfx.log | head -1)
+          echo "desktop for the landscape phone: ${first:-none}"
+          [ -n "$first" ] || { echo "::error::no desktop was fitted to the landscape phone"; rc=1; }
+          # Upright: the desktop turns upright too (not a squashed landscape one).
+          grep -q "resize to 482x952: shown" out/client-rfx.log || { echo "::error::turning the phone upright was not followed"; rc=1; }
+          upright=$(sed -n "s/.*resized to \([0-9]*\)x\([0-9]*\) for the client's 482x952.*/\1 \2/p" out/server-rfx.log | head -1)
+          echo "desktop for the upright phone: ${upright:-none}"
+          if [ -z "$upright" ] || [ "${upright% *}" -ge "${upright#* }" ]; then
+            echo "::error::the upright phone did not get an upright desktop"; rc=1
           fi
+          # No stale areas: once the screen is still, every tile the client
+          # shows matches what the server captured.
+          echo "---- client picture against the server's ----"
+          python3 tools/compare_frames.py out/client-rfx.bmp out/server-frame-rfx.bmp || { echo "::error::the client's picture differs from the Mac's screen"; rc=1; }
+          grep "quiet-screen\|key press or click" out/server-rfx.log || true
           sips -s format png out/client-rfx.bmp --out out/client-rfx.png >/dev/null 2>&1 || true
+          sips -s format png out/server-frame-rfx.bmp --out out/server-frame-rfx.png >/dev/null 2>&1 || true
           exit $rc
       - name: Virtual display variants
         continue-on-error: true
