@@ -99,7 +99,7 @@ jobs:
           MACRDP_PASSWORD: ci-secret
         run: |
           mkdir -p out
-          ./build/macrdp --port 3391 --auth password --verbose --avc444 --no-audio \
+          MRDP_JOIN_TRACE=1 ./build/macrdp --port 3391 --auth password --verbose --avc444 --no-audio \
             > out/server444.log 2>&1 &
           echo $! > out/server444.pid
           sleep 3

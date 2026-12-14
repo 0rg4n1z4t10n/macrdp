@@ -3,6 +3,7 @@
 
 #include "h264join.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -566,11 +567,30 @@ typedef struct
 	int ops;
 	uint32_t op[MAX_MMCO], a[MAX_MMCO], b[MAX_MMCO];
 	uint32_t frameNum;
+	// For tracing: the slice type and the first reference list command.
+	uint32_t sliceKind;
+	int modIdc; // -1 when the list is not modified
+	uint32_t modValue;
+	const char* refError;
 } marking_t;
+
+static int dpb_find_short(const dpb_t* dpb, int32_t picNum, uint32_t current, uint32_t maxFrameNum);
 
 static int32_t frame_num_wrap(uint32_t frameNum, uint32_t current, uint32_t maxFrameNum)
 {
 	return frameNum > current ? (int32_t)frameNum - (int32_t)maxFrameNum : (int32_t)frameNum;
+}
+
+static const char* check_chosen(const dpb_t* dpb, const dpb_ref* ref)
+{
+	static _Thread_local char msg[96];
+	if (!ref)
+		return "a picture refers to one that is not kept";
+	if (ref->id + 1 == dpb->pictures)
+		return NULL;
+	snprintf(msg, sizeof(msg), "a picture refers to one %u back (%s)", dpb->pictures - ref->id,
+	         ref->longTerm ? "long-term" : "short-term");
+	return msg;
 }
 
 // The first entry of a P slice's default reference list: the short-term
@@ -597,11 +617,34 @@ static const char* check_reference(const dpb_t* dpb, uint32_t current, uint32_t 
 				best = r;
 		}
 	}
-	if (!best)
-		return "a picture refers to nothing";
-	if (best->id + 1 != dpb->pictures)
-		return "a picture refers to an older one";
-	return NULL;
+	return check_chosen(dpb, best);
+}
+
+// With one active reference, the first modification command picks it.
+static const char* check_modified_reference(const dpb_t* dpb, uint32_t idc, uint32_t value,
+                                            uint32_t current, uint32_t maxFrameNum)
+{
+	if (idc == 0 || idc == 1)
+	{
+		int32_t pred = (int32_t)current;
+		const int32_t diff = (int32_t)value + 1;
+		int32_t noWrap = idc == 0 ? pred - diff : pred + diff;
+		if (noWrap < 0)
+			noWrap += (int32_t)maxFrameNum;
+		else if (noWrap >= (int32_t)maxFrameNum)
+			noWrap -= (int32_t)maxFrameNum;
+		const int32_t picNum = noWrap > (int32_t)current ? noWrap - (int32_t)maxFrameNum : noWrap;
+		const int i = dpb_find_short(dpb, picNum, current, maxFrameNum);
+		return check_chosen(dpb, i >= 0 ? &dpb->refs[i] : NULL);
+	}
+	if (idc == 2)
+	{
+		for (int i = 0; i < dpb->count; i++)
+			if (dpb->refs[i].longTerm && dpb->refs[i].longTermIdx == value)
+				return check_chosen(dpb, &dpb->refs[i]);
+		return check_chosen(dpb, NULL);
+	}
+	return "unknown reference list command";
 }
 
 static void dpb_remove(dpb_t* dpb, int i)
@@ -740,6 +783,9 @@ static const char* rewrite_slice(const uint8_t* d, size_t len, const sps_t* sps,
 	if (sps->separateColourPlane)
 		bw_u(&w, br_u(&r, 2), 2);
 	const uint32_t srcFrameNum = br_u(&r, (int)sps->log2MaxFrameNum);
+	memset(mk, 0, sizeof(*mk));
+	mk->modIdc = -1;
+	mk->sliceKind = kind;
 	bw_u(&w, plan->frameNum & ((1u << sps->log2MaxFrameNum) - 1), (int)sps->log2MaxFrameNum);
 	bool field = false;
 	if (!sps->frameMbsOnly)
@@ -783,15 +829,29 @@ static const char* rewrite_slice(const uint8_t* d, size_t len, const sps_t* sps,
 		}
 		if (br_bit(&r)) // ref_pic_list_modification_flag_l0
 		{
-			free(w.d);
-			return "reference list already modified";
+			uint32_t idc = br_ue(&r);
+			if (idc == 3)
+				err = check_reference(dpb, srcFrameNum, 1u << sps->log2MaxFrameNum);
+			else
+			{
+				const uint32_t value = br_ue(&r);
+				mk->modIdc = (int)idc;
+				mk->modValue = value;
+				err = check_modified_reference(dpb, idc, value, srcFrameNum,
+				                               1u << sps->log2MaxFrameNum);
+			}
+			for (int k = 0; idc != 3 && !r.err && k < 64; k++)
+			{
+				idc = br_ue(&r);
+				if (idc != 3)
+					br_ue(&r);
+			}
+			if (!err && idc != 3)
+				err = "unfinished reference list commands";
 		}
-		err = check_reference(dpb, srcFrameNum, 1u << sps->log2MaxFrameNum);
-		if (err)
-		{
-			free(w.d);
-			return err;
-		}
+		else
+			mk->refError = err;
+		err = NULL;
 		if (plan->refersTwoBack)
 		{
 			bw_bit(&w, 1);
@@ -812,7 +872,6 @@ static const char* rewrite_slice(const uint8_t* d, size_t len, const sps_t* sps,
 	// keeps keyframes as long-term references and later drops them with a
 	// command); the joined stream uses the sliding window alone.
 	uint32_t noOutputOfPriorPics = 0;
-	memset(mk, 0, sizeof(*mk));
 	mk->idr = wasIdr;
 	mk->frameNum = srcFrameNum;
 	if (wasIdr)
@@ -1029,6 +1088,8 @@ static const char* rewrite_picture(mrdp_h264_join* j, const picture_t* p, bool i
 				err = rewrite_slice(rbsp, len, &j->sps, ppsTable, plan, dpb, &sliceMarking, out);
 				if (!err && !sawSlice)
 					marking = sliceMarking;
+				else if (!err && sliceMarking.refError && !marking.refError)
+					marking.refError = sliceMarking.refError;
 				sawSlice = true;
 			}
 		}
@@ -1036,6 +1097,31 @@ static const char* rewrite_picture(mrdp_h264_join* j, const picture_t* p, bool i
 		if (err)
 			return err;
 	}
+	if (sawSlice && getenv("MRDP_JOIN_TRACE") && dpb->pictures < 40)
+	{
+		char ops[256] = "";
+		for (int k = 0; k < marking.ops && strlen(ops) < 200; k++)
+			snprintf(ops + strlen(ops), sizeof(ops) - strlen(ops), " %u(%u,%u)", marking.op[k],
+			         marking.a[k], marking.b[k]);
+		char refs[256] = "";
+		for (int k = 0; k < dpb->count && strlen(refs) < 200; k++)
+		{
+			if (dpb->refs[k].longTerm)
+				snprintf(refs + strlen(refs), sizeof(refs) - strlen(refs), " #%u:fn%u:lt%u",
+				         dpb->refs[k].id, dpb->refs[k].frameNum, dpb->refs[k].longTermIdx);
+			else
+				snprintf(refs + strlen(refs), sizeof(refs) - strlen(refs), " #%u:fn%u", dpb->refs[k].id,
+				         dpb->refs[k].frameNum);
+		}
+		fprintf(stderr,
+		        "join %s #%u: %s%s fn %u, list cmd %d/%u, long-term %d, marking%s%s; kept [%s ] %s\n",
+		        isAux ? "aux " : "main", dpb->pictures, marking.idr ? "IDR " : "",
+		        marking.sliceKind == 2 ? "I" : "P", marking.frameNum, marking.modIdc, marking.modValue,
+		        marking.longTermReference, marking.adaptive ? ":" : " sliding", ops, refs,
+		        marking.refError ? marking.refError : "");
+	}
+	if (sawSlice && marking.refError)
+		return marking.refError;
 	if (sawSlice)
 	{
 		const char* err = apply_marking(dpb, &marking, isAux ? j->auxMaxRefFrames : j->sps.maxRefFrames,
