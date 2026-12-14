@@ -534,8 +534,173 @@ typedef struct
 	bool refersTwoBack; // P slices: reference the picture two back
 } slice_plan;
 
+// What one stream's decoder holds as references. The joined stream marks
+// pictures by the sliding window alone and points every P slice at the
+// previous picture of its own kind, so each source P slice must refer to
+// exactly that picture. Following the source's own marking (including its
+// memory management commands) is how that is checked.
+#define MAX_REFS 16
+
+typedef struct
+{
+	uint32_t frameNum;
+	bool longTerm;
+	uint32_t longTermIdx;
+	uint32_t id; // pictures of this stream, counted
+} dpb_ref;
+
+typedef struct
+{
+	dpb_ref refs[MAX_REFS];
+	int count;
+	uint32_t pictures;
+} dpb_t;
+
+#define MAX_MMCO 32
+
+typedef struct
+{
+	bool idr;
+	bool longTermReference;
+	bool adaptive;
+	int ops;
+	uint32_t op[MAX_MMCO], a[MAX_MMCO], b[MAX_MMCO];
+	uint32_t frameNum;
+} marking_t;
+
+static int32_t frame_num_wrap(uint32_t frameNum, uint32_t current, uint32_t maxFrameNum)
+{
+	return frameNum > current ? (int32_t)frameNum - (int32_t)maxFrameNum : (int32_t)frameNum;
+}
+
+// The first entry of a P slice's default reference list: the short-term
+// picture with the highest picture number, or else the long-term picture
+// with the lowest long-term number.
+static const char* check_reference(const dpb_t* dpb, uint32_t current, uint32_t maxFrameNum)
+{
+	const dpb_ref* best = NULL;
+	for (int i = 0; i < dpb->count; i++)
+	{
+		const dpb_ref* r = &dpb->refs[i];
+		if (r->longTerm)
+			continue;
+		if (!best || frame_num_wrap(r->frameNum, current, maxFrameNum) >
+		                 frame_num_wrap(best->frameNum, current, maxFrameNum))
+			best = r;
+	}
+	if (!best)
+	{
+		for (int i = 0; i < dpb->count; i++)
+		{
+			const dpb_ref* r = &dpb->refs[i];
+			if (!best || r->longTermIdx < best->longTermIdx)
+				best = r;
+		}
+	}
+	if (!best)
+		return "a picture refers to nothing";
+	if (best->id + 1 != dpb->pictures)
+		return "a picture refers to an older one";
+	return NULL;
+}
+
+static void dpb_remove(dpb_t* dpb, int i)
+{
+	dpb->refs[i] = dpb->refs[--dpb->count];
+}
+
+static int dpb_find_short(const dpb_t* dpb, int32_t picNum, uint32_t current, uint32_t maxFrameNum)
+{
+	for (int i = 0; i < dpb->count; i++)
+		if (!dpb->refs[i].longTerm &&
+		    frame_num_wrap(dpb->refs[i].frameNum, current, maxFrameNum) == picNum)
+			return i;
+	return -1;
+}
+
+static void dpb_drop_long(dpb_t* dpb, uint32_t idx)
+{
+	for (int i = dpb->count - 1; i >= 0; i--)
+		if (dpb->refs[i].longTerm && dpb->refs[i].longTermIdx == idx)
+			dpb_remove(dpb, i);
+}
+
+static const char* apply_marking(dpb_t* dpb, const marking_t* m, uint32_t maxRefFrames,
+                                 uint32_t maxFrameNum)
+{
+	const uint32_t cur = m->frameNum;
+	dpb_ref current = { .frameNum = cur, .id = dpb->pictures };
+	if (m->idr)
+	{
+		dpb->count = 0;
+		current.longTerm = m->longTermReference;
+	}
+	else if (m->adaptive)
+	{
+		for (int k = 0; k < m->ops; k++)
+		{
+			const uint32_t a = m->a[k], b = m->b[k];
+			int i;
+			switch (m->op[k])
+			{
+				case 1:
+					i = dpb_find_short(dpb, (int32_t)cur - (int32_t)(a + 1), cur, maxFrameNum);
+					if (i >= 0)
+						dpb_remove(dpb, i);
+					break;
+				case 2:
+					dpb_drop_long(dpb, a);
+					break;
+				case 3:
+					dpb_drop_long(dpb, b);
+					i = dpb_find_short(dpb, (int32_t)cur - (int32_t)(a + 1), cur, maxFrameNum);
+					if (i >= 0)
+					{
+						dpb->refs[i].longTerm = true;
+						dpb->refs[i].longTermIdx = b;
+					}
+					break;
+				case 4:
+					for (i = dpb->count - 1; i >= 0; i--)
+						if (dpb->refs[i].longTerm && dpb->refs[i].longTermIdx >= a)
+							dpb_remove(dpb, i);
+					break;
+				case 6:
+					dpb_drop_long(dpb, a);
+					current.longTerm = true;
+					current.longTermIdx = a;
+					break;
+				default:
+					return "unknown reference marking command";
+			}
+		}
+	}
+	else
+	{
+		const uint32_t limit = maxRefFrames ? maxRefFrames : 1;
+		if ((uint32_t)dpb->count >= limit)
+		{
+			int oldest = -1;
+			for (int i = 0; i < dpb->count; i++)
+				if (!dpb->refs[i].longTerm &&
+				    (oldest < 0 || frame_num_wrap(dpb->refs[i].frameNum, cur, maxFrameNum) <
+				                       frame_num_wrap(dpb->refs[oldest].frameNum, cur, maxFrameNum)))
+					oldest = i;
+			if (oldest < 0)
+				return "reference pictures overflow";
+			dpb_remove(dpb, oldest);
+		}
+	}
+	if (dpb->count >= MAX_REFS)
+		return "too many reference pictures";
+	dpb->refs[dpb->count++] = current;
+	dpb->pictures++;
+	return NULL;
+}
+
 static const char* rewrite_slice(const uint8_t* d, size_t len, const sps_t* sps,
-                                 const pps_t* ppsTable, const slice_plan* plan, buffer* out)
+                                 const pps_t* ppsTable, const slice_plan* plan,
+                                 const dpb_t* dpb, marking_t* mk, buffer* out)
 {
 	bitreader r = { d, len, 0, false };
 	bitwriter w = { 0 };
@@ -574,7 +739,7 @@ static const char* rewrite_slice(const uint8_t* d, size_t len, const sps_t* sps,
 	bw_ue(&w, plan->ppsId);
 	if (sps->separateColourPlane)
 		bw_u(&w, br_u(&r, 2), 2);
-	br_u(&r, (int)sps->log2MaxFrameNum);
+	const uint32_t srcFrameNum = br_u(&r, (int)sps->log2MaxFrameNum);
 	bw_u(&w, plan->frameNum & ((1u << sps->log2MaxFrameNum) - 1), (int)sps->log2MaxFrameNum);
 	bool field = false;
 	if (!sps->frameMbsOnly)
@@ -621,6 +786,12 @@ static const char* rewrite_slice(const uint8_t* d, size_t len, const sps_t* sps,
 			free(w.d);
 			return "reference list already modified";
 		}
+		err = check_reference(dpb, srcFrameNum, 1u << sps->log2MaxFrameNum);
+		if (err)
+		{
+			free(w.d);
+			return err;
+		}
 		if (plan->refersTwoBack)
 		{
 			bw_bit(&w, 1);
@@ -637,21 +808,38 @@ static const char* rewrite_slice(const uint8_t* d, size_t len, const sps_t* sps,
 		}
 	}
 	// dec_ref_pic_marking (refIdc is never 0 here).
+	// The source's marking is read to follow its references (VideoToolbox
+	// keeps keyframes as long-term references and later drops them with a
+	// command); the joined stream uses the sliding window alone.
 	uint32_t noOutputOfPriorPics = 0;
+	memset(mk, 0, sizeof(*mk));
+	mk->idr = wasIdr;
+	mk->frameNum = srcFrameNum;
 	if (wasIdr)
 	{
 		noOutputOfPriorPics = br_bit(&r);
-		// VideoToolbox keeps its keyframes as long-term references. Without
-		// reference list changes or marking commands (refused here) a P slice
-		// only ever uses the first entry of its list, which is the previous
-		// picture, or the keyframe right after one; so the keyframe can be an
-		// ordinary short-term reference in the joined stream.
-		br_bit(&r); // long_term_reference_flag
+		mk->longTermReference = br_bit(&r);
 	}
-	else if (br_bit(&r))
+	else if ((mk->adaptive = br_bit(&r)))
 	{
-		free(w.d);
-		return "adaptive reference marking";
+		for (;;)
+		{
+			const uint32_t op = br_ue(&r);
+			if (op == 0 || r.err)
+				break;
+			if (mk->ops >= MAX_MMCO || op > 6 || op == 5)
+			{
+				free(w.d);
+				return op == 5 ? "reference memory reset" : "too many reference marking commands";
+			}
+			// Every command but 5 has one number; 3 has a second.
+			const uint32_t a = br_ue(&r);
+			const uint32_t b = (op == 3) ? br_ue(&r) : 0;
+			mk->op[mk->ops] = op;
+			mk->a[mk->ops] = a;
+			mk->b[mk->ops] = b;
+			mk->ops++;
+		}
 	}
 	if (isIdr)
 	{
@@ -722,6 +910,8 @@ struct mrdp_h264_join
 	pps_t auxPps[256];
 	bool synced;
 	uint32_t picture; // pictures since the last IDR, in the joined stream
+	uint32_t auxMaxRefFrames;
+	dpb_t mainDpb, auxDpb;
 };
 
 mrdp_h264_join* mrdp_h264_join_new(void)
@@ -781,6 +971,9 @@ static const char* rewrite_picture(mrdp_h264_join* j, const picture_t* p, bool i
                                    const slice_plan* plan, buffer* out)
 {
 	pps_t* ppsTable = isAux ? j->auxPps : j->mainPps;
+	dpb_t* dpb = isAux ? &j->auxDpb : &j->mainDpb;
+	marking_t marking, sliceMarking;
+	bool sawSlice = false;
 	for (int i = 0; i < p->count; i++)
 	{
 		const nal* n = &p->nals[i];
@@ -809,6 +1002,8 @@ static const char* rewrite_picture(mrdp_h264_join* j, const picture_t* p, bool i
 				}
 				else if (!j->haveSps || !same_sps(&j->sps, &sps))
 					err = "the two streams' sequence parameter sets differ";
+				else
+					j->auxMaxRefFrames = sps.maxRefFrames;
 			}
 		}
 		else if (t == 8)
@@ -830,9 +1025,21 @@ static const char* rewrite_picture(mrdp_h264_join* j, const picture_t* p, bool i
 			if (!j->haveSps)
 				err = "slice before a sequence parameter set";
 			else
-				err = rewrite_slice(rbsp, len, &j->sps, ppsTable, plan, out);
+			{
+				err = rewrite_slice(rbsp, len, &j->sps, ppsTable, plan, dpb, &sliceMarking, out);
+				if (!err && !sawSlice)
+					marking = sliceMarking;
+				sawSlice = true;
+			}
 		}
 		free(rbsp);
+		if (err)
+			return err;
+	}
+	if (sawSlice)
+	{
+		const char* err = apply_marking(dpb, &marking, isAux ? j->auxMaxRefFrames : j->sps.maxRefFrames,
+		                                1u << j->sps.log2MaxFrameNum);
 		if (err)
 			return err;
 	}
