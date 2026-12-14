@@ -1,0 +1,213 @@
+// macrdp: a virtual display the size of the client's window.
+
+#import "vdisplay.h"
+
+#import <objc/runtime.h>
+#include <unistd.h>
+
+#include "log.h"
+
+// The CGVirtualDisplay interfaces, as CoreGraphics has them since macOS 11.
+// The classes are looked up at run time, so a macOS without them only loses
+// this feature.
+@interface CGVirtualDisplayDescriptor : NSObject
+@property(retain, nonatomic) dispatch_queue_t queue;
+@property(retain, nonatomic) NSString *name;
+@property(nonatomic) unsigned int maxPixelsHigh;
+@property(nonatomic) unsigned int maxPixelsWide;
+@property(nonatomic) CGSize sizeInMillimeters;
+@property(nonatomic) unsigned int productID;
+@property(nonatomic) unsigned int vendorID;
+@property(nonatomic) unsigned int serialNum;
+@property(copy, nonatomic) void (^terminationHandler)(id, id);
+@end
+
+@interface CGVirtualDisplayMode : NSObject
+@property(readonly, nonatomic) unsigned int width;
+@property(readonly, nonatomic) unsigned int height;
+@property(readonly, nonatomic) double refreshRate;
+- (instancetype)initWithWidth:(unsigned int)width
+                       height:(unsigned int)height
+                  refreshRate:(double)refreshRate;
+@end
+
+@interface CGVirtualDisplaySettings : NSObject
+@property(retain, nonatomic) NSArray *modes;
+@property(nonatomic) unsigned int hiDPI;
+@end
+
+@interface CGVirtualDisplay : NSObject
+@property(readonly, nonatomic) CGDirectDisplayID displayID;
+- (instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)descriptor;
+- (BOOL)applySettings:(CGVirtualDisplaySettings *)settings;
+@end
+
+static void current_pixels(CGDirectDisplayID display, int *width, int *height)
+{
+	CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+	*width = mode ? (int)CGDisplayModeGetPixelWidth(mode) : 0;
+	*height = mode ? (int)CGDisplayModeGetPixelHeight(mode) : 0;
+	if (mode)
+		CGDisplayModeRelease(mode);
+}
+
+@implementation MRDPVirtualDisplay
+{
+	CGVirtualDisplay *_display;
+	double _hz;
+	NSArray<NSNumber *> *_mirrored;
+}
+
+- (instancetype)initWithWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI refreshRate:(double)hz
+{
+	if (!(self = [super init]))
+		return nil;
+	Class descriptorClass = NSClassFromString(@"CGVirtualDisplayDescriptor");
+	Class displayClass = NSClassFromString(@"CGVirtualDisplay");
+	if (!descriptorClass || !displayClass || !NSClassFromString(@"CGVirtualDisplaySettings") ||
+	    !NSClassFromString(@"CGVirtualDisplayMode"))
+	{
+		MRDP_ERR("this macOS has no virtual displays");
+		return nil;
+	}
+	_hz = hz > 0 ? hz : 60;
+
+	CGVirtualDisplayDescriptor *descriptor = [descriptorClass new];
+	// Its notices come on a queue of their own, so waiting for a mode change
+	// never blocks them.
+	static dispatch_queue_t events;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		events = dispatch_queue_create("macrdp.vdisplay.events", DISPATCH_QUEUE_SERIAL);
+	});
+	descriptor.queue = events;
+	descriptor.name = @"macrdp";
+	descriptor.maxPixelsWide = MRDP_VDISPLAY_MAX_SIDE;
+	descriptor.maxPixelsHigh = MRDP_VDISPLAY_MAX_SIDE;
+	// About 110 pixels per inch at the size asked for; macOS only uses it to
+	// suggest a scale.
+	const double mmPerPixel = 25.4 / (hiDPI ? 220.0 : 110.0);
+	descriptor.sizeInMillimeters = CGSizeMake(width * mmPerPixel, height * mmPerPixel);
+	descriptor.vendorID = 0x6d72; // "mr"
+	descriptor.productID = 0x6470; // "dp"
+	descriptor.serialNum = (unsigned int)getpid();
+	descriptor.terminationHandler = ^(id a, id b) {
+		MRDP_INFO("the virtual display was removed");
+	};
+
+	_display = [[displayClass alloc] initWithDescriptor:descriptor];
+	if (!_display || !_display.displayID)
+	{
+		MRDP_ERR("could not create a virtual display");
+		return nil;
+	}
+	_displayID = _display.displayID;
+	if (![self resizeToWidth:width height:height hiDPI:hiDPI])
+	{
+		MRDP_ERR("the virtual display did not take %dx%d%s", width, height, hiDPI ? " (HiDPI)" : "");
+		[self invalidate];
+		return nil;
+	}
+	MRDP_INFO("virtual display %u: %dx%d pixels%s", _displayID, _pixelWidth, _pixelHeight,
+	          _hiDPI ? ", HiDPI" : "");
+	return self;
+}
+
+- (BOOL)resizeToWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI
+{
+	if (!_display)
+		return NO;
+	width &= ~1;
+	height &= ~1;
+	if (hiDPI && ((width % 4) || (height % 4)))
+	{
+		// HiDPI needs whole points.
+		width &= ~3;
+		height &= ~3;
+	}
+	Class settingsClass = NSClassFromString(@"CGVirtualDisplaySettings");
+	Class modeClass = NSClassFromString(@"CGVirtualDisplayMode");
+	CGVirtualDisplaySettings *settings = [settingsClass new];
+	settings.hiDPI = hiDPI ? 1 : 0;
+	// With HiDPI the mode is in points; macOS draws it at twice that.
+	const unsigned int w = (unsigned int)(hiDPI ? width / 2 : width);
+	const unsigned int h = (unsigned int)(hiDPI ? height / 2 : height);
+	settings.modes = @[ [[modeClass alloc] initWithWidth:w height:h refreshRate:_hz] ];
+	if (![_display applySettings:settings])
+	{
+		MRDP_ERR("the virtual display refused %ux%u%s", w, h, hiDPI ? " (HiDPI)" : "");
+		return NO;
+	}
+
+	// macOS applies the mode asynchronously.
+	const CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 2.0;
+	int pw = 0, ph = 0;
+	for (;;)
+	{
+		current_pixels(_displayID, &pw, &ph);
+		if ((pw == width && ph == height) || CFAbsoluteTimeGetCurrent() > deadline)
+			break;
+		usleep(20000);
+	}
+	_pixelWidth = pw;
+	_pixelHeight = ph;
+	_hiDPI = hiDPI;
+	if (pw != width || ph != height)
+	{
+		MRDP_ERR("the virtual display shows %dx%d, not %dx%d", pw, ph, width, height);
+		return NO;
+	}
+	return YES;
+}
+
+- (BOOL)mirrorOtherDisplays
+{
+	CGDirectDisplayID online[32];
+	uint32_t count = 0;
+	if (CGGetOnlineDisplayList(32, online, &count) != kCGErrorSuccess)
+		return NO;
+	CGDisplayConfigRef config = NULL;
+	if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess)
+		return NO;
+	NSMutableArray<NSNumber *> *mirrored = [NSMutableArray array];
+	for (uint32_t i = 0; i < count; i++)
+	{
+		const CGDirectDisplayID d = online[i];
+		if (d == _displayID || CGDisplayIsInMirrorSet(d))
+			continue;
+		if (CGConfigureDisplayMirrorOfDisplay(config, d, _displayID) == kCGErrorSuccess)
+			[mirrored addObject:@(d)];
+	}
+	const CGError err = CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly);
+	if (err != kCGErrorSuccess)
+	{
+		MRDP_ERR("could not mirror the Mac's screens to the virtual display (error %d)", err);
+		return NO;
+	}
+	_mirrored = mirrored;
+	MRDP_INFO("%lu screen(s) now mirror the virtual display", (unsigned long)mirrored.count);
+	return YES;
+}
+
+- (void)invalidate
+{
+	if (_mirrored.count)
+	{
+		CGDisplayConfigRef config = NULL;
+		if (CGBeginDisplayConfiguration(&config) == kCGErrorSuccess)
+		{
+			for (NSNumber *d in _mirrored)
+				CGConfigureDisplayMirrorOfDisplay(config, d.unsignedIntValue, kCGNullDirectDisplay);
+			CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly);
+		}
+		_mirrored = nil;
+	}
+	_display = nil;
+}
+
+- (void)dealloc
+{
+	[self invalidate];
+}
+
+@end

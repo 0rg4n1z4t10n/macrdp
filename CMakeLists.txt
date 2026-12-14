@@ -20,6 +20,7 @@ add_executable(macrdp
   server/encoder.m
   server/input.m
   server/auth.m
+  server/vdisplay.m
 )
 
 target_compile_options(macrdp PRIVATE -fobjc-arc -Wall -Wextra -Wno-unused-parameter
@@ -70,4 +71,14 @@ target_link_libraries(avc444probe PRIVATE
   "-framework CoreMedia"
   "-framework CoreVideo"
   "-framework VideoToolbox"
+)
+
+# Whether macrdp's virtual display works here.
+add_executable(vdisplayprobe tools/vdisplayprobe.m server/vdisplay.m)
+target_include_directories(vdisplayprobe PRIVATE server)
+target_compile_options(vdisplayprobe PRIVATE -fobjc-arc -Wall -Wno-unused-parameter)
+target_link_libraries(vdisplayprobe PRIVATE
+  "-framework Foundation"
+  "-framework CoreGraphics"
+  "-framework ScreenCaptureKit"
 )
