@@ -44,11 +44,13 @@ jobs:
             > out/server.log 2>&1 &
           echo $! > out/server.pid
           sleep 3
-          # Something moving on screen for the test to watch.
-          (for i in $(seq 1 40); do open -g "x-apple.systempreferences:"; sleep 0.25; osascript -e 'tell application "System Settings" to quit' >/dev/null 2>&1; sleep 0.25; done) &
+          # A square that changes colour every 8 ms; it records when each
+          # colour was drawn so the client can measure end-to-end latency.
+          ./build/capturebench --animate-only 30 --shm /tmp/macrdp-lat > out/animate.log 2>&1 &
+          sleep 2
           set +e
           perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 20 --min-frames 1 \
-            --move-mouse --screenshot out/client.bmp \
+            --move-mouse --screenshot out/client.bmp --latency /tmp/macrdp-lat \
             /v:127.0.0.1:3390 /u:runner /p:ci-secret /cert:ignore /sec:tls \
             /gfx:avc420 /log-level:WARN
           rc=$?

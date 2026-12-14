@@ -5,7 +5,7 @@
 // Based on FreeRDP's sample client (client/Sample, Apache License 2.0).
 //
 // Usage: rdptest [--seconds N] [--min-frames N] [--screenshot FILE.bmp]
-//                [--move-mouse] <FreeRDP options, e.g. /v:host /u:user /p:pass>
+//                [--move-mouse] [--latency FILE] <FreeRDP options, e.g. /v:host /u:user /p:pass>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +20,14 @@
 #include <freerdp/input.h>
 #include <winpr/synch.h>
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include "latency_shm.h"
+
+#define MAX_SAMPLES 100000
+
 typedef struct
 {
 	rdpClientContext common;
@@ -27,6 +35,44 @@ typedef struct
 	unsigned long resizes;
 	double firstPaint; // seconds since start, or 0
 } testContext;
+
+static const mrdp_lat_shm* g_lat;
+static double g_latency[MAX_SAMPLES];
+static size_t g_nlatency;
+static int g_lastLevel = -1;
+static unsigned long g_unreadable;
+
+// Reads the animated square's colour and, when it changed, records how long
+// ago the server drew it.
+static void sample_latency(rdpGdi* gdi)
+{
+	if (!g_lat || g_lat->magic != MRDP_LAT_MAGIC || !g_lat->displayWidth)
+		return;
+	const size_t x = (size_t)g_lat->px * (size_t)gdi->width / g_lat->displayWidth;
+	const size_t y = (size_t)g_lat->py * (size_t)gdi->height / g_lat->displayHeight;
+	if (x >= (size_t)gdi->width || y >= (size_t)gdi->height)
+		return;
+	const BYTE* p = gdi->primary_buffer + y * gdi->stride + x * 4; // BGRA
+	const int level = mrdp_lat_level(p[1]);
+	if (level < 0)
+	{
+		g_unreadable++;
+		return;
+	}
+	if (level == g_lastLevel)
+		return;
+	g_lastLevel = level;
+	const uint64_t drawn = g_lat->commitNs[level];
+	const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	if (drawn && now > drawn && now - drawn < 2000000000ull && g_nlatency < MAX_SAMPLES)
+		g_latency[g_nlatency++] = (double)(now - drawn) / 1e6;
+}
+
+static int cmp_double(const void* a, const void* b)
+{
+	const double x = *(const double*)a, y = *(const double*)b;
+	return (x > y) - (x < y);
+}
 
 static double now_s(void)
 {
@@ -53,6 +99,7 @@ static BOOL on_end_paint(rdpContext* context)
 	if (tc->paints == 0)
 		tc->firstPaint = now_s() - g_start;
 	tc->paints++;
+	sample_latency(gdi);
 	return TRUE;
 }
 
@@ -177,6 +224,7 @@ int main(int argc, char* argv[])
 	unsigned long minFrames = 1;
 	const char* screenshot = NULL;
 	int moveMouse = 0;
+	const char* latencyPath = NULL;
 
 	// Our options first, then everything else goes to FreeRDP.
 	char** rest = calloc((size_t)argc + 1, sizeof(char*));
@@ -192,8 +240,24 @@ int main(int argc, char* argv[])
 			screenshot = argv[++i];
 		else if (strcmp(argv[i], "--move-mouse") == 0)
 			moveMouse = 1;
+		else if (strcmp(argv[i], "--latency") == 0 && i + 1 < argc)
+			latencyPath = argv[++i];
 		else
 			rest[nrest++] = argv[i];
+	}
+
+	if (latencyPath)
+	{
+		const int fd = open(latencyPath, O_RDONLY);
+		if (fd >= 0)
+		{
+			void* m = mmap(NULL, sizeof(mrdp_lat_shm), PROT_READ, MAP_SHARED, fd, 0);
+			close(fd);
+			if (m != MAP_FAILED)
+				g_lat = m;
+		}
+		if (!g_lat)
+			fprintf(stderr, "rdptest: cannot open %s\n", latencyPath);
 	}
 
 	RDP_CLIENT_ENTRY_POINTS entry = { 0 };
@@ -267,6 +331,17 @@ int main(int argc, char* argv[])
 	        "desktop %dx%d, %u colour groups, %lu resizes\n",
 	        tc->paints, elapsed, elapsed > 0 ? (double)tc->paints / elapsed : 0.0, tc->firstPaint,
 	        gdi ? gdi->width : 0, gdi ? gdi->height : 0, variety, tc->resizes);
+	if (g_nlatency > 0)
+	{
+		qsort(g_latency, g_nlatency, sizeof(double), cmp_double);
+		fprintf(stderr,
+		        "rdptest: end-to-end latency (server draws -> client decoded): p50 %.1f ms, "
+		        "p95 %.1f ms, max %.1f ms (n=%zu, unreadable %lu)\n",
+		        g_latency[g_nlatency / 2], g_latency[(size_t)(g_nlatency * 0.95)],
+		        g_latency[g_nlatency - 1], g_nlatency, g_unreadable);
+	}
+	else if (g_lat)
+		fprintf(stderr, "rdptest: no latency samples (unreadable %lu)\n", g_unreadable);
 	if (screenshot && gdi)
 	{
 		if (save_bmp(gdi, screenshot))

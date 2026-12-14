@@ -15,6 +15,8 @@
 // at run time because newer SDKs no longer declare it).
 //
 // Usage: capturebench [--seconds N] [--fps N] [--backend sck|cgds|all]
+//        capturebench --animate-only SECONDS --shm FILE
+//          (only animate, recording draw times for rdptest --latency FILE)
 
 #import <AppKit/AppKit.h>
 #import <CoreMedia/CoreMedia.h>
@@ -24,6 +26,12 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "latency_shm.h"
 #include <mach/mach_time.h>
 #include <sys/resource.h>
 
@@ -59,6 +67,7 @@ static int level_from_luma(int y)
 // --- The animated window ----------------------------------------------------
 
 static volatile double g_commitMs[LEVELS];
+static mrdp_lat_shm* g_shm;
 static int g_level;
 static CALayer* g_layer;
 static NSWindow* g_window;
@@ -75,6 +84,23 @@ static void animate_step(void)
 	[CATransaction commit];
 	[CATransaction flush];
 	g_commitMs[g_level] = now_ms();
+	if (g_shm)
+		g_shm->commitNs[g_level] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+static BOOL open_shm(const char* path)
+{
+	const int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || ftruncate(fd, sizeof(mrdp_lat_shm)) != 0)
+		return NO;
+	g_shm = mmap(NULL, sizeof(mrdp_lat_shm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	close(fd);
+	if (g_shm == MAP_FAILED)
+	{
+		g_shm = NULL;
+		return NO;
+	}
+	return YES;
 }
 
 // --- Statistics -------------------------------------------------------------
@@ -368,6 +394,8 @@ int main(int argc, char* argv[])
 		double seconds = 5;
 		int fps = 60;
 		const char* backend = "all";
+		double animateOnly = 0;
+		const char* shmPath = NULL;
 		for (int i = 1; i < argc; i++)
 		{
 			if (!strcmp(argv[i], "--seconds") && i + 1 < argc)
@@ -376,6 +404,10 @@ int main(int argc, char* argv[])
 				fps = atoi(argv[++i]);
 			else if (!strcmp(argv[i], "--backend") && i + 1 < argc)
 				backend = argv[++i];
+			else if (!strcmp(argv[i], "--animate-only") && i + 1 < argc)
+				animateOnly = atof(argv[++i]);
+			else if (!strcmp(argv[i], "--shm") && i + 1 < argc)
+				shmPath = argv[++i];
 		}
 
 		printf("capturebench: preflight_access=%d\n", CGPreflightScreenCaptureAccess());
@@ -392,6 +424,19 @@ int main(int argc, char* argv[])
 		g_layer = g_window.contentView.layer;
 		[g_window orderFrontRegardless];
 		compute_geometry();
+		if (shmPath)
+		{
+			if (!open_shm(shmPath))
+			{
+				printf("capturebench: cannot create %s\n", shmPath);
+				return 1;
+			}
+			g_shm->displayWidth = (uint32_t)g_geo.width;
+			g_shm->displayHeight = (uint32_t)g_geo.height;
+			g_shm->px = (uint32_t)g_geo.px;
+			g_shm->py = (uint32_t)g_geo.py;
+			g_shm->magic = MRDP_LAT_MAGIC;
+		}
 		printf("capturebench: display %u, capture %zux%zu, sample point %zu,%zu\n", g_geo.display,
 		       g_geo.width, g_geo.height, g_geo.px, g_geo.py);
 
@@ -404,6 +449,13 @@ int main(int argc, char* argv[])
 
 		dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
 			[NSThread sleepForTimeInterval:1.0];
+			if (animateOnly > 0)
+			{
+				printf("capturebench: animating for %.0f s\n", animateOnly);
+				fflush(stdout);
+				[NSThread sleepForTimeInterval:animateOnly];
+				exit(0);
+			}
 			if (!strcmp(backend, "all") || !strcmp(backend, "sck"))
 				run_sck(seconds, fps);
 			if (!strcmp(backend, "all") || !strcmp(backend, "cgds"))

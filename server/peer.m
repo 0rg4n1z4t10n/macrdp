@@ -176,7 +176,10 @@ static void on_captured(MRDPSession* s, CVPixelBufferRef frame, uint64_t display
 		s->skipped++;
 	}
 	s->pending = CVPixelBufferRetain(frame);
-	s->pendingNs = displayNs ? displayNs : mrdp_now_ns();
+	// Time from arrival: ScreenCaptureKit's display time can lie in the
+	// future (the next refresh), which would make the latencies negative.
+	(void)displayNs;
+	s->pendingNs = mrdp_now_ns();
 	pump(s);
 }
 
@@ -455,8 +458,8 @@ static BOOL send_frame(MRDPSession* s, MRDPEncodedFrame* frame)
 	s->statsFrames++;
 	s->statsKeyframes += frame.keyframe ? 1 : 0;
 	s->statsBytes += frame.annexB.length;
-	s->statsEncodeNs += frame.encodedNs - frame.captureNs;
-	s->statsSendNs += now - frame.captureNs;
+	s->statsEncodeNs += frame.encodedNs > frame.captureNs ? frame.encodedNs - frame.captureNs : 0;
+	s->statsSendNs += now > frame.captureNs ? now - frame.captureNs : 0;
 	return YES;
 }
 
@@ -533,7 +536,8 @@ static UINT on_frame_ack(RdpgfxServerContext* gfx, const RDPGFX_FRAME_ACKNOWLEDG
 	const uint64_t now = mrdp_now_ns();
 
 	const mrdp_sent_frame* entry = &s->sent[ack->frameId % MRDP_SENT_RING];
-	if (entry->frameId == ack->frameId && entry->captureNs)
+	if (entry->frameId == ack->frameId && entry->captureNs && now > entry->captureNs &&
+	    entry->encodedNs >= entry->captureNs)
 	{
 		s->statsAcked++;
 		s->statsAckNs += now - entry->captureNs;

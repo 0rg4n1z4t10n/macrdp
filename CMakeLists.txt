@@ -36,11 +36,13 @@ install(TARGETS macrdp RUNTIME DESTINATION bin)
 # Headless test client used by CI.
 pkg_check_modules(FREERDP_CLIENT REQUIRED IMPORTED_TARGET freerdp-client3 freerdp3 winpr3)
 add_executable(rdptest tools/rdptest.c)
+target_include_directories(rdptest PRIVATE tools)
 target_compile_options(rdptest PRIVATE -Wall -Wno-unused-parameter)
 target_link_libraries(rdptest PRIVATE PkgConfig::FREERDP_CLIENT)
 
 # Capture latency benchmark.
 add_executable(capturebench tools/capturebench.m)
+target_include_directories(capturebench PRIVATE tools)
 target_compile_options(capturebench PRIVATE -fobjc-arc -Wall -Wno-unused-parameter)
 target_link_libraries(capturebench PRIVATE
   "-framework AppKit"
