@@ -440,7 +440,9 @@ static BOOL on_desktop_resize(rdpContext* context)
 static BOOL on_pre_connect(freerdp* instance)
 {
 	rdpSettings* settings = instance->context->settings;
-	if (!freerdp_settings_set_uint32(settings, FreeRDP_OsMajorType, OSMAJORTYPE_MACINTOSH))
+	// Windows App on iPhone says it runs on iOS.
+	if (!freerdp_settings_set_uint32(settings, FreeRDP_OsMajorType,
+	                                 g_asIOS ? OSMAJORTYPE_IOS : OSMAJORTYPE_MACINTOSH))
 		return FALSE;
 	if (PubSub_SubscribeChannelConnected(instance->context->pubSub,
 	                                     freerdp_client_OnChannelConnectedEventHandler) < 0)
@@ -644,11 +646,6 @@ int main(int argc, char* argv[])
 	if (status)
 		return freerdp_client_settings_command_line_status_print(context->settings, status, nrest,
 		                                                         rest);
-	// Windows App on iPhone says it runs on iOS.
-	if (g_asIOS &&
-	    !freerdp_settings_set_uint32(context->settings, FreeRDP_OsMajorType, OSMAJORTYPE_IOS))
-		return 2;
-
 	if (freerdp_client_start(context) != 0)
 		return 2;
 
