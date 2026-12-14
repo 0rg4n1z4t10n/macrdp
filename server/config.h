@@ -23,4 +23,5 @@ typedef struct
 	bool noAudio;          // do not send the Mac's sound
 	bool avc444;           // full colour detail (AVC444v2) when the client can
 	bool virtualDisplay;   // a virtual display of the client's size, mirrored
+	const char* samFile;   // with NLA: user names and NT hashes the client may sign in with, else NULL
 } mrdp_config;

@@ -81,6 +81,7 @@ typedef struct
 	MRDPVirtualDisplay* vdisplay; // with --virtual-display
 	DispServerContext* disp;
 	BOOL dispTried;
+	NSString* nlaUser; // who signed in with NLA, or nil
 	uint64_t lastResizeNs;
 
 	// A monitor layout from the client waiting to be followed, under layoutLock.
@@ -1038,6 +1039,28 @@ static void context_free(freerdp_peer* client, rdpContext* context)
 	}
 }
 
+// Peer thread, during negotiation. "automatic" is TRUE when the client signed
+// in with NLA, whose NTLM exchange has already checked the password against
+// the user list (FreeRDP calls this only after it succeeded).
+static BOOL on_logon(freerdp_peer* client, const SEC_WINNT_AUTH_IDENTITY* identity, BOOL automatic)
+{
+	MRDPSession* s = session_of(client->context);
+	if (automatic)
+	{
+		s->nlaUser = @"";
+		if (identity && identity->User && identity->UserLength)
+			s->nlaUser = [[NSString alloc] initWithCharacters:(const unichar*)identity->User
+			                                           length:identity->UserLength];
+		return TRUE;
+	}
+	if (s->config.samFile)
+	{
+		MRDP_ERR("%s did not use NLA, which this server requires", client->hostname);
+		return FALSE;
+	}
+	return TRUE;
+}
+
 static BOOL on_post_connect(freerdp_peer* client)
 {
 	MRDPSession* s = session_of(client->context);
@@ -1047,7 +1070,16 @@ static BOOL on_post_connect(freerdp_peer* client)
 	const char* domain = freerdp_settings_get_string(settings, FreeRDP_Domain);
 	const char* password = freerdp_settings_get_string(settings, FreeRDP_Password);
 
-	if (!mrdp_authenticate(s->config.auth, user, domain, password))
+	if (s->config.samFile)
+	{
+		if (!s->nlaUser)
+		{
+			MRDP_ERR("%s did not sign in with NLA", client->hostname);
+			return FALSE;
+		}
+		user = s->nlaUser.UTF8String;
+	}
+	else if (!mrdp_authenticate(s->config.auth, user, domain, password))
 	{
 		MRDP_ERR("authentication failed for user '%s' from %s", user ? user : "", client->hostname);
 		return FALSE;
@@ -1232,8 +1264,9 @@ static BOOL configure(freerdp_peer* client, MRDPSession* s)
 		BOOL value;
 	} bools[] = {
 		{ FreeRDP_RdpSecurity, FALSE },
-		{ FreeRDP_TlsSecurity, TRUE },
-		{ FreeRDP_NlaSecurity, FALSE },
+		// With NLA, clients that offer only TLS are turned away.
+		{ FreeRDP_TlsSecurity, s->config.samFile == NULL },
+		{ FreeRDP_NlaSecurity, s->config.samFile != NULL },
 		{ FreeRDP_ExtSecurity, FALSE },
 		{ FreeRDP_SupportGraphicsPipeline, TRUE },
 		{ FreeRDP_GfxH264, TRUE },
@@ -1262,6 +1295,11 @@ static BOOL configure(freerdp_peer* client, MRDPSession* s)
 	    !freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, s->desktopHeight))
 		return FALSE;
 
+	if (s->config.samFile &&
+	    !freerdp_settings_set_string(settings, FreeRDP_NtlmSamFile, s->config.samFile))
+		return FALSE;
+
+	client->Logon = on_logon;
 	client->PostConnect = on_post_connect;
 	client->Activate = on_activate;
 

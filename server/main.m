@@ -9,6 +9,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <fcntl.h>
+#include <winpr/ntlm.h>
 #include <freerdp/freerdp.h>
 #include <freerdp/listener.h>
 #include <freerdp/channels/channels.h>
@@ -40,6 +42,8 @@ static void usage(const char* app)
 	        "  --auth MODE       system (default): the macOS password of this user\n"
 	        "                    password: the MACRDP_PASSWORD environment variable\n"
 	        "                    none: no password (testing only)\n"
+	        "  --nla             require Network Level Authentication: the password is checked\n"
+	        "                    before the session starts (needs --auth password for now)\n"
 	        "  --display ID      display to share (default: main display)\n"
 	        "  --fps N           frames per second (default 60)\n"
 	        "  --max-width N     scale wider screens down to this width (default: native)\n"
@@ -69,13 +73,58 @@ static int run(const char* path, char* const argv[])
 
 // Makes a self-signed certificate in ~/Library/Application Support/macrdp the
 // first time, and reuses it afterwards so clients can remember it.
-static BOOL ensure_certificate(char** certFile, char** keyFile)
+static NSString* state_dir(void)
 {
 	NSString* dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/macrdp"];
 	if (![[NSFileManager defaultManager] createDirectoryAtPath:dir
 	                               withIntermediateDirectories:YES
 	                                                attributes:@{ NSFilePosixPermissions : @0700 }
 	                                                     error:nil])
+		return nil;
+	return dir;
+}
+
+// Writes the list NLA checks sign-ins against (WinPR's SAM format,
+// "user:domain:LM hash:NT hash:::"): this Mac user's short and full names,
+// with the NT hash of the password. Only this user can read it.
+static BOOL write_sam_file(const char* password, const char** path)
+{
+	NSString* dir = state_dir();
+	if (!dir || !password || !*password)
+		return NO;
+	BYTE hash[16] = { 0 };
+	if (!NTOWFv1A((LPSTR)password, (UINT32)strlen(password), hash))
+		return NO;
+	char hex[33];
+	for (int i = 0; i < 16; i++)
+		snprintf(hex + 2 * i, 3, "%02x", hash[i]);
+	memset(hash, 0, sizeof(hash));
+
+	NSMutableString* text = [NSMutableString string];
+	NSMutableOrderedSet<NSString*>* names = [NSMutableOrderedSet orderedSet];
+	[names addObject:NSUserName()];
+	if (NSFullUserName().length && ![NSFullUserName() containsString:@":"])
+		[names addObject:NSFullUserName()];
+	for (NSString* name in names)
+		[text appendFormat:@"%@:::%s:::\n", name, hex];
+	memset(hex, 0, sizeof(hex));
+
+	NSString* file = [dir stringByAppendingPathComponent:@"nla-users"];
+	const int fd = open(file.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0)
+		return NO;
+	(void)fchmod(fd, 0600);
+	NSData* data = [text dataUsingEncoding:NSUTF8StringEncoding];
+	const BOOL ok = write(fd, data.bytes, data.length) == (ssize_t)data.length;
+	close(fd);
+	*path = strdup(file.fileSystemRepresentation);
+	return ok;
+}
+
+static BOOL ensure_certificate(char** certFile, char** keyFile)
+{
+	NSString* dir = state_dir();
+	if (!dir)
 		return NO;
 
 	NSString* cert = [dir stringByAppendingPathComponent:@"server.crt"];
@@ -166,6 +215,7 @@ int main(int argc, char* argv[])
 		long port = 3389;
 		const char* bind = NULL;
 		char* certFile = NULL;
+		BOOL nla = NO;
 		char* keyFile = NULL;
 
 		g_config.auth = MRDP_AUTH_SYSTEM;
@@ -192,6 +242,7 @@ int main(int argc, char* argv[])
 			OPT_NO_AUDIO,
 			OPT_AVC444,
 			OPT_VIRTUAL_DISPLAY,
+			OPT_NLA,
 			OPT_VERBOSE,
 			OPT_HELP
 		};
@@ -211,6 +262,7 @@ int main(int argc, char* argv[])
 			{ "no-audio", no_argument, NULL, OPT_NO_AUDIO },
 			{ "avc444", no_argument, NULL, OPT_AVC444 },
 			{ "virtual-display", no_argument, NULL, OPT_VIRTUAL_DISPLAY },
+			{ "nla", no_argument, NULL, OPT_NLA },
 			{ "verbose", no_argument, NULL, OPT_VERBOSE },
 			{ "help", no_argument, NULL, OPT_HELP },
 			{ NULL, 0, NULL, 0 },
@@ -276,6 +328,9 @@ int main(int argc, char* argv[])
 				case OPT_VIRTUAL_DISPLAY:
 					g_config.virtualDisplay = true;
 					break;
+				case OPT_NLA:
+					nla = YES;
+					break;
 				case OPT_VERBOSE:
 					mrdp_log_level = 2;
 					break;
@@ -303,6 +358,22 @@ int main(int argc, char* argv[])
 		}
 		if (g_config.auth == MRDP_AUTH_NONE)
 			MRDP_ERR("warning: anyone who can reach port %ld can control this Mac", port);
+		if (nla)
+		{
+			// NLA (CredSSP with NTLM) needs the password's NT hash before the
+			// client sends the password itself; macOS keeps no such hash for
+			// its own accounts that macrdp can read, so the password must be given.
+			if (g_config.auth != MRDP_AUTH_PASSWORD)
+			{
+				MRDP_ERR("--nla needs --auth password for now");
+				return 2;
+			}
+			if (!write_sam_file(getenv("MACRDP_PASSWORD"), &g_config.samFile))
+			{
+				MRDP_ERR("cannot write the NLA user list");
+				return 1;
+			}
+		}
 
 		if (!certFile && !ensure_certificate(&certFile, &keyFile))
 			return 1;

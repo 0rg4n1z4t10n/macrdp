@@ -174,6 +174,38 @@ jobs:
           system_profiler SPDisplaysDataType | sed -n '/Displays:/,$p' || true
           sips -s format png out/client-resize.bmp --out out/client-resize.png >/dev/null 2>&1 || true
           exit $rc
+      - name: Sign in with NLA
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          mkdir -p out
+          ./build/macrdp --port 3393 --auth password --nla --verbose --no-audio --no-clipboard \
+            > out/server-nla.log 2>&1 &
+          echo $! > out/server-nla.pid
+          sleep 3
+          rc=0
+          connect() { # name, then client options
+            name=$1; shift
+            perl -e 'alarm 40; exec @ARGV' ./build/rdptest --seconds 4 --min-frames 1 \
+              /v:127.0.0.1:3393 /cert:ignore /gfx:avc420 /log-level:WARN "$@" > "out/client-nla-$name.log" 2>&1
+          }
+          set +e
+          connect right /u:runner /p:ci-secret /sec:nla; right=$?
+          connect wrong /u:runner /p:not-the-password /sec:nla; wrong=$?
+          connect tls /u:runner /p:ci-secret /sec:tls; tls=$?
+          connect stranger /u:someone-else /p:ci-secret /sec:nla; stranger=$?
+          set -e
+          for n in right wrong tls stranger; do echo "---- client: $n"; grep -a "rdptest\|ERROR" "out/client-nla-$n.log" | head -5; done
+          kill "$(cat out/server-nla.pid)" || true
+          sleep 1
+          echo "---- server log ----"
+          grep -av "fastpath\|log_build_warn" out/server-nla.log | head -60
+          [ $right -eq 0 ] || { echo "::error::NLA with the right password failed"; rc=1; }
+          [ $wrong -ne 0 ] || { echo "::error::NLA let a wrong password in"; rc=1; }
+          [ $tls -ne 0 ] || { echo "::error::a client without NLA got in"; rc=1; }
+          [ $stranger -ne 0 ] || { echo "::error::NLA let another user name in"; rc=1; }
+          grep -q "user 'runner' logged in" out/server-nla.log || { echo "::error::no NLA login in the server log"; rc=1; }
+          exit $rc
       - name: Upload test output
         if: always()
         uses: actions/upload-artifact@v4
