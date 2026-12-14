@@ -552,8 +552,12 @@ int main(int argc, char* argv[])
 		{
 			if (!g_disp)
 			{
-				fprintf(stderr, "rdptest: the server offers no display control; cannot resize\n");
-				g_resizeSent = -1;
+				// A slow connection opens the channel late; wait a while.
+				if (t >= g_resizeAt + 6)
+				{
+					fprintf(stderr, "rdptest: the server offers no display control; cannot resize\n");
+					g_resizeSent = -1;
+				}
 			}
 			else if (send_resize())
 			{
