@@ -2,6 +2,8 @@
 
 #import "vdisplay.h"
 
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+
 #include <string.h>
 
 #import <objc/runtime.h>
@@ -43,6 +45,29 @@
 - (instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)descriptor;
 - (BOOL)applySettings:(CGVirtualDisplaySettings *)settings;
 @end
+
+// The display's size in points as ScreenCaptureKit lists it, which follows a
+// change sooner than this process's CoreGraphics does after mirroring changes
+// (on macOS 26 CoreGraphics showed the size from before for seconds).
+static BOOL listed_points(CGDirectDisplayID display, int *width, int *height)
+{
+	__block int w = 0, h = 0;
+	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	[SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *c, NSError *e) {
+		for (SCDisplay *d in c.displays)
+			if (d.displayID == display)
+			{
+				w = (int)d.width;
+				h = (int)d.height;
+			}
+		dispatch_semaphore_signal(done);
+	}];
+	if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) != 0)
+		return NO;
+	*width = w;
+	*height = h;
+	return w > 0;
+}
 
 static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 {
@@ -171,6 +196,7 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 	BOOL appeared = NO;
 	const int pointsWide = hiDPI ? width / 2 : width;
 	BOOL chose = NO;
+	CFAbsoluteTime lastListed = begin;
 	int pw = 0, ph = 0;
 	for (;;)
 	{
@@ -203,6 +229,21 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 		const BOOL rightPoints = (int)CGDisplayPixelsWide(_displayID) == pointsWide;
 		if (pw == width && ph == height && rightPoints)
 			break;
+		// Without HiDPI points are pixels, so ScreenCaptureKit's list can say
+		// the new size is in place while CoreGraphics still shows the old one.
+		if (appeared && !hiDPI && CFAbsoluteTimeGetCurrent() - lastListed > 0.25)
+		{
+			int lw = 0, lh = 0;
+			lastListed = CFAbsoluteTimeGetCurrent();
+			if (listed_points(_displayID, &lw, &lh) && lw == width && lh == height)
+			{
+				MRDP_DBG("virtual display %u: listed at %dx%d while CoreGraphics shows %dx%d",
+				         _displayID, lw, lh, pw, ph);
+				pw = width;
+				ph = height;
+				break;
+			}
+		}
 		if (CFAbsoluteTimeGetCurrent() > deadline)
 			break;
 		if (hiDPI && !chose)
@@ -215,7 +256,7 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 	}
 	_pixelWidth = pw;
 	_pixelHeight = ph;
-	_hiDPI = (int)CGDisplayPixelsWide(_displayID) * 2 == pw;
+	_hiDPI = hiDPI && (int)CGDisplayPixelsWide(_displayID) * 2 == pw;
 	if (pw != width || ph != height || _hiDPI != hiDPI)
 	{
 		MRDP_ERR("the virtual display shows %dx%d%s, not %dx%d%s", pw, ph, _hiDPI ? " (HiDPI)" : "",
