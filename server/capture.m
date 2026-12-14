@@ -99,6 +99,15 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	return self;
 }
 
+- (void)setOutputWidth:(int)width height:(int)height
+{
+	if (width > 0 && height > 0)
+	{
+		_width = width & ~1;
+		_height = height & ~1;
+	}
+}
+
 - (BOOL)start
 {
 	SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:_display excludingWindows:@[]];

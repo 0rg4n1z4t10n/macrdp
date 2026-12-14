@@ -207,7 +207,11 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 			break;
 		if (hiDPI && !chose)
 			chose = [self chooseModeWithPixelWidth:width height:height pointsWide:pointsWide];
-		usleep(20000);
+		// On the main thread, let the run loop take CoreGraphics' notices,
+		// which is how this process learns the new size.
+		if (![NSThread isMainThread] ||
+		    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false) == kCFRunLoopRunFinished)
+			usleep(20000);
 	}
 	_pixelWidth = pw;
 	_pixelHeight = ph;

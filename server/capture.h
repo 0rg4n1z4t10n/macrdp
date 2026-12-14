@@ -40,6 +40,10 @@
 @property(nonatomic) BOOL capturesBGRA;
 @property(nonatomic, copy) void (^onAudio)(const float *samples, size_t frames, uint32_t channels);
 
+// Set before start: the frame size to capture at, in place of the display's
+// own (which CoreGraphics can report late after the display changes size).
+- (void)setOutputWidth:(int)width height:(int)height;
+
 // maxWidth: scale down wider displays (0 for native pixels).
 - (instancetype)initWithDisplay:(CGDirectDisplayID)display
                        maxWidth:(int)maxWidth

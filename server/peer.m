@@ -248,6 +248,10 @@ static BOOL start_pipeline(MRDPSession* s)
 	                                                      queue:s->encodeQueue];
 	if (!capture)
 		return NO;
+	// The surface the client has is the size of the virtual display; capture
+	// at exactly that.
+	if (s->vdisplay)
+		[capture setOutputWidth:(int)s->desktopWidth height:(int)s->desktopHeight];
 	capture.capturesBGRA = s->avc444;
 
 	int bitrate = s->config.bitrateKbps;
