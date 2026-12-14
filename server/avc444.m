@@ -174,8 +174,17 @@
 	os_unfair_lock_unlock(&_lock);
 }
 
-static BOOL lock_planes(CVPixelBufferRef pb, BYTE *planes[3], UINT32 strides[3])
+// A planar picture's planes (arrays inside a struct, so blocks can copy them).
+typedef struct
 {
+	BYTE *p[3];
+	UINT32 s[3];
+} mrdp_planes;
+
+static BOOL lock_planes(CVPixelBufferRef pb, mrdp_planes *out)
+{
+	BYTE **planes = out->p;
+	UINT32 *strides = out->s;
 	if (CVPixelBufferLockBaseAddress(pb, 0) != kCVReturnSuccess)
 		return NO;
 	for (size_t i = 0; i < 3; i++)
@@ -206,12 +215,11 @@ static BOOL lock_planes(CVPixelBufferRef pb, BYTE *planes[3], UINT32 strides[3])
 
 	if (CVPixelBufferLockBaseAddress(src, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
 		return NO;
-	BYTE *mainPlanes[3], *auxPlanes[3];
-	UINT32 mainStrides[3], auxStrides[3];
+	mrdp_planes mp, ap;
 	BOOL ok = NO;
-	if (lock_planes(mainPb, mainPlanes, mainStrides))
+	if (lock_planes(mainPb, &mp))
 	{
-		if (lock_planes(auxPb, auxPlanes, auxStrides))
+		if (lock_planes(auxPb, &ap))
 		{
 			const BYTE *base = CVPixelBufferGetBaseAddress(src);
 			const UINT32 srcStride = (UINT32)CVPixelBufferGetBytesPerRow(src);
@@ -227,15 +235,15 @@ static BOOL lock_planes(CVPixelBufferRef pb, BYTE *planes[3], UINT32 strides[3])
 				const int bottom = (b + 1 == (size_t)bands) ? height : (int)(pairs * (int)(b + 1) / bands) * 2;
 				if (bottom <= top)
 					return;
-				BYTE *m[3] = { mainPlanes[0] + (size_t)top * mainStrides[0],
-					           mainPlanes[1] + (size_t)(top / 2) * mainStrides[1],
-					           mainPlanes[2] + (size_t)(top / 2) * mainStrides[2] };
-				BYTE *a[3] = { auxPlanes[0] + (size_t)top * auxStrides[0],
-					           auxPlanes[1] + (size_t)(top / 2) * auxStrides[1],
-					           auxPlanes[2] + (size_t)(top / 2) * auxStrides[2] };
+				BYTE *m[3] = { mp.p[0] + (size_t)top * mp.s[0],
+					           mp.p[1] + (size_t)(top / 2) * mp.s[1],
+					           mp.p[2] + (size_t)(top / 2) * mp.s[2] };
+				BYTE *a[3] = { ap.p[0] + (size_t)top * ap.s[0],
+					           ap.p[1] + (size_t)(top / 2) * ap.s[1],
+					           ap.p[2] + (size_t)(top / 2) * ap.s[2] };
 				const prim_size_t roi = { .width = (UINT32)width, .height = (UINT32)(bottom - top) };
 				if (prims->RGBToAVC444YUVv2(base + (size_t)top * srcStride, PIXEL_FORMAT_BGRA32,
-				                            srcStride, m, mainStrides, a, auxStrides,
+				                            srcStride, m, mp.s, a, ap.s,
 				                            &roi) != PRIMITIVES_SUCCESS)
 					failed = YES;
 			});
