@@ -96,6 +96,10 @@ In CI a resize takes about 2 to 3.5 s, most of it macOS changing the mirror set.
 
 ## Tests
 
+To try it on a real Mac and compare it with Windows RDP, see
+[docs/testing-on-a-mac.md](docs/testing-on-a-mac.md).
+
+
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) builds on macOS 15 and 26 runners,
 starts the server, connects a headless FreeRDP client (`tools/rdptest.c`) and measures
 end-to-end latency, pointer, clipboard, sound and colour detail.
