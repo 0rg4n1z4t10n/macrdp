@@ -18,9 +18,11 @@ for the protocol choice and architecture.
 - Clipboard text in both directions.
 - The Mac's sound on the client (Opus where the client supports it).
 - TLS with a generated self-signed certificate; sign-in with the Mac user's password.
+- Optional virtual display (`--virtual-display`) the size of the client's window, which
+  follows the window when it is resized (RDP display control, `/dynamic-resolution` in FreeRDP).
 
-Not yet: resizing the remote screen to the client window, multiple monitors,
-Network Level Authentication (NLA), files on the clipboard.
+Not yet: multiple monitors, Network Level Authentication (NLA), files on the clipboard,
+HiDPI on the virtual display (the CI virtual machines offer no HiDPI modes, so it is untested).
 
 ## Build
 
@@ -54,6 +56,7 @@ Options:
 | `--max-width N` | scale wider screens down to this width |
 | `--bitrate KBPS` | video bit rate (default: from the resolution) |
 | `--inflight N` | frames sent ahead of the client's acknowledgement (default 2) |
+| `--virtual-display` | give the session a virtual display of the client's size, mirror the Mac's screens to it, and resize it when the client's window changes; removed when the client leaves |
 | `--avc444` | full colour detail for clients that support AVC444; about twice the encoder work |
 | `--no-clipboard` | do not share the clipboard |
 | `--no-audio` | do not play the Mac's sound on the client |
@@ -69,6 +72,23 @@ output into one stream by rewriting slice headers ([server/h264join.c](server/h2
 The join follows each session's own reference pictures and falls back to plain AVC420 if
 the encoder ever does something the join cannot express.
 `tools/h264join_test.sh` checks the join bit-exactly against x264 streams.
+
+## How the virtual display works here
+
+With `--virtual-display`, macrdp creates a display with CoreGraphics' virtual display classes
+(the ones Sidecar and AirPlay use; private API, no extension needed), sets it to the size the
+client asked for at sign-in, and mirrors the Mac's own screens to it, so windows show there.
+When the client's window changes size, the client sends a new layout over the display control
+channel; macrdp changes the display's mode, then resets the graphics surface and the encoder.
+In CI a resize takes about 2 to 3.5 s, most of it macOS changing the mirror set. Things learnt:
+
+- CoreGraphics gives no mode for a display added after the process used ScreenCaptureKit,
+  so the size comes from the display's bounds.
+- The mirror set does not follow a new mode, so mirroring stops for the change.
+- After that, macOS 26 shows the old size to CoreGraphics for seconds; ScreenCaptureKit's
+  list of displays has the new size sooner.
+
+`tools/vdisplayprobe.m` creates, resizes, captures and mirrors a virtual display and times each step.
 
 ## Tests
 
