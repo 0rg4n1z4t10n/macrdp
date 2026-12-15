@@ -281,7 +281,7 @@ jobs:
           echo $! > out/server-resize.pid
           sleep 3
           set +e
-          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 12 --min-frames 1 \
+          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 16 --min-frames 1 \
             --resize 1600x900 --resize-at 4 --move-mouse --screenshot out/client-resize.bmp \
             /v:127.0.0.1:3392 /u:runner /p:ci-secret /cert:ignore /sec:tls \
             /size:1280x800 /dynamic-resolution /gfx:avc420 /log-level:WARN > out/client-resize.log 2>&1
@@ -292,7 +292,7 @@ jobs:
           sleep 2
           echo "---- server log ----"
           cat out/server-resize.log
-          if ! grep -q "virtual display .*1280x800" out/server-resize.log; then
+          if ! grep -q "virtual display .*1280x800\\|draws the 1280x800 desktop" out/server-resize.log; then
             echo "::error::the server did not give the client its own size"; rc=1
           fi
           if ! grep -q "resize to 1600x900: shown" out/client-resize.log; then

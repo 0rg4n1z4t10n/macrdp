@@ -20,13 +20,14 @@
 @property(nonatomic, readonly) BOOL hiDPI;
 
 // width and height in pixels (even). hiDPI: draw at twice the scale, so
-// the desktop has width/2 by height/2 points. Returns nil where macOS
-// offers no virtual displays.
+// the desktop has width/2 by height/2 points; where macOS gives no HiDPI
+// mode, the display is width/2 by height/2 pixels at 1x and hiDPI says NO.
+// Returns nil where macOS offers no virtual displays.
 - (instancetype)initWithWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI refreshRate:(double)hz;
 
 // Changes the size; waits up to two seconds for macOS to apply it (twice
-// that when a HiDPI mode is hard to get). Returns
-// whether the display now has that pixel size.
+// that when a HiDPI mode is hard to get). Returns whether the display now
+// has that size; with hiDPI, check the hiDPI property, as above.
 - (BOOL)resizeToWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI;
 
 // Makes the Mac's other screens mirror this display (undone by invalidate

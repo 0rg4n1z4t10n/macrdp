@@ -1303,6 +1303,16 @@ static void create_virtual_display(MRDPSession* s, UINT32 width, UINT32 height, 
 		                                        height:(int)vh
 		                                         hiDPI:vHiDPI
 		                                   refreshRate:s->config.fps];
+		if (vd && vHiDPI && !vd.hiDPI)
+		{
+			// macOS gave no HiDPI mode; the display is at 1x at half the size.
+			atomic_store(&g_noHiDPI, true);
+			if ((UINT32)vd.pixelWidth != width || (UINT32)vd.pixelHeight != height)
+			{
+				MRDP_INFO("no HiDPI mode at %ux%u; using %ux%u at 1x", vw, vh, width, height);
+				[vd resizeToWidth:(int)width height:(int)height hiDPI:NO];
+			}
+		}
 		if (!vd && vHiDPI)
 		{
 			MRDP_INFO("no HiDPI mode at %ux%u; using %ux%u at 1x", vw, vh, width, height);
@@ -1515,6 +1525,16 @@ static BOOL follow_layout(MRDPSession* s)
 		__block BOOL ok = NO;
 		dispatch_sync(display_queue(), ^{
 			ok = [vd resizeToWidth:(int)vw height:(int)vh hiDPI:vHiDPI];
+			if (ok && vHiDPI && !vd.hiDPI)
+			{
+				// No HiDPI mode: the display is at 1x at half the size.
+				atomic_store(&g_noHiDPI, true);
+				if ((UINT32)vd.pixelWidth != width || (UINT32)vd.pixelHeight != height)
+				{
+					MRDP_INFO("no HiDPI mode at %ux%u; using %ux%u at 1x", vw, vh, width, height);
+					ok = [vd resizeToWidth:(int)width height:(int)height hiDPI:NO];
+				}
+			}
 			if (!ok && vHiDPI)
 			{
 				// Some Macs (virtual machines among them) offer no HiDPI mode

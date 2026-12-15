@@ -91,6 +91,7 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 	CGVirtualDisplay *_display;
 	double _hz;
 	NSArray<NSNumber *> *_mirrored;
+	BOOL _up; // it has shown a mode we asked for
 }
 
 - (instancetype)initWithWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI refreshRate:(double)hz
@@ -185,11 +186,12 @@ NSString *mrdp_display_modes(CGDirectDisplayID display)
 }
 
 // width x height are pixels; with HiDPI the display is width/2 x height/2
-// points. Two ways are tried to get a HiDPI mode out of macOS: a mode given
-// in points with HiDPI on, which macOS draws at twice the pixels (as
-// force-hidpi and DeskPad do), then a mode given in pixels, which macOS also
-// offers at half the size in points (what 0.0.6 did; it gave no HiDPI mode
-// on the CI machines).
+// points, given to macOS as a mode in points with HiDPI on, which it draws at
+// twice the pixels (as force-hidpi and DeskPad do). A new display first comes
+// up at 1x at that size in points: asked for HiDPI straight away, it listed
+// no modes and stayed at 1x on the CI machines, while a display already up
+// took the HiDPI mode. When macOS gives no HiDPI mode, the display is left at
+// 1x at the size in points: hiDPI then says NO, and the call still succeeds.
 - (BOOL)applyWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI
 {
 	if (!_display)
@@ -204,15 +206,14 @@ NSString *mrdp_display_modes(CGDirectDisplayID display)
 	}
 	if (!hiDPI)
 		return [self applyWidth:width height:height hiDPI:NO modeInPoints:NO];
+	if (!_up && ![self applyWidth:width / 2 height:height / 2 hiDPI:NO modeInPoints:NO])
+		return NO;
 	if ([self applyWidth:width height:height hiDPI:YES modeInPoints:YES])
 		return YES;
-	MRDP_INFO("virtual display %u: no HiDPI mode from %dx%d points; offered: %s", _displayID,
-	          width / 2, height / 2, mrdp_display_modes(_displayID).UTF8String);
-	if ([self applyWidth:width height:height hiDPI:YES modeInPoints:NO])
-		return YES;
-	MRDP_INFO("virtual display %u: no HiDPI mode from %dx%d pixels either; offered: %s",
-	          _displayID, width, height, mrdp_display_modes(_displayID).UTF8String);
-	return NO;
+	MRDP_INFO("virtual display %u: no HiDPI mode from %dx%d points; offered: %s; using %dx%d at 1x",
+	          _displayID, width / 2, height / 2, mrdp_display_modes(_displayID).UTF8String, width / 2,
+	          height / 2);
+	return [self applyWidth:width / 2 height:height / 2 hiDPI:NO modeInPoints:NO];
 }
 
 - (BOOL)applyWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI modeInPoints:(BOOL)inPoints
@@ -307,6 +308,7 @@ NSString *mrdp_display_modes(CGDirectDisplayID display)
 		         width, height, hiDPI ? " (HiDPI)" : "");
 		return NO;
 	}
+	_up = YES;
 	return YES;
 }
 

@@ -174,7 +174,7 @@ int main(int argc, char** argv)
 			char what[64];
 			snprintf(what, sizeof(what), "resize to %dx%d%s", sizes[i].w, sizes[i].h,
 			         sizes[i].hidpi ? " HiDPI" : "");
-			failures += check(ok, what);
+			failures += check(ok && vd.hiDPI == sizes[i].hidpi, what);
 			if (ok)
 			{
 				snprintf(what, sizeof(what), "capture at %dx%d", vd.pixelWidth, vd.pixelHeight);
@@ -207,10 +207,22 @@ int main(int argc, char** argv)
 		       "pixels, %.0fx%.0f points%s\n",
 		       now_ms() - t, vd.pixelWidth, vd.pixelHeight, CGDisplayBounds(vd.displayID).size.width,
 		       CGDisplayBounds(vd.displayID).size.height, vd.hiDPI ? ", HiDPI" : "");
-		failures += check(hidpiMirrored, "HiDPI resize while mirrored");
+		failures += check(hidpiMirrored && vd.hiDPI, "HiDPI resize while mirrored");
 		if (hidpiMirrored)
 			failures += check(capture_once(vd.displayID, &w, &h), "capture HiDPI while mirrored");
 		list_displays("mirrored, HiDPI");
+
+		// What the server does for a new session: a new display asked for
+		// HiDPI straight away.
+		t = now_ms();
+		MRDPVirtualDisplay* fresh = [[MRDPVirtualDisplay alloc] initWithWidth:2560
+		                                                               height:1600
+		                                                                hiDPI:YES
+		                                                          refreshRate:60];
+		printf("vdisplayprobe: a new HiDPI display took %.0f ms, shows %dx%d pixels%s\n", now_ms() - t,
+		       fresh.pixelWidth, fresh.pixelHeight, fresh.hiDPI ? ", HiDPI" : ", 1x");
+		failures += check(fresh && fresh.hiDPI, "new display at HiDPI");
+		[fresh invalidate];
 
 		t = now_ms();
 		[vd invalidate];
