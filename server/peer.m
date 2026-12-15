@@ -1395,10 +1395,10 @@ static void client_pixels(const MRDPSession* s, UINT32 width, UINT32 height, UIN
 	BOOL twice = NO;
 	switch (s->config.pictureSize)
 	{
-		case MRDP_PICTURE_DOUBLE:
+		case MRDP_SIZE_DOUBLE:
 			twice = YES;
 			break;
-		case MRDP_PICTURE_CLIENT:
+		case MRDP_SIZE_CLIENT:
 			twice = NO;
 			break;
 		default:
