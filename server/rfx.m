@@ -14,7 +14,21 @@
 
 // More rectangles than this are merged into their bounding box: each costs
 // a little on the wire and in the tile search.
-#define MRDP_RFX_MAX_RECTS 32
+#define MRDP_RFX_MAX_RECTS 128
+
+// Changes of more tiles than this go at standard detail (see rfx.h). 64
+// tiles is a 512x512 square, or about a sixth of a phone's picture.
+#define MRDP_RFX_FINE_TILES 64
+
+// How often a still screen gets the whole picture again at full detail.
+#define MRDP_RFX_HEAL_NS (10ull * NSEC_PER_SEC)
+
+typedef enum
+{
+	MRDPPassChanges, // the tiles that changed
+	MRDPPassWhole,   // the whole picture (a keyframe)
+	MRDPPassStill,   // the screen is still: improve what went at standard detail
+} MRDPPass;
 
 @interface MRDPRemoteFXEncoder ()
 {
@@ -30,14 +44,24 @@
 	size_t _shadowStride;
 	BOOL _haveShadow;
 	BOOL _invalid;
+	// The context's quantization table, changed before each message.
+	UINT32 *_quants;
+	int _tilesX, _tilesY;
+	uint8_t *_marks;    // encoder queue: tiles in the message being made
+	uint8_t *_standard; // encoder queue: tiles the client has at standard detail
+	_Atomic int _standardCount;
+	_Atomic uint64_t _lastWholeFineNs;
+	_Atomic uint64_t _standardFrames, _fineFrames, _encodeNs;
 }
 @end
 
 // Quantization (MS-RDPRFX 2.2.2.1.5): how many low bits of each band are
-// dropped, 6 dropping none. FreeRDP's default (6,6,6,6,7,7,8,8,8,9) drops
-// 2 to 3 bits of the finest detail, which smears text; we drop none, which
-// is near lossless and about twice the size, fine on a local network.
+// dropped, 6 dropping none. The standard table (FreeRDP's and Windows'
+// default, 6,6,6,6,7,7,8,8,8,9) drops 2 to 3 bits of the finest detail,
+// which smears text; full detail drops none, which is near lossless and
+// about twice the size, fine on a local network for what stays on screen.
 static const UINT32 kSharpQuant[10] = { 6, 6, 6, 6, 6, 6, 6, 6, 6, 6 };
+static const UINT32 kStandardQuant[10] = { 6, 6, 6, 6, 7, 7, 8, 8, 8, 9 };
 
 // Progressive frames carry a frame index (MS-RDPEGFX 2.2.4.2.1.2). FreeRDP
 // numbers them per RFX context and starts again at 0 whenever the context is
@@ -95,7 +119,11 @@ static BOOL stamp_progressive_frame(wStream *stream)
 	_shadowStride = (size_t)width * 4;
 	_shadow = calloc((size_t)height, _shadowStride);
 	_stream = Stream_New(NULL, 256 * 1024);
-	if (!_shadow || !_stream)
+	_tilesX = (width + 63) / 64;
+	_tilesY = (height + 63) / 64;
+	_marks = calloc((size_t)_tilesX * _tilesY, 1);
+	_standard = calloc((size_t)_tilesX * _tilesY, 1);
+	if (!_shadow || !_stream || !_marks || !_standard)
 		return nil;
 	[self sharpen];
 	_queue = dispatch_queue_create("macrdp.rfx", DISPATCH_QUEUE_SERIAL);
@@ -126,9 +154,14 @@ static BOOL stamp_progressive_frame(wStream *stream)
 		return;
 	const UINT32 *now = rfx_message_get_quants(m, &n);
 	const BOOL sharp = now && n >= 1 && memcmp(now, kSharpQuant, sizeof(kSharpQuant)) == 0;
+	if (sharp)
+		_quants = (UINT32 *)now; // the context's own table, which outlives the message
 	rfx_message_free(_rfx, m);
 	(void)rfx_context_reset(_rfx, (UINT32)_width, (UINT32)_height);
 	MRDP_INFO("RemoteFX: %s detail", sharp ? "full" : "standard");
+	if (sharp)
+		MRDP_INFO("RemoteFX: changes over %d tiles go at standard detail until the screen is still",
+		          MRDP_RFX_FINE_TILES);
 }
 
 - (void)dealloc
@@ -138,6 +171,8 @@ static BOOL stamp_progressive_frame(wStream *stream)
 	if (_stream)
 		Stream_Free(_stream, TRUE);
 	free(_shadow);
+	free(_marks);
+	free(_standard);
 }
 
 - (BOOL)usingHardware
@@ -151,6 +186,39 @@ static BOOL stamp_progressive_frame(wStream *stream)
 }
 
 - (BOOL)encode:(CVPixelBufferRef)pixelBuffer captureNs:(uint64_t)captureNs keyframe:(BOOL)forceKeyframe
+{
+	return [self submit:pixelBuffer captureNs:captureNs
+	               pass:forceKeyframe ? MRDPPassWhole : MRDPPassChanges];
+}
+
+- (BOOL)encodeStill:(CVPixelBufferRef)pixelBuffer captureNs:(uint64_t)captureNs
+{
+	return [self submit:pixelBuffer captureNs:captureNs pass:MRDPPassStill];
+}
+
+- (BOOL)wantsStillPass
+{
+	if (atomic_load(&_standardCount) > 0)
+		return YES;
+	return mrdp_now_ns() - atomic_load(&_lastWholeFineNs) >= MRDP_RFX_HEAL_NS;
+}
+
+- (uint64_t)standardFrames
+{
+	return atomic_load(&_standardFrames);
+}
+
+- (uint64_t)fineFrames
+{
+	return atomic_load(&_fineFrames);
+}
+
+- (uint64_t)encodeNs
+{
+	return atomic_load(&_encodeNs);
+}
+
+- (BOOL)submit:(CVPixelBufferRef)pixelBuffer captureNs:(uint64_t)captureNs pass:(MRDPPass)pass
 {
 	if (_invalid || !pixelBuffer)
 		return NO;
@@ -169,7 +237,7 @@ static BOOL stamp_progressive_frame(wStream *stream)
 	dispatch_async(_queue, ^{
 		MRDPEncodedFrame *out = nil;
 		if (!self->_invalid)
-			out = [self encodeNow:pixelBuffer keyframe:forceKeyframe];
+			out = [self encodeNow:pixelBuffer pass:pass];
 		if (out)
 		{
 			out.captureNs = captureNs;
@@ -203,35 +271,36 @@ static inline BOOL tile_changed(const uint8_t *cur, size_t curStride, const uint
 	return NO;
 }
 
-size_t mrdp_changed_tiles(const uint8_t *cur, size_t curStride, const uint8_t *prev,
-                          size_t prevStride, int width, int height, int *rects, size_t max)
+// Rectangles for the marked tiles: one per run of marked tiles in a tile
+// row, at most max; with more, the bounding box of them all, whose tiles are
+// then all marked. Returns the count.
+static size_t rects_from_marks(uint8_t *marks, int tilesX, int tilesY, int width, int height,
+                               int *rects, size_t max)
 {
 	size_t n = 0;
 	BOOL overflow = NO;
-	int minX = width, minY = height, maxX = 0, maxY = 0;
-	for (int ty = 0; ty < height; ty += 64)
+	int minTX = tilesX, minTY = tilesY, maxTX = -1, maxTY = -1;
+	for (int ty = 0; ty < tilesY; ty++)
 	{
-		const int th = MIN(64, height - ty);
 		int runStart = -1;
-		for (int tx = 0; tx <= width; tx += 64)
+		for (int tx = 0; tx <= tilesX; tx++)
 		{
-			const BOOL changed =
-			    tx < width && tile_changed(cur, curStride, prev, prevStride, tx, ty, MIN(64, width - tx), th);
-			if (changed && runStart < 0)
+			const BOOL marked = tx < tilesX && marks[ty * tilesX + tx];
+			if (marked && runStart < 0)
 				runStart = tx;
-			if (!changed && runStart >= 0)
+			if (!marked && runStart >= 0)
 			{
-				const int runEnd = MIN(tx, width);
-				minX = MIN(minX, runStart);
-				minY = MIN(minY, ty);
-				maxX = MAX(maxX, runEnd);
-				maxY = MAX(maxY, ty + th);
+				minTX = MIN(minTX, runStart);
+				maxTX = MAX(maxTX, tx - 1);
+				minTY = MIN(minTY, ty);
+				maxTY = MAX(maxTY, ty);
 				if (n < max)
 				{
-					rects[n * 4 + 0] = runStart;
-					rects[n * 4 + 1] = ty;
-					rects[n * 4 + 2] = runEnd - runStart;
-					rects[n * 4 + 3] = th;
+					const int x = runStart * 64, y = ty * 64;
+					rects[n * 4 + 0] = x;
+					rects[n * 4 + 1] = y;
+					rects[n * 4 + 2] = MIN(tx * 64, width) - x;
+					rects[n * 4 + 3] = MIN(y + 64, height) - y;
 					n++;
 				}
 				else
@@ -242,12 +311,31 @@ size_t mrdp_changed_tiles(const uint8_t *cur, size_t curStride, const uint8_t *p
 	}
 	if (overflow && max > 0)
 	{
-		rects[0] = minX;
-		rects[1] = minY;
-		rects[2] = maxX - minX;
-		rects[3] = maxY - minY;
+		for (int ty = minTY; ty <= maxTY; ty++)
+			memset(marks + ty * tilesX + minTX, 1, (size_t)(maxTX - minTX + 1));
+		rects[0] = minTX * 64;
+		rects[1] = minTY * 64;
+		rects[2] = MIN((maxTX + 1) * 64, width) - rects[0];
+		rects[3] = MIN((maxTY + 1) * 64, height) - rects[1];
 		return 1;
 	}
+	return n;
+}
+
+size_t mrdp_changed_tiles(const uint8_t *cur, size_t curStride, const uint8_t *prev,
+                          size_t prevStride, int width, int height, int *rects, size_t max)
+{
+	const int tilesX = (width + 63) / 64, tilesY = (height + 63) / 64;
+	uint8_t *marks = calloc((size_t)tilesX * tilesY, 1);
+	if (!marks)
+		return 0;
+	for (int ty = 0; ty < tilesY; ty++)
+		for (int tx = 0; tx < tilesX; tx++)
+			marks[ty * tilesX + tx] =
+			    tile_changed(cur, curStride, prev, prevStride, tx * 64, ty * 64,
+			                 MIN(64, width - tx * 64), MIN(64, height - ty * 64));
+	const size_t n = rects_from_marks(marks, tilesX, tilesY, width, height, rects, max);
+	free(marks);
 	return n;
 }
 
@@ -261,49 +349,68 @@ static void copy_rect(uint8_t *dst, size_t dstStride, const uint8_t *src, size_t
 }
 
 // Encoder queue only.
-- (MRDPEncodedFrame *)encodeNow:(CVPixelBufferRef)pixelBuffer keyframe:(BOOL)keyframe
+- (MRDPEncodedFrame *)encodeNow:(CVPixelBufferRef)pixelBuffer pass:(MRDPPass)pass
 {
 	if (CVPixelBufferLockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
 		return nil;
+	const uint64_t startNs = mrdp_now_ns();
 	const uint8_t *base = CVPixelBufferGetBaseAddress(pixelBuffer);
 	const size_t stride = CVPixelBufferGetBytesPerRow(pixelBuffer);
+	const int tiles = _tilesX * _tilesY;
 
-	RFX_RECT rects[MRDP_RFX_MAX_RECTS];
-	size_t count = 0;
-	const BOOL full = keyframe || !_haveShadow;
-	if (!full)
+	BOOL whole = pass == MRDPPassWhole || !_haveShadow;
+	if (pass == MRDPPassStill && startNs - atomic_load(&_lastWholeFineNs) >= MRDP_RFX_HEAL_NS)
+		whole = YES;
+	int marked = 0;
+	if (whole)
 	{
-		int r[MRDP_RFX_MAX_RECTS * 4];
-		count = mrdp_changed_tiles(base, stride, _shadow, _shadowStride, _width, _height, r,
-		                           MRDP_RFX_MAX_RECTS);
-		for (size_t i = 0; i < count; i++)
-			rects[i] = (RFX_RECT){ (UINT16)r[i * 4], (UINT16)r[i * 4 + 1], (UINT16)r[i * 4 + 2],
-				                   (UINT16)r[i * 4 + 3] };
+		memset(_marks, 1, (size_t)tiles);
+		marked = tiles;
 	}
 	else
 	{
-		rects[0] = (RFX_RECT){ 0, 0, (UINT16)_width, (UINT16)_height };
-		count = 1;
-		// A full picture also carries the stream headers again, in case the
-		// client made a new surface (and a new decoder) since the last ones.
-		// Progressive messages carry them every time, and a reset would take
-		// the frame index back to 0 (see stamp_progressive_frame).
-		if (!_progressive)
-			(void)rfx_context_reset(_rfx, (UINT32)_width, (UINT32)_height);
+		for (int ty = 0; ty < _tilesY; ty++)
+			for (int tx = 0; tx < _tilesX; tx++)
+			{
+				const int i = ty * _tilesX + tx;
+				const BOOL m = (pass == MRDPPassStill && _standard[i]) ||
+				               tile_changed(base, stride, _shadow, _shadowStride, tx * 64, ty * 64,
+				                            MIN(64, _width - tx * 64), MIN(64, _height - ty * 64));
+				_marks[i] = m;
+				marked += m;
+			}
 	}
+	if (marked == 0)
+	{
+		// Nothing changed. Send the first tile anyway: the client acknowledges
+		// every frame, and the flow control counts on that.
+		_marks[0] = 1;
+		marked = 1;
+	}
+
+	int r[MRDP_RFX_MAX_RECTS * 4];
+	const size_t count =
+	    rects_from_marks(_marks, _tilesX, _tilesY, _width, _height, r, MRDP_RFX_MAX_RECTS);
+	RFX_RECT rects[MRDP_RFX_MAX_RECTS];
+	for (size_t i = 0; i < count; i++)
+		rects[i] = (RFX_RECT){ (UINT16)r[i * 4], (UINT16)r[i * 4 + 1], (UINT16)r[i * 4 + 2],
+			                   (UINT16)r[i * 4 + 3] };
 	// Exactly what is sent goes into the shadow, read once from the capture.
 	for (size_t i = 0; i < count; i++)
 		copy_rect(_shadow, _shadowStride, base, stride, &rects[i]);
 	CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
 	_haveShadow = YES;
 
-	if (count == 0)
-	{
-		// Nothing changed. Send the first tile anyway: the client acknowledges
-		// every frame, and the flow control counts on that.
-		rects[0] = (RFX_RECT){ 0, 0, (UINT16)MIN(64, _width), (UINT16)MIN(64, _height) };
-		count = 1;
-	}
+	// A full picture also carries the stream headers again, in case the
+	// client made a new surface (and a new decoder) since the last ones.
+	// Progressive messages carry them every time, and a reset would take the
+	// frame index back to 0 (see stamp_progressive_frame).
+	if (whole && !_progressive)
+		(void)rfx_context_reset(_rfx, (UINT32)_width, (UINT32)_height);
+
+	const BOOL fine = !_quants || pass == MRDPPassStill || marked <= MRDP_RFX_FINE_TILES;
+	if (_quants)
+		memcpy(_quants, fine ? kSharpQuant : kStandardQuant, sizeof(kSharpQuant));
 
 	Stream_ResetPosition(_stream);
 	BOOL ok = NO;
@@ -327,9 +434,24 @@ static void copy_rect(uint8_t *dst, size_t dstStride, const uint8_t *src, size_t
 		_haveShadow = NO; // the client may lack those tiles: send all next time
 		return nil;
 	}
+
+	// What detail each tile now has on the client.
+	int standard = 0;
+	for (int i = 0; i < tiles; i++)
+	{
+		if (_marks[i])
+			_standard[i] = !fine;
+		standard += _standard[i];
+	}
+	atomic_store(&_standardCount, standard);
+	if (whole && fine)
+		atomic_store(&_lastWholeFineNs, mrdp_now_ns());
+	atomic_fetch_add(fine ? &_fineFrames : &_standardFrames, 1);
+	atomic_fetch_add(&_encodeNs, mrdp_now_ns() - startNs);
+
 	MRDPEncodedFrame *out = [MRDPEncodedFrame new];
 	out.annexB = [NSData dataWithBytes:Stream_Buffer(_stream) length:Stream_GetPosition(_stream)];
-	out.keyframe = full;
+	out.keyframe = whole;
 	out.remoteFX = YES;
 	out.progressive = _progressive;
 	return out;

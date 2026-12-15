@@ -45,6 +45,10 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	dispatch_queue_t _audioQueue;
 	float *_audioBuffer;
 	size_t _audioBufferFrames;
+	// Our own copies of the captured frames (see copy_frame).
+	CVPixelBufferPoolRef _pool;
+	OSType _poolFormat;
+	size_t _poolWidth, _poolHeight;
 }
 @end
 
@@ -53,6 +57,78 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 - (void)dealloc
 {
 	free(_audioBuffer);
+	if (_pool)
+		CVPixelBufferPoolRelease(_pool);
+}
+
+// ScreenCaptureKit draws into a pool of only queueDepth surfaces. While the
+// encoder keeps frames (a backlog during an animation, the last picture kept
+// for a refresh), it can run out; it then skips pictures, and when the
+// screen goes still right after, the last picture never comes: the client
+// keeps whatever it was shown before (the magnified Dock, a half-open menu).
+// Every frame is copied into a buffer of our own, and the surface goes back
+// to ScreenCaptureKit at once. The copy costs well under a millisecond.
+// Capture queue only.
+- (CVPixelBufferRef)copyFrame:(CVPixelBufferRef)src CF_RETURNS_RETAINED
+{
+	const OSType format = CVPixelBufferGetPixelFormatType(src);
+	const size_t width = CVPixelBufferGetWidth(src);
+	const size_t height = CVPixelBufferGetHeight(src);
+	if (!_pool || format != _poolFormat || width != _poolWidth || height != _poolHeight)
+	{
+		if (_pool)
+			CVPixelBufferPoolRelease(_pool);
+		_pool = NULL;
+		NSDictionary *attrs = @{
+			(id)kCVPixelBufferPixelFormatTypeKey : @(format),
+			(id)kCVPixelBufferWidthKey : @(width),
+			(id)kCVPixelBufferHeightKey : @(height),
+			(id)kCVPixelBufferIOSurfacePropertiesKey : @{},
+		};
+		if (CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attrs,
+		                            &_pool) != kCVReturnSuccess)
+		{
+			_pool = NULL;
+			return NULL;
+		}
+		_poolFormat = format;
+		_poolWidth = width;
+		_poolHeight = height;
+	}
+	CVPixelBufferRef dst = NULL;
+	if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &dst) != kCVReturnSuccess)
+		return NULL;
+	if (CVPixelBufferLockBaseAddress(src, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
+	{
+		CVPixelBufferRelease(dst);
+		return NULL;
+	}
+	CVPixelBufferLockBaseAddress(dst, 0);
+	const size_t planes = CVPixelBufferGetPlaneCount(src);
+	for (size_t p = 0; p < (planes ? planes : 1); p++)
+	{
+		const uint8_t *from = planes ? CVPixelBufferGetBaseAddressOfPlane(src, p)
+		                             : CVPixelBufferGetBaseAddress(src);
+		uint8_t *to = planes ? CVPixelBufferGetBaseAddressOfPlane(dst, p)
+		                     : CVPixelBufferGetBaseAddress(dst);
+		const size_t fromStride = planes ? CVPixelBufferGetBytesPerRowOfPlane(src, p)
+		                                 : CVPixelBufferGetBytesPerRow(src);
+		const size_t toStride = planes ? CVPixelBufferGetBytesPerRowOfPlane(dst, p)
+		                               : CVPixelBufferGetBytesPerRow(dst);
+		const size_t rows = planes ? CVPixelBufferGetHeightOfPlane(src, p) : height;
+		if (fromStride == toStride)
+			memcpy(to, from, fromStride * rows);
+		else
+		{
+			const size_t bytes = MIN(fromStride, toStride);
+			for (size_t r = 0; r < rows; r++)
+				memcpy(to + r * toStride, from + r * fromStride, bytes);
+		}
+	}
+	CVPixelBufferUnlockBaseAddress(dst, 0);
+	CVPixelBufferUnlockBaseAddress(src, kCVPixelBufferLock_ReadOnly);
+	CVBufferPropagateAttachments(src, dst);
+	return dst;
 }
 
 - (instancetype)initWithDisplay:(CGDirectDisplayID)display
@@ -227,8 +303,16 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	}
 
 	void (^onFrame)(CVPixelBufferRef, uint64_t) = self.onFrame;
-	if (onFrame)
-		onFrame(frame, displayNs);
+	if (!onFrame)
+		return;
+	CVPixelBufferRef copy = [self copyFrame:frame];
+	if (!copy)
+	{
+		MRDP_ERR("cannot copy a captured frame");
+		return;
+	}
+	onFrame(copy, displayNs);
+	CVPixelBufferRelease(copy);
 }
 
 // Audio queue. ScreenCaptureKit delivers 32-bit float PCM, usually one

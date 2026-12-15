@@ -9,10 +9,13 @@
 //    and the peer thread is woken to send them.
 //
 // Flow control: at most `maxInflight` frames are encoded or on their way to
-// the client without a frame acknowledgement. While the limit is reached only
-// the newest captured frame is kept, and it is encoded as soon as an
-// acknowledgement arrives. Frames are never dropped after encoding, because
-// later frames reference them.
+// the client without a frame acknowledgement, and, whether or not the client
+// acknowledges frames (Windows App on phones does not), at most
+// MRDP_MAX_UNSENT are being encoded or waiting for the connection. While a
+// limit is reached only the newest captured frame is kept, and it is encoded
+// as soon as there is room: the client sees the screen as it is now, never a
+// backlog. Frames are never dropped after encoding, because later frames
+// reference them.
 
 #import "peer.h"
 
@@ -154,6 +157,7 @@ typedef struct
 	id<MRDPFrameSource> source;
 	id<MRDPVideoEncoder> encoder;
 	int outstanding;            // encoded or sent, not acknowledged
+	int unsent;                 // given to the encoder, not yet to the connection
 	BOOL flowControl;           // FALSE once the client suspends acknowledgements
 	BOOL paused;                // the client asked us to suppress output
 	BOOL needKeyframe;
@@ -204,12 +208,17 @@ static MRDPSession* session_of(rdpContext* context)
 
 static void pump(MRDPSession* s);
 
-// How long the screen must stay still before the whole picture is sent again.
+// How long the screen must stay still before what went at standard detail is
+// sent again at full detail.
 #define MRDP_QUIET_REFRESH_MS 300
 
-// Encode queue only. Once the screen has been still for a moment, sends the
-// whole picture once more (RemoteFX only, where that is cheap): whatever a
-// client missed or decoded wrong is put right without anyone asking.
+// Frames being encoded or waiting for the connection, at most.
+#define MRDP_MAX_UNSENT 2
+
+// Encode queue only. Once the screen has been still for a moment, sends
+// again at full detail what went at standard detail during the motion, and
+// every so often the whole picture (RemoteFX only): whatever a client missed
+// or decoded wrong is put right without anyone asking.
 static void schedule_quiet_refresh(MRDPSession* s)
 {
 	const uint64_t serial = s->submitSerial;
@@ -218,10 +227,10 @@ static void schedule_quiet_refresh(MRDPSession* s)
 	               s->encodeQueue, ^{
 		               MRDPSession* strong = weak;
 		               if (!strong || strong->submitSerial != serial || !strong->encoder ||
-		                   strong->pending)
+		                   strong->pending || !strong->remoteFX ||
+		                   ![(MRDPRemoteFXEncoder*)strong->encoder wantsStillPass])
 			               return;
 		               strong->refreshing = YES;
-		               strong->needKeyframe = YES;
 		               pump(strong);
 	               });
 }
@@ -238,6 +247,7 @@ static void submit_frame(MRDPSession* s, CVPixelBufferRef frame, uint64_t captur
 	else if (s->remoteFX)
 		schedule_quiet_refresh(s);
 	s->outstanding++;
+	s->unsent++;
 	if (frame != s->lastFrame)
 	{
 		CVPixelBufferRetain(frame);
@@ -245,9 +255,15 @@ static void submit_frame(MRDPSession* s, CVPixelBufferRef frame, uint64_t captur
 			CVPixelBufferRelease(s->lastFrame);
 		s->lastFrame = frame;
 	}
-	if (![s->encoder encode:frame captureNs:captureNs keyframe:keyframe])
+	BOOL ok;
+	if (refresh && !keyframe && s->remoteFX)
+		ok = [(MRDPRemoteFXEncoder*)s->encoder encodeStill:frame captureNs:captureNs];
+	else
+		ok = [s->encoder encode:frame captureNs:captureNs keyframe:keyframe];
+	if (!ok)
 	{
 		s->outstanding--;
+		s->unsent--;
 		s->needKeyframe = YES;
 	}
 }
@@ -259,6 +275,8 @@ static void pump(MRDPSession* s)
 		return;
 	if (s->flowControl && s->outstanding >= s->config.maxInflight)
 		return;
+	if (s->unsent >= MRDP_MAX_UNSENT)
+		return;
 	if (s->pending)
 	{
 		CVPixelBufferRef frame = s->pending;
@@ -267,9 +285,10 @@ static void pump(MRDPSession* s)
 		submit_frame(s, frame, s->pendingNs, NO);
 		CVPixelBufferRelease(frame);
 	}
-	else if (s->needKeyframe && s->lastFrame)
+	else if ((s->needKeyframe || s->refreshing) && s->lastFrame)
 	{
-		// Nothing changed on screen, but the client needs a full picture.
+		// Nothing changed on screen, but the client needs a full picture, or
+		// a better one.
 		const BOOL refresh = s->refreshing;
 		s->refreshing = NO;
 		submit_frame(s, s->lastFrame, mrdp_now_ns(), refresh);
@@ -377,6 +396,8 @@ static BOOL start_pipeline(MRDPSession* s)
 				return;
 			if (strong->outstanding > 0)
 				strong->outstanding--;
+			if (strong->unsent > 0)
+				strong->unsent--;
 			strong->needKeyframe = YES;
 			pump(strong);
 		});
@@ -410,6 +431,7 @@ static BOOL start_pipeline(MRDPSession* s)
 	s->encoder = encoder;
 	s->source = capture;
 	s->outstanding = 0;
+	s->unsent = 0;
 	s->needKeyframe = YES;
 
 	if (![capture start])
@@ -494,6 +516,7 @@ static void stop_pipeline(MRDPSession* s)
 	[s->encoder invalidate];
 	s->encoder = nil;
 	s->outstanding = 0;
+	s->unsent = 0;
 	if (s->pending)
 	{
 		CVPixelBufferRelease(s->pending);
@@ -639,9 +662,35 @@ static void log_stats(MRDPSession* s, uint64_t now)
 	const uint64_t refreshes = s->refreshes;
 	if (refreshes != s->refreshesLogged)
 	{
-		MRDP_INFO("sent the whole picture again %llu times once the screen was still",
+		MRDP_INFO("improved the picture %llu times once the screen was still",
 		          (unsigned long long)refreshes);
 		s->refreshesLogged = refreshes;
+	}
+	// Since the session started.
+	if (s->statsFrames > 0)
+	{
+		__block uint64_t captured = 0, skipped = 0, standard = 0, fine = 0, encodeNs = 0;
+		__block BOOL rfx = NO;
+		dispatch_sync(s->encodeQueue, ^{
+			captured = s->captured;
+			skipped = s->skipped;
+			if ([s->encoder isKindOfClass:[MRDPRemoteFXEncoder class]])
+			{
+				MRDPRemoteFXEncoder* e = (MRDPRemoteFXEncoder*)s->encoder;
+				rfx = YES;
+				standard = e.standardFrames;
+				fine = e.fineFrames;
+				encodeNs = e.encodeNs;
+			}
+		});
+		MRDP_INFO("captured %llu frames so far, %llu of them replaced by a newer one before "
+		          "encoding",
+		          (unsigned long long)captured, (unsigned long long)skipped);
+		if (rfx)
+			MRDP_INFO("RemoteFX so far: %llu frames at standard detail, %llu at full detail, "
+			          "%.1f ms encoding each",
+			          (unsigned long long)standard, (unsigned long long)fine,
+			          standard + fine ? (double)encodeNs / (standard + fine) / 1e6 : 0.0);
 	}
 	if (s->statsInputs > 0)
 		MRDP_INFO("key press or click -> picture sent: avg %.1f ms, max %.1f ms (%u)",
@@ -781,8 +830,23 @@ static BOOL send_encoded_frames(MRDPSession* s)
 	NSArray<MRDPEncodedFrame*>* frames = [s->encoded copy];
 	[s->encoded removeAllObjects];
 	const BOOL stopped = s->sourceStopped;
+	const uint32_t generation = s->generation;
 	os_unfair_lock_unlock(&s->queueLock);
 
+	if (frames.count > 0)
+	{
+		// They are the connection's now: make room for the next ones.
+		const int n = (int)frames.count;
+		dispatch_async(s->encodeQueue, ^{
+			os_unfair_lock_lock(&s->queueLock);
+			const BOOL current = s->generation == generation;
+			os_unfair_lock_unlock(&s->queueLock);
+			if (!current)
+				return;
+			s->unsent = MAX(0, s->unsent - n);
+			pump(s);
+		});
+	}
 	for (MRDPEncodedFrame* frame in frames)
 	{
 		if (!send_frame(s, frame))

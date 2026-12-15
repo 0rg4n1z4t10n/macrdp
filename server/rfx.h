@@ -19,7 +19,10 @@
 
 // Takes 32BGRA frames of exactly width x height. Only the 64x64 tiles that
 // differ from the last frame encoded are sent, unless a keyframe is asked for.
-// Progressive.
+// Small changes (typing, a pointer hovering) go at full detail; large ones
+// (animations, scrolling, a new window) at standard detail, which is about
+// half the size and quicker to encode and decode, and are sent again at full
+// detail once the screen is still (encodeStill). Progressive.
 - (instancetype)initWithWidth:(int)width height:(int)height;
 // progressive NO gives plain RemoteFX (CAVIDEO), kept for testing.
 - (instancetype)initWithWidth:(int)width height:(int)height progressive:(BOOL)progressive;
@@ -27,6 +30,19 @@
      captureNs:(uint64_t)captureNs
       keyframe:(BOOL)forceKeyframe;
 - (void)invalidate;
+
+// Whether a still screen has anything to gain from encodeStill: tiles that
+// went at standard detail, or a whole picture at full detail is due (every
+// few seconds, which puts right anything a client may have missed).
+- (BOOL)wantsStillPass;
+// Sends again, at full detail, the tiles last sent at standard detail and
+// those that changed (or the whole picture, when that is due).
+- (BOOL)encodeStill:(CVPixelBufferRef)pixelBuffer captureNs:(uint64_t)captureNs;
+
+// Encoder statistics, read from any thread.
+@property(nonatomic, readonly) uint64_t standardFrames; // frames at standard detail
+@property(nonatomic, readonly) uint64_t fineFrames;     // frames at full detail
+@property(nonatomic, readonly) uint64_t encodeNs;       // time spent encoding
 
 @end
 

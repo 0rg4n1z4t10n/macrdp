@@ -17,6 +17,10 @@
 // Usage: capturebench [--seconds N] [--fps N] [--backend sck|cgds|all]
 //        capturebench --animate-only SECONDS --shm FILE
 //          (only animate, recording draw times for rdptest --latency FILE)
+//        capturebench --hold-test MS
+//          (animates, then stops on one picture, while a slow consumer keeps
+//          each frame for MS milliseconds; reports whether that last picture
+//          ever arrives, keeping the frames and with copies released at once)
 
 #import <AppKit/AppKit.h>
 #import <CoreMedia/CoreMedia.h>
@@ -72,8 +76,18 @@ static int g_level;
 static CALayer* g_layer;
 static NSWindow* g_window;
 
+// The hold test stops the animation on this level.
+#define FINAL_LEVEL 37
+static volatile BOOL g_freeze;
+
 static void animate_step(void)
 {
+	if (g_freeze)
+	{
+		if (g_level == FINAL_LEVEL)
+			return;
+		g_level = FINAL_LEVEL - 1;
+	}
 	g_level = (g_level + 1) % LEVELS;
 	const CGFloat grey = (20 + 4 * g_level) / 255.0;
 	[CATransaction begin];
@@ -366,6 +380,132 @@ static void run_sck(double seconds, int fps)
 	});
 }
 
+// --- Hold test ---------------------------------------------------------------
+//
+// ScreenCaptureKit renders into a small pool of surfaces (queueDepth). A
+// consumer that keeps frames (an encoder with a backlog) can leave it with
+// none free; it then drops pictures, and when the screen goes still right
+// after, the last picture is never delivered at all. This shows whether that
+// happens, and that releasing each frame at once (after copying it) avoids it.
+
+@interface HoldBench : NSObject <SCStreamOutput>
+{
+  @public
+	double holdMs;
+	BOOL keep;
+	int frames;
+	int lastLevel;
+	dispatch_queue_t releaseQueue;
+}
+@end
+
+@implementation HoldBench
+- (void)stream:(SCStream*)stream
+    didOutputSampleBuffer:(CMSampleBufferRef)sb
+                   ofType:(SCStreamOutputType)type
+{
+	if (type != SCStreamOutputTypeScreen)
+		return;
+	CFArrayRef atts = CMSampleBufferGetSampleAttachmentsArray(sb, false);
+	if (!atts || CFArrayGetCount(atts) == 0)
+		return;
+	NSDictionary* info = (__bridge NSDictionary*)CFArrayGetValueAtIndex(atts, 0);
+	if ([info[SCStreamFrameInfoStatus] integerValue] != SCFrameStatusComplete)
+		return;
+	CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(sb);
+	if (!pb)
+		return;
+	CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+	const int y = luma_at(CVPixelBufferGetBaseAddressOfPlane(pb, 0),
+	                      CVPixelBufferGetBytesPerRowOfPlane(pb, 0));
+	CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+	frames++;
+	const int level = level_from_luma(y);
+	if (level >= 0)
+		lastLevel = level;
+	if (keep)
+	{
+		// A slow encoder: every frame is kept for holdMs, one after another.
+		CVPixelBufferRetain(pb);
+		const double ms = holdMs;
+		dispatch_async(releaseQueue, ^{
+			[NSThread sleepForTimeInterval:ms / 1e3];
+			CVPixelBufferRelease(pb);
+		});
+	}
+}
+@end
+
+static BOOL run_hold(double holdMs, BOOL keep)
+{
+	__block SCShareableContent* content = nil;
+	dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+	[SCShareableContent getShareableContentExcludingDesktopWindows:NO
+	                                           onScreenWindowsOnly:YES
+	                                             completionHandler:^(SCShareableContent* c, NSError* e) {
+		                                             content = c;
+		                                             dispatch_semaphore_signal(sem);
+	                                             }];
+	dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+	SCDisplay* display = nil;
+	for (SCDisplay* d in content.displays)
+		if (d.displayID == g_geo.display)
+			display = d;
+	if (!display)
+	{
+		printf("hold: display not available\n");
+		return NO;
+	}
+	SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+	SCStreamConfiguration* cfg = [SCStreamConfiguration new];
+	cfg.width = g_geo.width;
+	cfg.height = g_geo.height;
+	cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+	cfg.minimumFrameInterval = CMTimeMake(1, 60);
+	cfg.queueDepth = 6;
+	cfg.showsCursor = NO;
+
+	HoldBench* bench = [HoldBench new];
+	bench->holdMs = holdMs;
+	bench->keep = keep;
+	bench->lastLevel = -1;
+	bench->releaseQueue = dispatch_queue_create("hold.release", DISPATCH_QUEUE_SERIAL);
+	SCStream* stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:nil];
+	dispatch_queue_t q = dispatch_queue_create("hold", DISPATCH_QUEUE_SERIAL);
+	[stream addStreamOutput:bench type:SCStreamOutputTypeScreen sampleHandlerQueue:q error:nil];
+	__block BOOL started = NO;
+	[stream startCaptureWithCompletionHandler:^(NSError* e) {
+		started = (e == nil);
+		dispatch_semaphore_signal(sem);
+	}];
+	dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+	if (!started)
+	{
+		printf("hold: capture did not start\n");
+		return NO;
+	}
+	g_freeze = NO;
+	[NSThread sleepForTimeInterval:2.0];
+	g_freeze = YES;
+	// Long enough for any backlog to drain and the still picture to come.
+	[NSThread sleepForTimeInterval:2.0 + holdMs * 6 / 1e3];
+	[stream stopCaptureWithCompletionHandler:^(NSError* e) {
+		dispatch_semaphore_signal(sem);
+	}];
+	dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+	__block int frames = 0, last = -1;
+	dispatch_sync(q, ^{
+		frames = bench->frames;
+		last = bench->lastLevel;
+	});
+	const BOOL ok = last == FINAL_LEVEL;
+	printf("hold.%s: %d frames, the last one shows level %d, the screen shows %d: %s\n",
+	       keep ? "keeping frames" : "releasing frames at once", frames, last, FINAL_LEVEL,
+	       ok ? "up to date" : "STALE");
+	fflush(stdout);
+	return ok;
+}
+
 // --- CGDisplayStream --------------------------------------------------------
 
 typedef void (^cgds_handler_t)(int32_t status, uint64_t displayTime, IOSurfaceRef surface,
@@ -446,6 +586,7 @@ int main(int argc, char* argv[])
 		const char* backend = "all";
 		double animateOnly = 0;
 		const char* shmPath = NULL;
+		double holdTest = 0;
 		for (int i = 1; i < argc; i++)
 		{
 			if (!strcmp(argv[i], "--seconds") && i + 1 < argc)
@@ -458,6 +599,8 @@ int main(int argc, char* argv[])
 				animateOnly = atof(argv[++i]);
 			else if (!strcmp(argv[i], "--shm") && i + 1 < argc)
 				shmPath = argv[++i];
+			else if (!strcmp(argv[i], "--hold-test") && i + 1 < argc)
+				holdTest = atof(argv[++i]);
 		}
 
 		printf("capturebench: preflight_access=%d\n", CGPreflightScreenCaptureAccess());
@@ -506,6 +649,19 @@ int main(int argc, char* argv[])
 
 		dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
 			[NSThread sleepForTimeInterval:1.0];
+			if (holdTest > 0)
+			{
+				// Three times, as ScreenCaptureKit's timing varies.
+				int keptStale = 0, releasedStale = 0;
+				for (int run = 0; run < 3; run++)
+				{
+					keptStale += !run_hold(holdTest, YES);
+					releasedStale += !run_hold(holdTest, NO);
+				}
+				printf("hold: keeping frames left a stale picture %d of 3 times, releasing them %d of 3 times\n",
+				       keptStale, releasedStale);
+				exit(releasedStale ? 1 : 0);
+			}
 			if (animateOnly > 0)
 			{
 				printf("capturebench: animating for %.0f s\n", animateOnly);

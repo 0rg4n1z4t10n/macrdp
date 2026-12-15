@@ -44,6 +44,16 @@ jobs:
         run: perl -e 'alarm 180; exec @ARGV' .build/release/macrdp-probe
       - name: Capture latency benchmark
         run: perl -e 'alarm 120; exec @ARGV' ./build/capturebench --seconds 8 --fps 60
+      - name: Capture keeps up while frames are kept
+        # A slow encoder that keeps frames starves ScreenCaptureKit, and the
+        # last picture of an animation (the Dock shrinking back) never comes.
+        # macrdp copies each frame and releases it at once; this checks that
+        # this way the last picture always arrives.
+        run: perl -e 'alarm 150; exec @ARGV' ./build/capturebench --hold-test 40
+      - name: RemoteFX encoder benchmark
+        run: |
+          perl -e 'alarm 120; exec @ARGV' ./build/rfxbench
+          perl -e 'alarm 120; exec @ARGV' ./build/rfxbench 2560 1600
       - name: Virtual display probe
         continue-on-error: true
         run: perl -e 'alarm 120; exec @ARGV' ./build/vdisplayprobe
@@ -192,7 +202,9 @@ jobs:
           # above the last one (0.0.4 started again at 0 after each full
           # refresh, which left old tiles on the iPhone); rdptest drops them too.
           grep -q "progressive frames: [0-9]*, 0 not shown" out/client-rfx.log || { echo "::error::progressive frame numbers went backwards; Windows App would keep old tiles"; rc=1; }
-          grep -q "sent the whole picture again [1-9]" out/server-rfx.log || { echo "::error::the server never sent the whole picture again once the screen was still"; rc=1; }
+          grep -q "improved the picture [1-9]" out/server-rfx.log || { echo "::error::the server never improved the picture once the screen was still"; rc=1; }
+          grep -q "changes over 64 tiles go at standard detail" out/server-rfx.log || { echo "::error::large changes do not go at standard detail"; rc=1; }
+          grep -q "frames at standard detail" out/server-rfx.log || { echo "::error::no RemoteFX encoder statistics"; rc=1; }
           # Sharp: a phone gets twice the pixels it asks for.
           grep -q "the client runs on iOS" out/server-rfx.log || { echo "::error::the server did not see an iOS client"; rc=1; }
           grep -q "sending twice the pixels, 1904x964" out/server-rfx.log || { echo "::error::the iPhone did not get twice the pixels"; rc=1; }
@@ -210,7 +222,7 @@ jobs:
           # shows matches what the server captured.
           echo "---- client picture against the server's ----"
           python3 tools/compare_frames.py out/client-rfx.bmp out/server-frame-rfx.bmp || { echo "::error::the client's picture differs from the Mac's screen"; rc=1; }
-          grep "whole picture again\|key press or click\|progressive frames" out/server-rfx.log out/client-rfx.log || true
+          grep "improved the picture\|so far\|key press or click\|progressive frames" out/server-rfx.log out/client-rfx.log || true
           sips -s format png out/client-rfx.bmp --out out/client-rfx.png >/dev/null 2>&1 || true
           sips -s format png out/server-frame-rfx.bmp --out out/server-frame-rfx.png >/dev/null 2>&1 || true
           exit $rc

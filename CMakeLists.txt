@@ -75,6 +75,20 @@ target_link_libraries(avc444probe PRIVATE
   "-framework VideoToolbox"
 )
 
+# What the RemoteFX encoder sends while the screen moves and once still.
+add_executable(rfxbench tools/rfxbench.m server/rfx.m server/encoder.m)
+target_include_directories(rfxbench PRIVATE server)
+target_compile_options(rfxbench PRIVATE -fobjc-arc -Wall -Wno-unused-parameter)
+target_link_libraries(rfxbench PRIVATE
+  PkgConfig::FREERDP
+  "-framework Foundation"
+  "-framework CoreGraphics"
+  "-framework CoreText"
+  "-framework CoreMedia"
+  "-framework CoreVideo"
+  "-framework VideoToolbox"
+)
+
 # Whether macrdp's virtual display works here.
 add_executable(vdisplayprobe tools/vdisplayprobe.m server/vdisplay.m)
 target_include_directories(vdisplayprobe PRIVATE server)
