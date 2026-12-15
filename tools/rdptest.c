@@ -6,10 +6,21 @@
 //
 // Usage: rdptest [--seconds N] [--min-frames N] [--screenshot FILE.bmp] [--resize WxH[@scale]]
 //                [--move-mouse] [--latency FILE] [--as-ios]
+//                [--acks windows-app] [--steady-updates FROM TO]
 //                <FreeRDP options, e.g. /v:host /u:user /p:pass>
 //
 // --as-ios offers the graphics capabilities Windows App 11.3 on iPhone offers
 // (no H.264) and fails if the server sends a codec that app cannot decode.
+//
+// --acks windows-app acknowledges frames the way Windows App on iPhone was
+// seen to: it suspends acknowledgements at the first frame, acknowledges
+// every frame again from 4 s, suspends them again at 8 s and acknowledges
+// again from 10 s (all counted from the first frame). macrdp 0.0.6 froze
+// when acknowledgements came back.
+//
+// --steady-updates FROM TO fails unless graphics frames keep arriving from
+// FROM to TO seconds after the first one: no gap of more than a second. The
+// screen must keep changing meanwhile (an animation runs on the server).
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -379,6 +390,95 @@ static UINT ios_surface_command(RdpgfxClientContext* context, const RDPGFX_SURFA
 	return g_origSurfaceCommand ? g_origSurfaceCommand(context, cmd) : CHANNEL_RC_OK;
 }
 
+// Frames as they arrive, for --steady-updates: one count per 100 ms.
+#define FRAME_SLOTS 6000
+static unsigned g_frameSlots[FRAME_SLOTS];
+static unsigned long g_endFrames;
+static double g_firstFrameAt; // when the first graphics frame came
+static BOOL g_acksLikeWindowsApp;
+static int g_ackPhase; // 0 suspended at start, 1 acking, 2 suspended again, 3 acking
+static unsigned long g_acksSent;
+static pcRdpgfxEndFrame g_origEndFrame;
+
+// Sends a frame acknowledgement on the graphics channel (MS-RDPEGFX
+// 2.2.2.13), past the library, which then sends none of its own.
+static void send_frame_ack(RdpgfxClientContext* gfx, UINT32 queueDepth, UINT32 frameId)
+{
+	GENERIC_DYNVC_PLUGIN* plugin = (GENERIC_DYNVC_PLUGIN*)gfx->handle;
+	if (!plugin || !plugin->listener_callback || !plugin->listener_callback->channel_callback)
+		return;
+	IWTSVirtualChannel* channel = plugin->listener_callback->channel_callback->channel;
+	if (!channel)
+		return;
+	BYTE pdu[20];
+	const UINT32 fields[3] = { queueDepth, frameId, (UINT32)g_endFrames };
+	pdu[0] = (BYTE)RDPGFX_CMDID_FRAMEACKNOWLEDGE;
+	pdu[1] = 0;
+	pdu[2] = 0; // flags
+	pdu[3] = 0;
+	pdu[4] = sizeof(pdu);
+	pdu[5] = pdu[6] = pdu[7] = 0;
+	for (int i = 0; i < 3; i++)
+		for (int b = 0; b < 4; b++)
+			pdu[8 + i * 4 + b] = (BYTE)(fields[i] >> (8 * b));
+	if (channel->Write(channel, sizeof(pdu), pdu, NULL) == CHANNEL_RC_OK)
+		g_acksSent++;
+}
+
+static UINT on_end_frame(RdpgfxClientContext* context, const RDPGFX_END_FRAME_PDU* pdu)
+{
+	const UINT rc = g_origEndFrame ? g_origEndFrame(context, pdu) : CHANNEL_RC_OK;
+	g_endFrames++;
+	if (!g_firstFrameAt)
+		g_firstFrameAt = now_s();
+	const double t = now_s() - g_firstFrameAt; // since the first frame
+	const long slot = (long)(t * 10);
+	if (slot >= 0 && slot < FRAME_SLOTS)
+		g_frameSlots[slot]++;
+	if (g_acksLikeWindowsApp)
+	{
+		const int phase = t < 4 ? 0 : t < 8 ? 1 : t < 10 ? 2 : 3;
+		if (phase != g_ackPhase)
+		{
+			fprintf(stderr, "rdptest: %.1f s: %s frame acknowledgements\n", t,
+			        phase % 2 ? "sending" : "suspending");
+			g_ackPhase = phase;
+			if (phase == 2)
+				send_frame_ack(context, SUSPEND_FRAME_ACKNOWLEDGEMENT, pdu->frameId);
+		}
+		if (phase % 2)
+			send_frame_ack(context, 0, pdu->frameId);
+	}
+	return rc;
+}
+
+// Checks that frames kept coming from `from` to `to` seconds: no gap over a
+// second. Returns the longest gap in seconds, and where it started.
+static double longest_gap(double from, double to, double* where)
+{
+	double longest = 0, last = from;
+	*where = from;
+	const long end = (long)(to * 10) < FRAME_SLOTS ? (long)(to * 10) : FRAME_SLOTS;
+	for (long slot = (long)(from * 10); slot < end; slot++)
+	{
+		if (!g_frameSlots[slot])
+			continue;
+		const double t = slot / 10.0;
+		if (t - last > longest)
+		{
+			longest = t - last;
+			*where = last;
+		}
+		last = t;
+	}
+	if (to - last > longest)
+	{
+		longest = to - last;
+		*where = last;
+	}
+	return longest;
+}
+
 static void on_channel_connected(void* ctx, const ChannelConnectedEventArgs* e)
 {
 	if (strcmp(e->name, DISP_DVC_CHANNEL_NAME) == 0)
@@ -389,6 +489,11 @@ static void on_channel_connected(void* ctx, const ChannelConnectedEventArgs* e)
 	if (strcmp(e->name, RDPGFX_DVC_CHANNEL_NAME) == 0)
 	{
 		RdpgfxClientContext* gfx = (RdpgfxClientContext*)e->pInterface;
+		if (gfx)
+		{
+			g_origEndFrame = gfx->EndFrame;
+			gfx->EndFrame = on_end_frame;
+		}
 		if (g_asIOS && gfx)
 		{
 			// The library's own handlers are set by now (subscribed first).
@@ -606,6 +711,7 @@ int main(int argc, char* argv[])
 	const char* screenshot = NULL;
 	int moveMouse = 0;
 	const char* latencyPath = NULL;
+	double steadyFrom = -1, steadyTo = -1;
 
 	// Our options first, then everything else goes to FreeRDP.
 	char** rest = calloc((size_t)argc + 1, sizeof(char*));
@@ -653,6 +759,20 @@ int main(int argc, char* argv[])
 		}
 		else if (strcmp(argv[i], "--resize-at") == 0 && i + 1 < argc)
 			g_resizeAt = atof(argv[++i]);
+		else if (strcmp(argv[i], "--acks") == 0 && i + 1 < argc)
+		{
+			if (strcmp(argv[++i], "windows-app") != 0)
+			{
+				fprintf(stderr, "rdptest: --acks takes windows-app\n");
+				return 2;
+			}
+			g_acksLikeWindowsApp = TRUE;
+		}
+		else if (strcmp(argv[i], "--steady-updates") == 0 && i + 2 < argc)
+		{
+			steadyFrom = atof(argv[++i]);
+			steadyTo = atof(argv[++i]);
+		}
 		else
 			rest[nrest++] = argv[i];
 	}
@@ -692,6 +812,11 @@ int main(int argc, char* argv[])
 	if (status)
 		return freerdp_client_settings_command_line_status_print(context->settings, status, nrest,
 		                                                         rest);
+	// The library then sends one acknowledgement, suspending them, at the
+	// first frame; on_end_frame sends the rest.
+	if (g_acksLikeWindowsApp &&
+	    !freerdp_settings_set_bool(context->settings, FreeRDP_GfxSuspendFrameAck, TRUE))
+		return 2;
 	if (freerdp_client_start(context) != 0)
 		return 2;
 
@@ -850,6 +975,32 @@ int main(int argc, char* argv[])
 	}
 	if (g_resizeW && g_paintsAfterResize < 10)
 		rc = 1;
+	if (g_acksLikeWindowsApp)
+	{
+		fprintf(stderr, "rdptest: sent %lu frame acknowledgements like Windows App\n", g_acksSent);
+		if (g_ackPhase < 3 || !g_acksSent)
+		{
+			fprintf(stderr, "rdptest: ERROR: the session ended before acknowledgements came back\n");
+			rc = 1;
+		}
+	}
+	if (steadyTo > steadyFrom && steadyFrom >= 0)
+	{
+		double where = 0;
+		const double gap = longest_gap(steadyFrom, steadyTo, &where);
+		fprintf(stderr,
+		        "rdptest: %lu graphics frames; from %.0f to %.0f s the longest wait for one was "
+		        "%.1f s (from %.1f s)\n",
+		        g_endFrames, steadyFrom, steadyTo, gap, where);
+		if (gap > 1.0)
+		{
+			fprintf(stderr,
+			        "rdptest: ERROR: the picture stopped updating at %.1f s while the screen kept "
+			        "changing\n",
+			        where);
+			rc = 1;
+		}
+	}
 	freerdp_disconnect(instance);
 
 done:

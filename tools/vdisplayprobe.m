@@ -199,6 +199,18 @@ int main(int argc, char** argv)
 		failures += check(capture_once(vd.displayID, &w, &h) && w == 1600 && h == 900,
 		                  "capture at 1600x900 while mirrored");
 		list_displays("mirrored, resized");
+		// What a phone asking for 1832x928 gets: that many points, drawn at
+		// twice the pixels, while the Mac's screen mirrors it.
+		t = now_ms();
+		const BOOL hidpiMirrored = [vd resizeToWidth:3664 height:1856 hiDPI:YES];
+		printf("vdisplayprobe: resize to 3664x1856 HiDPI while mirrored took %.0f ms, shows %dx%d "
+		       "pixels, %.0fx%.0f points%s\n",
+		       now_ms() - t, vd.pixelWidth, vd.pixelHeight, CGDisplayBounds(vd.displayID).size.width,
+		       CGDisplayBounds(vd.displayID).size.height, vd.hiDPI ? ", HiDPI" : "");
+		failures += check(hidpiMirrored, "HiDPI resize while mirrored");
+		if (hidpiMirrored)
+			failures += check(capture_once(vd.displayID, &w, &h), "capture HiDPI while mirrored");
+		list_displays("mirrored, HiDPI");
 
 		t = now_ms();
 		[vd invalidate];

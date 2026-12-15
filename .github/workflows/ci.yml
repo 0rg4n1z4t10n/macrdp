@@ -91,7 +91,7 @@ jobs:
           set +e
           perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 20 --min-frames 1 \
             --move-mouse --screenshot out/client.bmp --latency /tmp/macrdp-lat \
-            --clip-send 'copied on the client' --clip-reannounce \
+            --clip-send 'copied on the client' --clip-reannounce --steady-updates 1 15 \
             /v:127.0.0.1:3390 /u:runner /p:ci-secret /cert:ignore /sec:tls \
             /gfx:avc420 /sound:sys:fake /log-level:WARN > out/client.log 2>&1
           rc=$?
@@ -181,7 +181,7 @@ jobs:
           # sound is on, as there. Halfway through it turns upright.
           perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 16 --min-frames 1 --as-ios \
             --move-mouse --screenshot out/client-rfx.bmp --latency /tmp/macrdp-latrfx \
-            --resize 482x952 --resize-at 5 --resize-expect shape \
+            --resize 482x952 --resize-at 5 --resize-expect shape --steady-updates 1 4 \
             /v:127.0.0.1:3395 /u:runner /p:ci-secret /cert:ignore /sec:tls \
             /size:952x482 /dynamic-resolution /gfx:RFX /sound:sys:fake /log-level:WARN > out/client-rfx.log 2>&1
           rc=$?
@@ -225,6 +225,43 @@ jobs:
           grep "improved the picture\|so far\|key press or click\|progressive frames" out/server-rfx.log out/client-rfx.log || true
           sips -s format png out/client-rfx.bmp --out out/client-rfx.png >/dev/null 2>&1 || true
           sips -s format png out/server-frame-rfx.bmp --out out/server-frame-rfx.png >/dev/null 2>&1 || true
+          exit $rc
+      - name: Keeps updating with Windows App's frame acknowledgements
+        # The most basic check: while the screen changes, the client keeps
+        # getting pictures. Windows App on iPhone suspends frame
+        # acknowledgements and later sends them again; 0.0.6 froze the
+        # picture when they came back. Like there, the client asks for
+        # 1832x928 and the Mac's screen is resized to it (a virtual display).
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          mkdir -p out
+          ./build/macrdp --port 3396 --auth password --virtual-display --no-audio \
+            > out/server-acks.log 2>&1 &
+          echo $! > out/server-acks.pid
+          sleep 3
+          ./build/capturebench --animate-only 60 --shm /tmp/macrdp-latacks > out/animate-acks.log 2>&1 &
+          echo $! > out/animate-acks.pid
+          sleep 2
+          set +e
+          perl -e 'alarm 90; exec @ARGV' ./build/rdptest --seconds 22 --min-frames 1 --as-ios \
+            --acks windows-app --steady-updates 1 14 --move-mouse \
+            /v:127.0.0.1:3396 /u:runner /p:ci-secret /cert:ignore /sec:tls \
+            /size:1832x928 /dynamic-resolution /gfx:RFX /log-level:WARN > out/client-acks.log 2>&1
+          rc=$?
+          cat out/client-acks.log
+          set -e
+          kill "$(cat out/server-acks.pid)" "$(cat out/animate-acks.pid)" || true
+          sleep 2
+          echo "---- server log ----"
+          cat out/server-acks.log
+          grep -q "sent .* frame acknowledgements like Windows App" out/client-acks.log || { echo "::error::the client did not acknowledge like Windows App"; rc=1; }
+          grep -q "the client suspended frame acknowledgements" out/server-acks.log || { echo "::error::the server did not see acknowledgements suspended"; rc=1; }
+          grep -q "the client acknowledges frames again" out/server-acks.log || { echo "::error::the server did not see acknowledgements come back"; rc=1; }
+          if grep -q "no frame was sent" out/server-acks.log; then
+            echo "::error::the server stopped sending while the screen changed"; rc=1
+          fi
+          grep "virtual display\|HiDPI\|twice the pixels\|acknowledg\|longest wait" out/server-acks.log out/client-acks.log || true
           exit $rc
       - name: Virtual display variants
         continue-on-error: true

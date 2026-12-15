@@ -14,7 +14,12 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
-**What's new in 0.0.6:** fewer leftovers and smoother animations, above all in Windows App on iPhone and iPad.
+**What's new in 0.0.7:**
+- The picture no longer freezes. Windows App pauses frame acknowledgements for a while and then sends them again; macrdp kept counting every frame sent during the pause as unanswered, so once acknowledgements came back it waited forever. It now counts by frame number, and if no acknowledgement comes for a second it keeps sending anyway. The log says so with an error if the screen changes and nothing goes out.
+- When macrdp resizes the Mac's screen to the client's window, macOS now draws it at twice the pixels (HiDPI), so text on the Mac is sharp, and the client gets that picture scaled down. If the Mac offers no HiDPI mode at that size, the log lists the modes it does offer.
+- A new automatic test acknowledges frames the way Windows App does and fails if the picture stops updating while the screen keeps changing.
+
+**In 0.0.6:** fewer leftovers and smoother animations, above all in Windows App on iPhone and iPad.
 - No more ghosts after the Dock, Control Center or a tooltip goes away. macrdp kept captured frames while it encoded them, which could leave macOS's screen capture with no buffer to draw into; it then skipped pictures, and when the screen went still right after, the last one (the Dock shrinking back) never came. Each frame is now copied and handed back at once.
 - Animations such as Notification Center sliding in are sent as they happen: at most two frames wait for the network at any time, always the newest ones, and large changes go at standard detail, about half the size and quicker to encode.
 - Once the screen is still, whatever went at standard detail is sent again at full detail, and every 10 seconds of stillness the whole picture is sent again.

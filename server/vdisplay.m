@@ -160,6 +160,36 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 	return ok;
 }
 
+// The display modes macOS offers for a display, HiDPI ones included, for
+// the log: "1832x928 (3664x1856 px)".
+NSString *mrdp_display_modes(CGDirectDisplayID display)
+{
+	NSDictionary *options = @{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes : @YES};
+	CFArrayRef modes = CGDisplayCopyAllDisplayModes(display, (__bridge CFDictionaryRef)options);
+	if (!modes)
+		return @"none listed";
+	NSMutableArray<NSString *> *list = [NSMutableArray array];
+	for (CFIndex i = 0; i < CFArrayGetCount(modes) && list.count < 16; i++)
+	{
+		CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+		[list addObject:[NSString stringWithFormat:@"%zux%zu (%zux%zu px)", CGDisplayModeGetWidth(mode),
+		                                           CGDisplayModeGetHeight(mode),
+		                                           CGDisplayModeGetPixelWidth(mode),
+		                                           CGDisplayModeGetPixelHeight(mode)]];
+	}
+	const CFIndex count = CFArrayGetCount(modes);
+	CFRelease(modes);
+	NSString *joined = [list componentsJoinedByString:@", "];
+	return count > (CFIndex)list.count ? [joined stringByAppendingFormat:@" and %ld more", (long)(count - (CFIndex)list.count)]
+	                                   : (list.count ? joined : @"none listed");
+}
+
+// width x height are pixels; with HiDPI the display is width/2 x height/2
+// points. Two ways are tried to get a HiDPI mode out of macOS: a mode given
+// in points with HiDPI on, which macOS draws at twice the pixels (as
+// force-hidpi and DeskPad do), then a mode given in pixels, which macOS also
+// offers at half the size in points (what 0.0.6 did; it gave no HiDPI mode
+// on the CI machines).
 - (BOOL)applyWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI
 {
 	if (!_display)
@@ -172,18 +202,32 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 		width &= ~3;
 		height &= ~3;
 	}
+	if (!hiDPI)
+		return [self applyWidth:width height:height hiDPI:NO modeInPoints:NO];
+	if ([self applyWidth:width height:height hiDPI:YES modeInPoints:YES])
+		return YES;
+	MRDP_INFO("virtual display %u: no HiDPI mode from %dx%d points; offered: %s", _displayID,
+	          width / 2, height / 2, mrdp_display_modes(_displayID).UTF8String);
+	if ([self applyWidth:width height:height hiDPI:YES modeInPoints:NO])
+		return YES;
+	MRDP_INFO("virtual display %u: no HiDPI mode from %dx%d pixels either; offered: %s",
+	          _displayID, width, height, mrdp_display_modes(_displayID).UTF8String);
+	return NO;
+}
+
+- (BOOL)applyWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI modeInPoints:(BOOL)inPoints
+{
 	Class settingsClass = NSClassFromString(@"CGVirtualDisplaySettings");
 	Class modeClass = NSClassFromString(@"CGVirtualDisplayMode");
 	CGVirtualDisplaySettings *settings = [settingsClass new];
 	settings.hiDPI = hiDPI ? 1 : 0;
-	// The mode is in pixels. With HiDPI, macOS also offers it at half the
-	// size in points ("looks like"), which is chosen below.
-	settings.modes = @[ [[modeClass alloc] initWithWidth:(unsigned int)width
-	                                              height:(unsigned int)height
-	                                         refreshRate:_hz] ];
+	const unsigned int modeWidth = (unsigned int)(inPoints ? width / 2 : width);
+	const unsigned int modeHeight = (unsigned int)(inPoints ? height / 2 : height);
+	settings.modes = @[ [[modeClass alloc] initWithWidth:modeWidth height:modeHeight refreshRate:_hz] ];
 	if (![_display applySettings:settings])
 	{
-		MRDP_ERR("the virtual display refused %dx%d%s", width, height, hiDPI ? " (HiDPI)" : "");
+		MRDP_ERR("the virtual display refused a mode of %ux%u%s", modeWidth, modeHeight,
+		         hiDPI ? " (HiDPI)" : "");
 		return NO;
 	}
 

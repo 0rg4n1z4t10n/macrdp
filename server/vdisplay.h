@@ -24,7 +24,8 @@
 // offers no virtual displays.
 - (instancetype)initWithWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI refreshRate:(double)hz;
 
-// Changes the size; waits up to two seconds for macOS to apply it. Returns
+// Changes the size; waits up to two seconds for macOS to apply it (twice
+// that when a HiDPI mode is hard to get). Returns
 // whether the display now has that pixel size.
 - (BOOL)resizeToWidth:(int)width height:(int)height hiDPI:(BOOL)hiDPI;
 
@@ -39,3 +40,7 @@
 
 // The largest size a virtual display is made with, in pixels.
 #define MRDP_VDISPLAY_MAX_SIDE 8192
+
+// The display modes macOS offers for a display, HiDPI ones included, as
+// text for the log.
+NSString *mrdp_display_modes(CGDirectDisplayID display);

@@ -121,7 +121,7 @@ typedef struct
 	BOOL activated;
 	BOOL surfaceCreated;
 	BOOL graphicsStarted;
-	UINT32 nextFrameId;
+	_Atomic(UINT32) nextFrameId; // last frame id sent; read on the encode queue
 	mrdp_sent_frame sent[MRDP_SENT_RING];
 	mrdp_input* input;
 	FILE* statsFile;
@@ -158,7 +158,11 @@ typedef struct
 	id<MRDPVideoEncoder> encoder;
 	int outstanding;            // encoded or sent, not acknowledged
 	int unsent;                 // given to the encoder, not yet to the connection
-	BOOL flowControl;           // FALSE once the client suspends acknowledgements
+	BOOL flowControl;           // FALSE while the client suspends acknowledgements
+	BOOL ackSuspended;          // the client has suspended them at least once
+	uint64_t lastAckNs;         // when the last acknowledgement came, or the pipeline started
+	BOOL ackWatch;              // a check for missing acknowledgements is due
+	uint64_t stalls;            // times sending was unblocked by the watchdog
 	BOOL paused;                // the client asked us to suppress output
 	BOOL needKeyframe;
 	CVPixelBufferRef pending;   // newest frame waiting for the in-flight limit
@@ -170,6 +174,8 @@ typedef struct
 	BOOL refreshing;            // the next submission is the quiet-screen refresh
 	uint64_t refreshes;         // encode queue; read for the stats line
 	uint64_t refreshesLogged;   // peer thread
+	uint64_t capturedLogged;    // peer thread: frames captured at the last stats line
+	uint64_t stallsLogged;      // peer thread
 
 	// Encoded frames waiting for the peer thread, under queueLock. generation
 	// changes with every pipeline, so a late frame of an old one is dropped.
@@ -214,6 +220,9 @@ static void pump(MRDPSession* s);
 
 // Frames being encoded or waiting for the connection, at most.
 #define MRDP_MAX_UNSENT 2
+
+// How long frames wait for an acknowledgement before going without one.
+#define MRDP_ACK_TIMEOUT_NS (1000ull * NSEC_PER_MSEC)
 
 // Encode queue only. Once the screen has been still for a moment, sends
 // again at full detail what went at standard detail during the motion, and
@@ -274,7 +283,38 @@ static void pump(MRDPSession* s)
 	if (s->paused || !s->encoder)
 		return;
 	if (s->flowControl && s->outstanding >= s->config.maxInflight)
-		return;
+	{
+		// Waiting for the client to acknowledge. A client that stops doing so
+		// without saying so must not freeze the picture: after a second with
+		// no acknowledgement, frames go without waiting until one comes.
+		const uint64_t now = mrdp_now_ns();
+		if (now - s->lastAckNs > MRDP_ACK_TIMEOUT_NS)
+		{
+			s->stalls++;
+			MRDP_INFO("no frame acknowledgement for %.1f s with %d frames unacknowledged; "
+			          "sending without waiting until one comes",
+			          (double)(now - s->lastAckNs) / 1e9, s->outstanding);
+			s->flowControl = NO;
+			s->outstanding = s->unsent;
+		}
+		else
+		{
+			if (!s->ackWatch)
+			{
+				s->ackWatch = YES;
+				__weak MRDPSession* weak = s;
+				dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)MRDP_ACK_TIMEOUT_NS + 50 * NSEC_PER_MSEC),
+				               s->encodeQueue, ^{
+					               MRDPSession* strong = weak;
+					               if (!strong)
+						               return;
+					               strong->ackWatch = NO;
+					               pump(strong);
+				               });
+			}
+			return;
+		}
+	}
 	if (s->unsent >= MRDP_MAX_UNSENT)
 		return;
 	if (s->pending)
@@ -432,6 +472,7 @@ static BOOL start_pipeline(MRDPSession* s)
 	s->source = capture;
 	s->outstanding = 0;
 	s->unsent = 0;
+	s->lastAckNs = mrdp_now_ns(); // the wait for the first one starts now
 	s->needKeyframe = YES;
 
 	if (![capture start])
@@ -667,13 +708,21 @@ static void log_stats(MRDPSession* s, uint64_t now)
 		s->refreshesLogged = refreshes;
 	}
 	// Since the session started.
-	if (s->statsFrames > 0)
 	{
 		__block uint64_t captured = 0, skipped = 0, standard = 0, fine = 0, encodeNs = 0;
-		__block BOOL rfx = NO;
+		__block uint64_t stalls = 0;
+		__block int outstanding = 0, unsent = 0;
+		__block BOOL rfx = NO, flow = NO, paused = NO, pendingFrame = NO, hasEncoder = NO;
 		dispatch_sync(s->encodeQueue, ^{
 			captured = s->captured;
 			skipped = s->skipped;
+			stalls = s->stalls;
+			outstanding = s->outstanding;
+			unsent = s->unsent;
+			flow = s->flowControl;
+			paused = s->paused;
+			pendingFrame = s->pending != NULL;
+			hasEncoder = s->encoder != nil;
 			if ([s->encoder isKindOfClass:[MRDPRemoteFXEncoder class]])
 			{
 				MRDPRemoteFXEncoder* e = (MRDPRemoteFXEncoder*)s->encoder;
@@ -683,10 +732,27 @@ static void log_stats(MRDPSession* s, uint64_t now)
 				encodeNs = e.encodeNs;
 			}
 		});
-		MRDP_INFO("captured %llu frames so far, %llu of them replaced by a newer one before "
-		          "encoding",
-		          (unsigned long long)captured, (unsigned long long)skipped);
-		if (rfx)
+		// The screen changed, yet nothing went to the client: say why, so a
+		// frozen picture shows in the log.
+		if (s->statsFrames == 0 && captured > s->capturedLogged && !paused)
+			MRDP_ERR("the screen changed %llu times but no frame was sent in %.0f s: %d frames "
+			         "being encoded or sent, %d unacknowledged, waiting for acknowledgements %s, "
+			         "a frame %s, encoder %s",
+			         (unsigned long long)(captured - s->capturedLogged), seconds, unsent,
+			         outstanding, flow ? "yes" : "no", pendingFrame ? "waiting" : "not waiting",
+			         hasEncoder ? "running" : "stopped");
+		if (stalls != s->stallsLogged)
+		{
+			MRDP_INFO("frames went without waiting for an acknowledgement %llu times",
+			          (unsigned long long)stalls);
+			s->stallsLogged = stalls;
+		}
+		s->capturedLogged = captured;
+		if (s->statsFrames > 0)
+			MRDP_INFO("captured %llu frames so far, %llu of them replaced by a newer one before "
+			          "encoding",
+			          (unsigned long long)captured, (unsigned long long)skipped);
+		if (rfx && s->statsFrames > 0)
 			MRDP_INFO("RemoteFX so far: %llu frames at standard detail, %llu at full detail, "
 			          "%.1f ms encoding each",
 			          (unsigned long long)standard, (unsigned long long)fine,
@@ -1050,19 +1116,31 @@ static UINT on_frame_ack(RdpgfxServerContext* gfx, const RDPGFX_FRAME_ACKNOWLEDG
 	}
 
 	const BOOL suspend = (ack->queueDepth == SUSPEND_FRAME_ACKNOWLEDGEMENT);
+	const UINT32 ackedId = ack->frameId;
 	dispatch_async(s->encodeQueue, ^{
+		s->lastAckNs = mrdp_now_ns();
 		if (suspend)
 		{
 			if (s->flowControl)
 				MRDP_INFO("the client suspended frame acknowledgements");
 			s->flowControl = NO;
+			s->ackSuspended = YES;
 		}
 		else
 		{
+			if (!s->flowControl && s->ackSuspended)
+				MRDP_INFO("the client acknowledges frames again");
 			s->flowControl = YES;
-			if (s->outstanding > 0)
-				s->outstanding--;
 		}
+		// Frames on their way: those encoded but not sent, and those sent
+		// after the one acknowledged. Counted from the frame ids rather than
+		// kept as a running count, which went wrong when the client stopped
+		// acknowledging (Windows App does, and starts again later): every
+		// frame sent meanwhile stayed counted, so once it started again the
+		// limit was always reached and the picture froze (0.0.6).
+		const UINT32 lastSent = atomic_load(&s->nextFrameId);
+		const UINT32 after = lastSent - ackedId; // wraps correctly
+		s->outstanding = s->unsent + (after < 1000 ? (int)after : 0);
 		pump(s);
 	});
 	return CHANNEL_RC_OK;
@@ -1152,8 +1230,60 @@ static void fit_hidpi(UINT32* width, UINT32* height, BOOL hidpi)
 	}
 }
 
-// Peer thread: gives the session a virtual display of width x height pixels.
-// Without one, the session shares the Mac's display at its own size.
+// The virtual display for a desktop of width x height pixels (hidpi: drawn
+// at twice the scale, as client_pixels says). macOS draws it at twice the
+// pixels (HiDPI) whenever it can: at 1x, text is drawn coarse, and the Mac's
+// own screen, which mirrors the virtual display, lost its Retina look (0.0.6).
+// A desktop the client wants at 1x is drawn at twice its size and scaled
+// down for the client, as macOS does for its own "scaled" resolutions.
+static void vdisplay_pixels(UINT32 width, UINT32 height, BOOL hidpi, UINT32* vw, UINT32* vh,
+                            BOOL* vHiDPI)
+{
+	*vw = width;
+	*vh = height;
+	*vHiDPI = NO;
+	if (atomic_load(&g_noHiDPI))
+		return;
+	*vHiDPI = YES;
+	if (hidpi)
+		return;
+	if (width * 2 <= MRDP_VDISPLAY_MAX_SIDE && height * 2 <= MRDP_VDISPLAY_MAX_SIDE)
+	{
+		*vw = width * 2;
+		*vh = height * 2;
+	}
+	else
+		*vHiDPI = NO;
+}
+
+// The desktop a virtual display gives the client: half its pixels when
+// macOS draws a 1x desktop at twice the size.
+static void desktop_of_vdisplay(MRDPSession* s, MRDPVirtualDisplay* vd, UINT32 width, UINT32 height)
+{
+	UINT32 w = (UINT32)vd.pixelWidth, h = (UINT32)vd.pixelHeight;
+	if (vd.hiDPI && w == width * 2 && h == height * 2)
+	{
+		w = width;
+		h = height;
+	}
+	if (w >= MRDP_MIN_SIDE && h >= MRDP_MIN_SIDE)
+	{
+		s->desktopWidth = w & ~1u;
+		s->desktopHeight = h & ~1u;
+	}
+	s->content = CGRectMake(0, 0, s->desktopWidth, s->desktopHeight);
+	if (vd.hiDPI && (UINT32)vd.pixelWidth != s->desktopWidth)
+		MRDP_INFO("macOS draws the %ux%u desktop at twice the pixels (HiDPI), %dx%d; the "
+		          "client gets it scaled down",
+		          s->desktopWidth, s->desktopHeight, vd.pixelWidth, vd.pixelHeight);
+	else if (!vd.hiDPI)
+		MRDP_INFO("macOS draws the %ux%u desktop at 1x: this Mac offers no HiDPI mode for it",
+		          s->desktopWidth, s->desktopHeight);
+}
+
+// Peer thread: gives the session a virtual display for a desktop of width x
+// height pixels. Without one, the session shares the Mac's display at its
+// own size.
 static void create_virtual_display(MRDPSession* s, UINT32 width, UINT32 height, BOOL hidpi)
 {
 	bool expected = false;
@@ -1164,14 +1294,18 @@ static void create_virtual_display(MRDPSession* s, UINT32 width, UINT32 height, 
 	}
 	fit_size(&width, &height);
 	fit_hidpi(&width, &height, hidpi);
+	UINT32 vw = 0, vh = 0;
+	BOOL vHiDPI = NO;
+	vdisplay_pixels(width, height, hidpi, &vw, &vh, &vHiDPI);
 	__block MRDPVirtualDisplay* vd = nil;
 	dispatch_sync(display_queue(), ^{
-		vd = [[MRDPVirtualDisplay alloc] initWithWidth:(int)width
-		                                        height:(int)height
-		                                         hiDPI:hidpi
+		vd = [[MRDPVirtualDisplay alloc] initWithWidth:(int)vw
+		                                        height:(int)vh
+		                                         hiDPI:vHiDPI
 		                                   refreshRate:s->config.fps];
-		if (!vd && hidpi)
+		if (!vd && vHiDPI)
 		{
+			MRDP_INFO("no HiDPI mode at %ux%u; using %ux%u at 1x", vw, vh, width, height);
 			atomic_store(&g_noHiDPI, true);
 			vd = [[MRDPVirtualDisplay alloc] initWithWidth:(int)width
 			                                        height:(int)height
@@ -1192,9 +1326,7 @@ static void create_virtual_display(MRDPSession* s, UINT32 width, UINT32 height, 
 	}
 	s->vdisplay = vd;
 	s->display = vd.displayID;
-	s->desktopWidth = (UINT32)vd.pixelWidth;
-	s->desktopHeight = (UINT32)vd.pixelHeight;
-	s->content = CGRectMake(0, 0, s->desktopWidth, s->desktopHeight);
+	desktop_of_vdisplay(s, vd, width, height);
 }
 
 // Peer thread.
@@ -1353,11 +1485,15 @@ static BOOL follow_layout(MRDPSession* s)
 	client_pixels(s, askedWidth, askedHeight, scale, &width, &height, &hidpi);
 	MRDPVirtualDisplay* vd = s->vdisplay;
 	BOOL resized = NO;
+	UINT32 vw = 0, vh = 0;
+	BOOL vHiDPI = NO;
 	if (vd)
 	{
 		fit_size(&width, &height);
 		fit_hidpi(&width, &height, hidpi);
-		if (width == s->desktopWidth && height == s->desktopHeight && hidpi == vd.hiDPI)
+		vdisplay_pixels(width, height, hidpi, &vw, &vh, &vHiDPI);
+		if (width == s->desktopWidth && height == s->desktopHeight &&
+		    (int)vw == vd.pixelWidth && (int)vh == vd.pixelHeight && vHiDPI == vd.hiDPI)
 			return YES;
 	}
 	else
@@ -1378,23 +1514,18 @@ static BOOL follow_layout(MRDPSession* s)
 	{
 		__block BOOL ok = NO;
 		dispatch_sync(display_queue(), ^{
-			ok = [vd resizeToWidth:(int)width height:(int)height hiDPI:hidpi];
-			if (!ok && hidpi)
+			ok = [vd resizeToWidth:(int)vw height:(int)vh hiDPI:vHiDPI];
+			if (!ok && vHiDPI)
 			{
 				// Some Macs (virtual machines among them) offer no HiDPI mode
 				// at this size; sharp text is not worth a failed resize.
-				MRDP_INFO("no HiDPI mode at %ux%u; using it at 1x", width, height);
+				MRDP_INFO("no HiDPI mode at %ux%u; using %ux%u at 1x", vw, vh, width, height);
 				atomic_store(&g_noHiDPI, true);
 				ok = [vd resizeToWidth:(int)width height:(int)height hiDPI:NO];
 			}
 		});
 		resized = ok;
-		if (vd.pixelWidth >= MRDP_MIN_SIDE && vd.pixelHeight >= MRDP_MIN_SIDE)
-		{
-			s->desktopWidth = (UINT32)vd.pixelWidth & ~1u;
-			s->desktopHeight = (UINT32)vd.pixelHeight & ~1u;
-		}
-		s->content = CGRectMake(0, 0, s->desktopWidth, s->desktopHeight);
+		desktop_of_vdisplay(s, vd, width, height);
 	}
 	rdpSettings* settings = s->peer->context->settings;
 	if (!freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, s->desktopWidth) ||
