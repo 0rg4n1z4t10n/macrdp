@@ -205,6 +205,9 @@ jobs:
           grep -q "improved the picture [1-9]" out/server-rfx.log || { echo "::error::the server never improved the picture once the screen was still"; rc=1; }
           grep -q "changes over 64 tiles go at standard detail" out/server-rfx.log || { echo "::error::large changes do not go at standard detail"; rc=1; }
           grep -q "frames at standard detail" out/server-rfx.log || { echo "::error::no RemoteFX encoder statistics"; rc=1; }
+          # Exact once still: lossless Planar for what changed.
+          grep -q "graphics codec 0x000a" out/client-rfx.log || { echo "::error::no lossless still picture reached the client"; rc=1; }
+          grep -q "session settings: retina=on" out/server-rfx.log || { echo "::error::the session's settings are not in the log"; rc=1; }
           # Sharp: a phone gets twice the pixels it asks for.
           grep -q "the client runs on iOS" out/server-rfx.log || { echo "::error::the server did not see an iOS client"; rc=1; }
           grep -q "sending twice the pixels, 1904x964" out/server-rfx.log || { echo "::error::the iPhone did not get twice the pixels"; rc=1; }
@@ -262,6 +265,72 @@ jobs:
             echo "::error::the server stopped sending while the screen changed"; rc=1
           fi
           grep "virtual display\|HiDPI\|twice the pixels\|acknowledg\|longest wait" out/server-acks.log out/client-acks.log || true
+          exit $rc
+      - name: Every setting changed from its default
+        # The menu's Picture and Speed settings, all away from their
+        # defaults at once: the picture must still keep coming.
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          mkdir -p out
+          ./build/macrdp --port 3397 --auth password --virtual-display --no-audio --verbose \
+            --set retina=off --set picture-size=double --set capture=cgdisplaystream \
+            --set capture-detail=nominal --set capture-queue=3 --set codec=rfx-progressive \
+            --set still=full --set still-delay=100 --set motion-detail=full --set fps=30 \
+            --set queued=1 --set ahead=nowait --set bitrate=20000 \
+            > out/server-settings.log 2>&1 &
+          echo $! > out/server-settings.pid
+          sleep 3
+          ./build/capturebench --animate-only 40 --shm /tmp/macrdp-latset > out/animate-settings.log 2>&1 &
+          echo $! > out/animate-settings.pid
+          sleep 2
+          set +e
+          perl -e 'alarm 90; exec @ARGV' ./build/rdptest --seconds 16 --min-frames 1 --as-ios \
+            --acks windows-app --steady-updates 1 12 --move-mouse \
+            /v:127.0.0.1:3397 /u:runner /p:ci-secret /cert:ignore /sec:tls \
+            /size:952x482 /dynamic-resolution /gfx:RFX /log-level:WARN > out/client-settings.log 2>&1
+          rc=$?
+          cat out/client-settings.log
+          set -e
+          kill "$(cat out/server-settings.pid)" "$(cat out/animate-settings.pid)" || true
+          sleep 2
+          echo "---- server log ----"
+          cat out/server-settings.log
+          grep -q "session settings: retina=off picture-size=double capture=cgdisplaystream" out/server-settings.log || { echo "::error::the session did not log its settings"; rc=1; }
+          grep -q "the codec setting asks for RemoteFX Progressive" out/server-settings.log || { echo "::error::the codec setting was not followed"; rc=1; }
+          if grep -q "twice the pixels" out/server-settings.log; then
+            echo "::error::with Retina off the client still got twice the pixels"; rc=1
+          fi
+          if grep -q "no frame was sent" out/server-settings.log; then
+            echo "::error::the server stopped sending while the screen changed"; rc=1
+          fi
+          grep "CGDisplayStream\|capturing display" out/server-settings.log || true
+          exit $rc
+      - name: H.264 with a lossless still picture
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          mkdir -p out
+          ./build/macrdp --port 3398 --auth password --no-audio --verbose \
+            --set still-delay=100 > out/server-h264still.log 2>&1 &
+          echo $! > out/server-h264still.pid
+          sleep 3
+          ./build/capturebench --animate-only 4 --shm /tmp/macrdp-lath264s > out/animate-h264still.log 2>&1 &
+          sleep 1
+          set +e
+          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 12 --min-frames 1 \
+            --screenshot out/client-h264still.bmp \
+            /v:127.0.0.1:3398 /u:runner /p:ci-secret /cert:ignore /sec:tls \
+            /size:1280x800 /gfx:avc420 /log-level:WARN > out/client-h264still.log 2>&1
+          rc=$?
+          cat out/client-h264still.log
+          set -e
+          kill "$(cat out/server-h264still.pid)" || true
+          sleep 2
+          echo "---- server log ----"
+          cat out/server-h264still.log
+          grep -q "graphics codec 0x000a" out/client-h264still.log || { echo "::error::H.264 sent no lossless still picture"; rc=1; }
+          sips -s format png out/client-h264still.bmp --out out/client-h264still.png >/dev/null 2>&1 || true
           exit $rc
       - name: Virtual display variants
         continue-on-error: true

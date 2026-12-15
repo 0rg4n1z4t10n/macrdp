@@ -10,7 +10,9 @@
 #include <freerdp/codec/rfx.h>
 #include <winpr/stream.h>
 
+#include "config.h"
 #include "log.h"
+#include "planar.h"
 
 // More rectangles than this are merged into their bounding box: each costs
 // a little on the wire and in the tile search.
@@ -20,14 +22,17 @@
 // tiles is a 512x512 square, or about a sixth of a phone's picture.
 #define MRDP_RFX_FINE_TILES 64
 
-// How often a still screen gets the whole picture again at full detail.
+// How often a still screen gets the whole picture again at full detail, or
+// losslessly.
 #define MRDP_RFX_HEAL_NS (10ull * NSEC_PER_SEC)
+#define MRDP_RFX_LOSSLESS_HEAL_NS (30ull * NSEC_PER_SEC)
 
 typedef enum
 {
 	MRDPPassChanges, // the tiles that changed
 	MRDPPassWhole,   // the whole picture (a keyframe)
 	MRDPPassStill,   // the screen is still: improve what went at standard detail
+	MRDPPassLossless, // the screen is still: the exact pixels of what RemoteFX sent
 } MRDPPass;
 
 @interface MRDPRemoteFXEncoder ()
@@ -50,8 +55,11 @@ typedef enum
 	uint8_t *_marks;    // encoder queue: tiles in the message being made
 	uint8_t *_standard; // encoder queue: tiles the client has at standard detail
 	_Atomic int _standardCount;
+	uint8_t *_lossy; // encoder queue: tiles the client has from RemoteFX, not exact
+	_Atomic int _lossyCount;
+	mrdp_planar *_planar;
 	_Atomic uint64_t _lastWholeFineNs;
-	_Atomic uint64_t _standardFrames, _fineFrames, _encodeNs;
+	_Atomic uint64_t _standardFrames, _fineFrames, _encodeNs, _losslessFrames, _losslessBytes;
 }
 @end
 
@@ -123,7 +131,9 @@ static BOOL stamp_progressive_frame(wStream *stream)
 	_tilesY = (height + 63) / 64;
 	_marks = calloc((size_t)_tilesX * _tilesY, 1);
 	_standard = calloc((size_t)_tilesX * _tilesY, 1);
-	if (!_shadow || !_stream || !_marks || !_standard)
+	_lossy = calloc((size_t)_tilesX * _tilesY, 1);
+	_planar = mrdp_planar_new();
+	if (!_shadow || !_stream || !_marks || !_standard || !_lossy || !_planar)
 		return nil;
 	[self sharpen];
 	_queue = dispatch_queue_create("macrdp.rfx", DISPATCH_QUEUE_SERIAL);
@@ -173,6 +183,8 @@ static BOOL stamp_progressive_frame(wStream *stream)
 	free(_shadow);
 	free(_marks);
 	free(_standard);
+	free(_lossy);
+	mrdp_planar_free(_planar);
 }
 
 - (BOOL)usingHardware
@@ -193,14 +205,33 @@ static BOOL stamp_progressive_frame(wStream *stream)
 
 - (BOOL)encodeStill:(CVPixelBufferRef)pixelBuffer captureNs:(uint64_t)captureNs
 {
-	return [self submit:pixelBuffer captureNs:captureNs pass:MRDPPassStill];
+	if (_stillPicture == MRDP_STILL_NONE)
+		return NO;
+	return [self submit:pixelBuffer
+	          captureNs:captureNs
+	               pass:_stillPicture == MRDP_STILL_LOSSLESS ? MRDPPassLossless : MRDPPassStill];
 }
 
 - (BOOL)wantsStillPass
 {
+	if (_stillPicture == MRDP_STILL_NONE)
+		return NO;
+	if (_stillPicture == MRDP_STILL_LOSSLESS)
+		return atomic_load(&_lossyCount) > 0 ||
+		       mrdp_now_ns() - atomic_load(&_lastWholeFineNs) >= MRDP_RFX_LOSSLESS_HEAL_NS;
 	if (atomic_load(&_standardCount) > 0)
 		return YES;
 	return mrdp_now_ns() - atomic_load(&_lastWholeFineNs) >= MRDP_RFX_HEAL_NS;
+}
+
+- (uint64_t)losslessFrames
+{
+	return atomic_load(&_losslessFrames);
+}
+
+- (uint64_t)losslessBytes
+{
+	return atomic_load(&_losslessBytes);
 }
 
 - (uint64_t)standardFrames
@@ -358,6 +389,14 @@ static void copy_rect(uint8_t *dst, size_t dstStride, const uint8_t *src, size_t
 	const size_t stride = CVPixelBufferGetBytesPerRow(pixelBuffer);
 	const int tiles = _tilesX * _tilesY;
 
+	if (pass == MRDPPassLossless && _haveShadow)
+	{
+		MRDPEncodedFrame *out = [self losslessNow:base stride:stride startNs:startNs];
+		CVPixelBufferUnlockBaseAddress(pixelBuffer, kCVPixelBufferLock_ReadOnly);
+		return out;
+	}
+	if (pass == MRDPPassLossless)
+		pass = MRDPPassWhole;
 	BOOL whole = pass == MRDPPassWhole || !_haveShadow;
 	if (pass == MRDPPassStill && startNs - atomic_load(&_lastWholeFineNs) >= MRDP_RFX_HEAL_NS)
 		whole = YES;
@@ -408,7 +447,11 @@ static void copy_rect(uint8_t *dst, size_t dstStride, const uint8_t *src, size_t
 	if (whole && !_progressive)
 		(void)rfx_context_reset(_rfx, (UINT32)_width, (UINT32)_height);
 
-	const BOOL fine = !_quants || pass == MRDPPassStill || marked <= MRDP_RFX_FINE_TILES;
+	BOOL fine = !_quants || pass == MRDPPassStill || marked <= MRDP_RFX_FINE_TILES;
+	if (_quants && pass != MRDPPassStill && _motionDetail == MRDP_MOTION_FULL)
+		fine = YES;
+	else if (_quants && pass != MRDPPassStill && _motionDetail == MRDP_MOTION_STANDARD)
+		fine = NO;
 	if (_quants)
 		memcpy(_quants, fine ? kSharpQuant : kStandardQuant, sizeof(kSharpQuant));
 
@@ -436,14 +479,19 @@ static void copy_rect(uint8_t *dst, size_t dstStride, const uint8_t *src, size_t
 	}
 
 	// What detail each tile now has on the client.
-	int standard = 0;
+	int standard = 0, lossy = 0;
 	for (int i = 0; i < tiles; i++)
 	{
 		if (_marks[i])
+		{
 			_standard[i] = !fine;
+			_lossy[i] = 1;
+		}
 		standard += _standard[i];
+		lossy += _lossy[i];
 	}
 	atomic_store(&_standardCount, standard);
+	atomic_store(&_lossyCount, lossy);
 	if (whole && fine)
 		atomic_store(&_lastWholeFineNs, mrdp_now_ns());
 	atomic_fetch_add(fine ? &_fineFrames : &_standardFrames, 1);
@@ -454,6 +502,56 @@ static void copy_rect(uint8_t *dst, size_t dstStride, const uint8_t *src, size_t
 	out.keyframe = whole;
 	out.remoteFX = YES;
 	out.progressive = _progressive;
+	return out;
+}
+
+// Encoder queue only, with the picture locked: the exact pixels of every
+// tile the client has from RemoteFX, and of those changed since, as Planar
+// (or of all of them, every so often).
+- (MRDPEncodedFrame *)losslessNow:(const uint8_t *)base stride:(size_t)stride startNs:(uint64_t)startNs
+{
+	const int tiles = _tilesX * _tilesY;
+	const BOOL whole = startNs - atomic_load(&_lastWholeFineNs) >= MRDP_RFX_LOSSLESS_HEAL_NS;
+	int marked = 0;
+	for (int ty = 0; ty < _tilesY; ty++)
+		for (int tx = 0; tx < _tilesX; tx++)
+		{
+			const int i = ty * _tilesX + tx;
+			RFX_RECT r = { (UINT16)(tx * 64), (UINT16)(ty * 64), (UINT16)MIN(64, _width - tx * 64),
+				           (UINT16)MIN(64, _height - ty * 64) };
+			const BOOL changed =
+			    tile_changed(base, stride, _shadow, _shadowStride, r.x, r.y, r.width, r.height);
+			if (changed)
+				copy_rect(_shadow, _shadowStride, base, stride, &r);
+			_marks[i] = whole || changed || _lossy[i];
+			marked += _marks[i];
+		}
+	if (marked == 0)
+	{
+		_marks[0] = 1; // the client acknowledges every frame: send something
+		marked = 1;
+	}
+	MRDPEncodedFrame *out = [MRDPEncodedFrame new];
+	const long bytes =
+	    mrdp_planar_encode_tiles(_planar, _shadow, _shadowStride, _width, _height, _marks, out);
+	if (bytes < 0)
+		return nil;
+	for (int i = 0; i < tiles; i++)
+	{
+		if (_marks[i])
+		{
+			_lossy[i] = 0;
+			_standard[i] = 0;
+		}
+	}
+	atomic_store(&_lossyCount, 0);
+	atomic_store(&_standardCount, 0);
+	if (whole)
+		atomic_store(&_lastWholeFineNs, mrdp_now_ns());
+	atomic_fetch_add(&_losslessFrames, 1);
+	atomic_fetch_add(&_losslessBytes, (uint64_t)bytes);
+	atomic_fetch_add(&_encodeNs, mrdp_now_ns() - startNs);
+	out.keyframe = whole;
 	return out;
 }
 

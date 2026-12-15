@@ -13,9 +13,30 @@
 #import "app.h"
 #import "capture.h"
 #import "log.h"
+#include "settings.h"
 
 static NSString* const kVirtualDisplay = @"VirtualDisplay";
-static NSString* const kAVC444 = @"AVC444";
+static NSString* const kAVC444 = @"AVC444"; // before 0.0.8; now the codec setting
+
+static NSString* setting_key(const mrdp_setting* setting)
+{
+	return [@"Setting." stringByAppendingString:@(setting->key)];
+}
+
+// The settings saved by the app, over the defaults.
+static void load_settings(mrdp_config* config)
+{
+	NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
+	for (int i = 0; i < mrdp_settings_count; i++)
+	{
+		const mrdp_setting* setting = &mrdp_settings[i];
+		id saved = [d objectForKey:setting_key(setting)];
+		if ([saved isKindOfClass:[NSNumber class]] && mrdp_setting_valid(setting, [saved intValue]))
+			*mrdp_setting_field(config, setting) = [saved intValue];
+	}
+	if ([d boolForKey:kAVC444] && ![d objectForKey:@"Setting.codec"])
+		config->codec = MRDP_CODEC_AVC444;
+}
 
 bool mrdp_app_mode(int argc)
 {
@@ -54,7 +75,10 @@ void mrdp_app_prepare(bool appMode, mrdp_config* config)
 
 		NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
 		config->virtualDisplay = [d boolForKey:kVirtualDisplay];
-		config->avc444 = [d boolForKey:kAVC444];
+		load_settings(config);
+		char line[1024];
+		mrdp_settings_describe(config, line, sizeof(line));
+		MRDP_INFO("settings: %s", line);
 	}
 }
 
@@ -215,10 +239,7 @@ static NSArray<NSString*>* addresses(void)
 	vd.state = self.config->virtualDisplay ? NSControlStateValueOn : NSControlStateValueOff;
 	vd.toolTip = @"Gives each session a virtual screen the size of the client's window, "
 	             @"which the Mac's own screens mirror. Applies to new connections.";
-	NSMenuItem* c = [self add:menu title:@"Full Colour Detail (AVC444)" action:@selector(toggleAVC444:)];
-	c.state = self.config->avc444 ? NSControlStateValueOn : NSControlStateValueOff;
-	c.toolTip = @"Sharper coloured text for clients that support it; about twice the encoding work. "
-	            @"Applies to new connections.";
+	[self addSettings:menu];
 	[menu addItem:NSMenuItem.separatorItem];
 
 	if (screen)
@@ -243,10 +264,73 @@ static NSArray<NSString*>* addresses(void)
 	[NSUserDefaults.standardUserDefaults setBool:self.config->virtualDisplay forKey:kVirtualDisplay];
 }
 
-- (void)toggleAVC444:(NSMenuItem*)sender
+// "Picture and Speed": every quality and speed setting, each a submenu of
+// its choices, so they can be tried without a new build.
+- (void)addSettings:(NSMenu*)menu
 {
-	self.config->avc444 = !self.config->avc444;
-	[NSUserDefaults.standardUserDefaults setBool:self.config->avc444 forKey:kAVC444];
+	NSMenuItem* top = [self add:menu title:@"Picture and Speed" action:NULL];
+	top.enabled = YES;
+	NSMenu* sub = [NSMenu new];
+	sub.autoenablesItems = NO;
+	top.submenu = sub;
+	[self add:sub title:@"Changes apply to the next connection" action:NULL];
+	[sub addItem:NSMenuItem.separatorItem];
+	BOOL changed = NO;
+	for (int i = 0; i < mrdp_settings_count; i++)
+	{
+		const mrdp_setting* setting = &mrdp_settings[i];
+		const int value = *mrdp_setting_field(self.config, setting);
+		changed |= value != setting->defaultValue;
+		const mrdp_choice* current = mrdp_setting_choice(setting, value);
+		NSString* now = current ? @(current->label) : [NSString stringWithFormat:@"%d", value];
+		NSMenuItem* item = [self add:sub
+		                       title:[NSString stringWithFormat:@"%s: %@", setting->title, now]
+		                      action:NULL];
+		item.enabled = YES;
+		item.toolTip = @(setting->help);
+		NSMenu* choices = [NSMenu new];
+		choices.autoenablesItems = NO;
+		for (int c = 0; c < setting->count; c++)
+		{
+			const mrdp_choice* choice = &setting->choices[c];
+			NSString* label = @(choice->label);
+			if (choice->value == setting->defaultValue)
+				label = [label stringByAppendingString:@" (default)"];
+			NSMenuItem* mi = [self add:choices title:label action:@selector(chooseSetting:)];
+			mi.tag = i * 100 + c;
+			mi.state = choice->value == value ? NSControlStateValueOn : NSControlStateValueOff;
+			mi.toolTip = @(setting->help);
+		}
+		item.submenu = choices;
+	}
+	[sub addItem:NSMenuItem.separatorItem];
+	[self add:sub title:@"Restore the Defaults" action:changed ? @selector(restoreSettings:) : NULL];
+}
+
+- (void)chooseSetting:(NSMenuItem*)sender
+{
+	const int i = (int)(sender.tag / 100), c = (int)(sender.tag % 100);
+	if (i < 0 || i >= mrdp_settings_count || c < 0 || c >= mrdp_settings[i].count)
+		return;
+	const mrdp_setting* setting = &mrdp_settings[i];
+	const int value = setting->choices[c].value;
+	*mrdp_setting_field(self.config, setting) = value;
+	[NSUserDefaults.standardUserDefaults setInteger:value forKey:setting_key(setting)];
+	[NSUserDefaults.standardUserDefaults removeObjectForKey:kAVC444];
+	MRDP_INFO("setting %s is now %s (for the next connection)", setting->key,
+	          setting->choices[c].name);
+}
+
+- (void)restoreSettings:(id)sender
+{
+	for (int i = 0; i < mrdp_settings_count; i++)
+	{
+		const mrdp_setting* setting = &mrdp_settings[i];
+		*mrdp_setting_field(self.config, setting) = setting->defaultValue;
+		[NSUserDefaults.standardUserDefaults removeObjectForKey:setting_key(setting)];
+	}
+	[NSUserDefaults.standardUserDefaults removeObjectForKey:kAVC444];
+	MRDP_INFO("settings restored to the defaults");
 }
 
 - (void)openScreenSettings:(id)sender

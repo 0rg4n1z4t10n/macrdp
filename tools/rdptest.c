@@ -376,7 +376,7 @@ static UINT ios_surface_command(RdpgfxClientContext* context, const RDPGFX_SURFA
 		g_lastCodecId = cmd->codecId;
 		fprintf(stderr, "rdptest: server sends graphics codec 0x%04x\n", cmd->codecId);
 	}
-	if (!ios_decodes(cmd->codecId))
+	if (g_asIOS && !ios_decodes(cmd->codecId))
 	{
 		if (g_badCodec++ == 0)
 			fprintf(stderr,
@@ -499,6 +499,11 @@ static void on_channel_connected(void* ctx, const ChannelConnectedEventArgs* e)
 			// The library's own handlers are set by now (subscribed first).
 			g_origCapsAdvertise = gfx->CapsAdvertise;
 			gfx->CapsAdvertise = ios_caps_advertise;
+		}
+		if (gfx)
+		{
+			// Every codec the server uses is logged; as iOS, one it
+			// can't decode fails the test.
 			g_origSurfaceCommand = gfx->SurfaceCommand;
 			gfx->SurfaceCommand = ios_surface_command;
 		}

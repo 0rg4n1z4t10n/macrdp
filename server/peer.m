@@ -11,7 +11,7 @@
 // Flow control: at most `maxInflight` frames are encoded or on their way to
 // the client without a frame acknowledgement, and, whether or not the client
 // acknowledges frames (Windows App on phones does not), at most
-// MRDP_MAX_UNSENT are being encoded or waiting for the connection. While a
+// `maxUnsent` are being encoded or waiting for the connection. While a
 // limit is reached only the newest captured frame is kept, and it is encoded
 // as soon as there is room: the client sees the screen as it is now, never a
 // backlog. Frames are never dropped after encoding, because later frames
@@ -45,10 +45,12 @@
 #import "cursor.h"
 #import "avc444.h"
 #import "encoder.h"
+#import "planar.h"
 #import "rfx.h"
 #import "vdisplay.h"
 #include "input.h"
 #include "log.h"
+#include "settings.h"
 
 #define MRDP_SURFACE_ID 1
 #define MRDP_STATS_INTERVAL_NS (5ull * 1000000000ull)
@@ -116,8 +118,9 @@ typedef struct
 	RdpgfxServerContext* gfx;
 	BOOL gfxOpened;
 	BOOL gfxConfirmed;
-	BOOL avc444; // the client takes AVC444v2 and --avc444 asks for it
-	BOOL remoteFX; // the client takes no H.264: send RemoteFX instead
+	BOOL avc444; // the client takes AVC444v2 and the codec setting asks for it
+	BOOL remoteFX; // RemoteFX: the client takes no H.264, or the codec setting asks for it
+	BOOL rfxClassic; // with remoteFX: CAVIDEO rather than progressive
 	BOOL activated;
 	BOOL surfaceCreated;
 	BOOL graphicsStarted;
@@ -157,6 +160,9 @@ typedef struct
 	// Encode queue only.
 	id<MRDPFrameSource> source;
 	id<MRDPVideoEncoder> encoder;
+	MRDPPlanarEncoder* planar;  // H.264 with lossless still pictures
+	BOOL stillInFlight;         // the planar encoder has a picture: nothing goes before it
+	uint64_t losslessFrames;    // exact still pictures sent (H.264 sessions)
 	int outstanding;            // encoded or sent, not acknowledged
 	int unsent;                 // given to the encoder, not yet to the connection
 	BOOL flowControl;           // FALSE while the client suspends acknowledgements
@@ -175,6 +181,7 @@ typedef struct
 	BOOL refreshing;            // the next submission is the quiet-screen refresh
 	uint64_t refreshes;         // encode queue; read for the stats line
 	uint64_t refreshesLogged;   // peer thread
+	uint64_t losslessLogged;    // peer thread
 	uint64_t capturedLogged;    // peer thread: frames captured at the last stats line
 	uint64_t stallsLogged;      // peer thread
 
@@ -214,35 +221,86 @@ static MRDPSession* session_of(rdpContext* context)
 // Encode queue
 
 static void pump(MRDPSession* s);
-
-// How long the screen must stay still before what went at standard detail is
-// sent again at full detail.
-#define MRDP_QUIET_REFRESH_MS 300
-
-// Frames being encoded or waiting for the connection, at most.
-#define MRDP_MAX_UNSENT 2
+static void wake_peer(MRDPSession* s);
 
 // How long frames wait for an acknowledgement before going without one.
 #define MRDP_ACK_TIMEOUT_NS (1000ull * NSEC_PER_MSEC)
 
-// Encode queue only. Once the screen has been still for a moment, sends
-// again at full detail what went at standard detail during the motion, and
-// every so often the whole picture (RemoteFX only): whatever a client missed
-// or decoded wrong is put right without anyone asking.
+// Encode queue only: whether a still screen has a better picture to send.
+static BOOL wants_still_pass(MRDPSession* s)
+{
+	if (!s->encoder)
+		return NO;
+	if (s->remoteFX)
+		return [(MRDPRemoteFXEncoder*)s->encoder wantsStillPass];
+	return s->planar != nil;
+}
+
+// Encode queue only. Once the screen has been still for a moment (the
+// still-delay setting), sends a better picture of what went lossy during the
+// motion: the exact pixels (Planar), or with RemoteFX at full detail what
+// went at standard detail; and every so often the whole picture, which puts
+// right whatever a client missed or decoded wrong without anyone asking.
 static void schedule_quiet_refresh(MRDPSession* s)
 {
 	const uint64_t serial = s->submitSerial;
 	__weak MRDPSession* weak = s;
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, MRDP_QUIET_REFRESH_MS * NSEC_PER_MSEC),
+	const int64_t delayMs = MAX(s->config.stillDelayMs, 16);
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayMs * (int64_t)NSEC_PER_MSEC),
 	               s->encodeQueue, ^{
 		               MRDPSession* strong = weak;
 		               if (!strong || strong->submitSerial != serial || !strong->encoder ||
-		                   strong->pending || !strong->remoteFX ||
-		                   ![(MRDPRemoteFXEncoder*)strong->encoder wantsStillPass])
+		                   strong->pending || !wants_still_pass(strong))
 			               return;
 		               strong->refreshing = YES;
 		               pump(strong);
 	               });
+}
+
+// Encode queue only: the exact picture of a still screen in an H.264
+// session, after every frame before it. Nothing else is encoded until it is
+// queued for the connection, so no later frame can be drawn under it.
+static BOOL submit_lossless(MRDPSession* s, CVPixelBufferRef frame, uint64_t captureNs)
+{
+	MRDPPlanarEncoder* planar = s->planar;
+	if (!planar || CVPixelBufferGetPixelFormatType(frame) != kCVPixelFormatType_32BGRA)
+		return NO;
+	os_unfair_lock_lock(&s->queueLock);
+	const uint32_t generation = s->generation;
+	os_unfair_lock_unlock(&s->queueLock);
+	s->stillInFlight = YES;
+	__weak MRDPSession* weak = s;
+	[planar encode:frame
+	     captureNs:captureNs
+	    completion:^(MRDPEncodedFrame* encoded) {
+		    MRDPSession* strong = weak;
+		    if (!strong)
+			    return;
+		    BOOL current = NO;
+		    os_unfair_lock_lock(&strong->queueLock);
+		    current = strong->generation == generation;
+		    if (current && encoded)
+			    [strong->encoded addObject:encoded];
+		    os_unfair_lock_unlock(&strong->queueLock);
+		    if (current && encoded)
+			    wake_peer(strong);
+		    dispatch_async(strong->encodeQueue, ^{
+			    if (strong->generation != generation)
+				    return;
+			    strong->stillInFlight = NO;
+			    if (encoded)
+				    strong->losslessFrames++;
+			    else
+			    {
+				    if (strong->outstanding > 0)
+					    strong->outstanding--;
+				    if (strong->unsent > 0)
+					    strong->unsent--;
+			    }
+			    pump(strong);
+		    });
+	    }];
+	return YES;
 }
 
 // Encode queue only.
@@ -254,7 +312,7 @@ static void submit_frame(MRDPSession* s, CVPixelBufferRef frame, uint64_t captur
 	s->submitSerial++;
 	if (refresh)
 		s->refreshes++;
-	else if (s->remoteFX)
+	else if (s->remoteFX || s->planar)
 		schedule_quiet_refresh(s);
 	s->outstanding++;
 	s->unsent++;
@@ -268,6 +326,8 @@ static void submit_frame(MRDPSession* s, CVPixelBufferRef frame, uint64_t captur
 	BOOL ok;
 	if (refresh && !keyframe && s->remoteFX)
 		ok = [(MRDPRemoteFXEncoder*)s->encoder encodeStill:frame captureNs:captureNs];
+	else if (refresh && !keyframe && s->planar)
+		ok = submit_lossless(s, frame, captureNs);
 	else
 		ok = [s->encoder encode:frame captureNs:captureNs keyframe:keyframe];
 	if (!ok)
@@ -281,7 +341,7 @@ static void submit_frame(MRDPSession* s, CVPixelBufferRef frame, uint64_t captur
 // Encode queue only: encodes the pending frame if the in-flight limit allows.
 static void pump(MRDPSession* s)
 {
-	if (s->paused || !s->encoder)
+	if (s->paused || !s->encoder || s->stillInFlight)
 		return;
 	if (s->flowControl && s->outstanding >= s->config.maxInflight)
 	{
@@ -316,7 +376,7 @@ static void pump(MRDPSession* s)
 			return;
 		}
 	}
-	if (s->unsent >= MRDP_MAX_UNSENT)
+	if (s->unsent >= MAX(s->config.maxUnsent, 1))
 		return;
 	if (s->pending)
 	{
@@ -329,7 +389,10 @@ static void pump(MRDPSession* s)
 	else if ((s->needKeyframe || s->refreshing) && s->lastFrame)
 	{
 		// Nothing changed on screen, but the client needs a full picture, or
-		// a better one.
+		// a better one. An exact picture for H.264 waits until every frame
+		// before it is on its way, or one could be drawn over it.
+		if (!s->needKeyframe && s->planar && s->unsent > 0)
+			return;
 		const BOOL refresh = s->refreshing;
 		s->refreshing = NO;
 		submit_frame(s, s->lastFrame, mrdp_now_ns(), refresh);
@@ -364,16 +427,39 @@ static BOOL start_pipeline(MRDPSession* s)
 	if (s->source)
 		return YES;
 
-	MRDPCapture* capture = [[MRDPCapture alloc] initWithDisplay:s->display
-	                                                   maxWidth:s->vdisplay ? 0 : s->config.maxWidth
-	                                                        fps:s->config.fps
-	                                                      queue:s->encodeQueue];
+	// Lossless still pictures need the exact pixels; H.264 takes them too.
+	const BOOL lossless = s->config.stillPicture == MRDP_STILL_LOSSLESS;
+	const BOOL bgra = s->avc444 || s->remoteFX || lossless;
+	id<MRDPFrameSource> capture = nil;
+	if (s->config.captureMethod == MRDP_CAPTURE_CGDISPLAYSTREAM)
+	{
+		MRDPDisplayStream* stream = [[MRDPDisplayStream alloc] initWithDisplay:s->display
+		                                                                   fps:s->config.fps
+		                                                                 queue:s->encodeQueue];
+		[stream setOutputWidth:(int)s->desktopWidth height:(int)s->desktopHeight];
+		stream.capturesBGRA = bgra;
+		if (stream && [stream start])
+			capture = stream;
+		else
+			MRDP_ERR("CGDisplayStream is not available; using ScreenCaptureKit");
+	}
+	MRDPCapture* sck = nil;
 	if (!capture)
-		return NO;
-	// Capture at exactly the size of the client's surface (the virtual
-	// display's, or the Mac's screen scaled to fit the client).
-	[capture setOutputWidth:(int)s->desktopWidth height:(int)s->desktopHeight];
-	capture.capturesBGRA = s->avc444 || s->remoteFX;
+	{
+		sck = [[MRDPCapture alloc] initWithDisplay:s->display
+		                                  maxWidth:s->vdisplay ? 0 : s->config.maxWidth
+		                                       fps:s->config.fps
+		                                     queue:s->encodeQueue];
+		if (!sck)
+			return NO;
+		// Capture at exactly the size of the client's surface (the virtual
+		// display's, or the Mac's screen scaled to fit the client).
+		[sck setOutputWidth:(int)s->desktopWidth height:(int)s->desktopHeight];
+		sck.capturesBGRA = bgra;
+		sck.queueDepth = s->config.captureQueue;
+		sck.nominalResolution = s->config.captureDetail == 1;
+		capture = sck;
+	}
 
 	int bitrate = s->config.bitrateKbps;
 	if (bitrate <= 0)
@@ -384,11 +470,21 @@ static BOOL start_pipeline(MRDPSession* s)
 	}
 
 	id<MRDPVideoEncoder> encoder = nil;
+	s->planar = nil;
+	s->stillInFlight = NO;
 	if (s->remoteFX)
 	{
-		encoder = [[MRDPRemoteFXEncoder alloc] initWithWidth:capture.width height:capture.height];
-		if (!encoder)
+		MRDPRemoteFXEncoder* rfx = [[MRDPRemoteFXEncoder alloc] initWithWidth:capture.width
+		                                                               height:capture.height
+		                                                          progressive:!s->rfxClassic];
+		if (!rfx)
+		{
+			[capture stop];
 			return NO;
+		}
+		rfx.motionDetail = s->config.motionDetail;
+		rfx.stillPicture = s->config.stillPicture;
+		encoder = rfx;
 	}
 	else if (s->avc444)
 	{
@@ -400,7 +496,6 @@ static BOOL start_pipeline(MRDPSession* s)
 		{
 			MRDP_ERR("AVC444 unavailable, sending AVC420");
 			s->avc444 = NO;
-			capture.capturesBGRA = NO;
 		}
 	}
 	if (!encoder)
@@ -409,7 +504,12 @@ static BOOL start_pipeline(MRDPSession* s)
 		                                         fps:s->config.fps
 		                                 bitrateKbps:bitrate];
 	if (!encoder)
+	{
+		[capture stop];
 		return NO;
+	}
+	if (!s->remoteFX && lossless)
+		s->planar = [MRDPPlanarEncoder new];
 
 	__weak MRDPSession* weak = s;
 	os_unfair_lock_lock(&s->queueLock);
@@ -450,10 +550,10 @@ static BOOL start_pipeline(MRDPSession* s)
 			on_captured(strong, frame, displayNs);
 	};
 	MRDPAudio* audio = s->audio;
-	if (audio)
+	if (audio && sck)
 	{
-		capture.capturesAudio = YES;
-		capture.onAudio = ^(const float* samples, size_t frames, uint32_t channels) {
+		sck.capturesAudio = YES;
+		sck.onAudio = ^(const float* samples, size_t frames, uint32_t channels) {
 			[audio pushSamples:samples frames:frames channels:channels];
 		};
 	}
@@ -477,22 +577,28 @@ static BOOL start_pipeline(MRDPSession* s)
 	s->pipelineStartNs = s->lastAckNs;
 	s->needKeyframe = YES;
 
-	if (![capture start])
+	// The CGDisplayStream started above, to fall back if it couldn't.
+	if (sck && ![sck start])
 	{
 		[encoder invalidate];
 		s->encoder = nil;
 		s->source = nil;
+		s->planar = nil;
 		return NO;
 	}
 
+	static const char* const stills[] = { "the exact pixels", "full detail", "nothing more" };
+	const char* still = stills[MIN(MAX(s->config.stillPicture, 0), 2)];
+	if (!s->remoteFX && s->config.stillPicture == MRDP_STILL_FINE)
+		still = "nothing more (full detail is for RemoteFX)";
 	if (s->remoteFX)
-		MRDP_INFO("streaming %dx%d at up to %d fps, %s, %s encoder", capture.width,
+		MRDP_INFO("streaming %dx%d at up to %d fps, %s, %s encoder; once still: %s", capture.width,
 		          capture.height, s->config.fps, encoder.codecName,
-		          encoder.usingHardware ? "hardware" : "software");
+		          encoder.usingHardware ? "hardware" : "software", still);
 	else
-		MRDP_INFO("streaming %dx%d at %d fps, %d kbit/s, %s, %s encoder", capture.width,
-		          capture.height, s->config.fps, bitrate, encoder.codecName,
-		          encoder.usingHardware ? "hardware" : "software");
+		MRDP_INFO("streaming %dx%d at %d fps, %d kbit/s, %s, %s encoder; once still: %s",
+		          capture.width, capture.height, s->config.fps, bitrate, encoder.codecName,
+		          encoder.usingHardware ? "hardware" : "software", still);
 	return YES;
 }
 
@@ -558,6 +664,8 @@ static void stop_pipeline(MRDPSession* s)
 	s->source = nil;
 	[s->encoder invalidate];
 	s->encoder = nil;
+	s->planar = nil;
+	s->stillInFlight = NO;
 	s->outstanding = 0;
 	s->unsent = 0;
 	if (s->pending)
@@ -712,7 +820,7 @@ static void log_stats(MRDPSession* s, uint64_t now)
 	// Since the session started.
 	{
 		__block uint64_t captured = 0, skipped = 0, standard = 0, fine = 0, encodeNs = 0;
-		__block uint64_t stalls = 0, pipelineStart = 0;
+		__block uint64_t stalls = 0, pipelineStart = 0, lossless = 0, losslessBytes = 0;
 		__block int outstanding = 0, unsent = 0;
 		__block BOOL rfx = NO, flow = NO, paused = NO, pendingFrame = NO, hasEncoder = NO;
 		dispatch_sync(s->encodeQueue, ^{
@@ -726,10 +834,13 @@ static void log_stats(MRDPSession* s, uint64_t now)
 			paused = s->paused;
 			pendingFrame = s->pending != NULL;
 			hasEncoder = s->encoder != nil;
+			lossless = s->losslessFrames;
 			if ([s->encoder isKindOfClass:[MRDPRemoteFXEncoder class]])
 			{
 				MRDPRemoteFXEncoder* e = (MRDPRemoteFXEncoder*)s->encoder;
 				rfx = YES;
+				lossless = e.losslessFrames;
+				losslessBytes = e.losslessBytes;
 				standard = e.standardFrames;
 				fine = e.fineFrames;
 				encodeNs = e.encodeNs;
@@ -754,6 +865,16 @@ static void log_stats(MRDPSession* s, uint64_t now)
 			s->stallsLogged = stalls;
 		}
 		s->capturedLogged = captured;
+		if (lossless != s->losslessLogged)
+		{
+			if (losslessBytes)
+				MRDP_INFO("sent %llu still pictures losslessly so far (%.1f MB)",
+				          (unsigned long long)lossless, (double)losslessBytes / 1e6);
+			else
+				MRDP_INFO("sent %llu still pictures losslessly so far",
+				          (unsigned long long)lossless);
+			s->losslessLogged = lossless;
+		}
 		if (s->statsFrames > 0)
 			MRDP_INFO("captured %llu frames so far, %llu of them replaced by a newer one before "
 			          "encoding",
@@ -855,7 +976,40 @@ static BOOL send_frame(MRDPSession* s, MRDPEncodedFrame* frame)
 	const RDPGFX_END_FRAME_PDU end = { .frameId = frameId };
 
 	RdpgfxServerContext* gfx = s->gfx;
-	const UINT rc = gfx->SurfaceFrameCommand(gfx, &cmd, &start, &end);
+	UINT rc = CHANNEL_RC_OK;
+	size_t bytes = frame.annexB.length + frame.auxAnnexB.length;
+	if (frame.planarBands.count)
+	{
+		// An exact still picture: lossless Planar bands, each with its own
+		// place on the surface, in one frame.
+		rc = gfx->StartFrame(gfx, &start);
+		if (rc == CHANNEL_RC_OK && frame.annexB.length)
+			rc = gfx->SurfaceCommand(gfx, &cmd);
+		const uint16_t* rects = (const uint16_t*)frame.planarRects.bytes;
+		for (NSUInteger i = 0; rc == CHANNEL_RC_OK && i < frame.planarBands.count; i++)
+		{
+			NSData* band = frame.planarBands[i];
+			const uint16_t* r = rects + 4 * i;
+			RDPGFX_SURFACE_COMMAND p = { 0 };
+			p.surfaceId = MRDP_SURFACE_ID;
+			p.codecId = RDPGFX_CODECID_PLANAR;
+			p.format = PIXEL_FORMAT_BGRX32;
+			p.left = r[0];
+			p.top = r[1];
+			p.right = r[2];
+			p.bottom = r[3];
+			p.width = r[2] - r[0];
+			p.height = r[3] - r[1];
+			p.data = (BYTE*)band.bytes;
+			p.length = (UINT32)band.length;
+			rc = gfx->SurfaceCommand(gfx, &p);
+			bytes += band.length;
+		}
+		if (rc == CHANNEL_RC_OK)
+			rc = gfx->EndFrame(gfx, &end);
+	}
+	else
+		rc = gfx->SurfaceFrameCommand(gfx, &cmd, &start, &end);
 	if (rc != CHANNEL_RC_OK)
 	{
 		MRDP_ERR("sending frame %u failed: %u", frameId, rc);
@@ -871,7 +1025,7 @@ static BOOL send_frame(MRDPSession* s, MRDPEncodedFrame* frame)
 
 	s->statsFrames++;
 	s->statsKeyframes += frame.keyframe ? 1 : 0;
-	s->statsBytes += frame.annexB.length + frame.auxAnnexB.length;
+	s->statsBytes += bytes;
 	s->statsConvertNs += frame.convertNs;
 	s->statsEncodeNs += frame.encodedNs > frame.captureNs ? frame.encodedNs - frame.captureNs : 0;
 	s->statsSendNs += now > frame.captureNs ? now - frame.captureNs : 0;
@@ -1012,7 +1166,10 @@ static UINT confirm_caps(MRDPSession* s, const RDPGFX_CAPSET* caps)
 		                        .flags = caps->flags };
 	const RDPGFX_CAPS_CONFIRM_PDU confirm = { .capsSet = &confirmed };
 	MRDP_INFO("graphics pipeline: version 0x%08x, flags 0x%08x, %s", confirmed.version,
-	          confirmed.flags, s->remoteFX ? "RemoteFX Progressive" : "H.264");
+	          confirmed.flags,
+	          !s->remoteFX     ? (s->avc444 ? "H.264 (AVC444)" : "H.264")
+	          : s->rfxClassic ? "classic RemoteFX"
+	                          : "RemoteFX Progressive");
 	const UINT rc = gfx->CapsConfirm(gfx, &confirm);
 	if (rc != CHANNEL_RC_OK)
 		return rc;
@@ -1049,7 +1206,11 @@ static UINT on_caps_advertise(RdpgfxServerContext* gfx, const RDPGFX_CAPS_ADVERT
 			avcDisabled = YES;
 	}
 
-	for (size_t v = 0; !avcDisabled && v < ARRAYSIZE(versions); v++)
+	// The codec setting can rule H.264 out.
+	const int codec = s->config.codec;
+	const BOOL wantRFX = codec == MRDP_CODEC_PROGRESSIVE || codec == MRDP_CODEC_REMOTEFX;
+	const BOOL wantAVC444 = codec == MRDP_CODEC_AVC444;
+	for (size_t v = 0; !avcDisabled && !wantRFX && v < ARRAYSIZE(versions); v++)
 	{
 		for (UINT16 i = 0; i < advertise->capsSetCount; i++)
 		{
@@ -1071,8 +1232,9 @@ static UINT on_caps_advertise(RdpgfxServerContext* gfx, const RDPGFX_CAPS_ADVERT
 			if (!s->graphicsStarted)
 			{
 				s->remoteFX = NO;
-				s->avc444 = s->config.avc444 && caps->version != RDPGFX_CAPVERSION_81;
-				if (s->config.avc444 && !s->avc444)
+				s->rfxClassic = NO;
+				s->avc444 = wantAVC444 && caps->version != RDPGFX_CAPVERSION_81;
+				if (wantAVC444 && !s->avc444)
 					MRDP_INFO("the client cannot take AVC444; sending AVC420");
 			}
 			return confirm_caps(s, caps);
@@ -1093,7 +1255,16 @@ static UINT on_caps_advertise(RdpgfxServerContext* gfx, const RDPGFX_CAPS_ADVERT
 			{
 				s->remoteFX = YES;
 				s->avc444 = NO;
-				MRDP_INFO("the client takes no H.264; sending RemoteFX Progressive");
+				s->rfxClassic = codec == MRDP_CODEC_REMOTEFX;
+				if (wantRFX)
+					MRDP_INFO("the codec setting asks for %s",
+					          s->rfxClassic ? "classic RemoteFX" : "RemoteFX Progressive");
+				else
+				{
+					if (codec == MRDP_CODEC_H264 || wantAVC444)
+						MRDP_INFO("the codec setting asks for H.264, which the client doesn't take");
+					MRDP_INFO("the client takes no H.264; sending RemoteFX Progressive");
+				}
 			}
 			return confirm_caps(s, caps);
 		}
@@ -1136,7 +1307,9 @@ static UINT on_frame_ack(RdpgfxServerContext* gfx, const RDPGFX_FRAME_ACKNOWLEDG
 		{
 			if (!s->flowControl && s->ackSuspended)
 				MRDP_INFO("the client acknowledges frames again");
-			s->flowControl = YES;
+			s->ackSuspended = NO;
+			// "ahead: no limit" turns the wait for acknowledgements off.
+			s->flowControl = s->config.maxInflight > 0;
 		}
 		// Frames on their way: those encoded but not sent, and those sent
 		// after the one acknowledged. Counted from the frame ids rather than
@@ -1216,13 +1389,29 @@ static void client_pixels(const MRDPSession* s, UINT32 width, UINT32 height, UIN
 	*outWidth = width;
 	*outHeight = height;
 	*hidpi = scale >= 150;
-	if (s->mobile && MAX(width, height) < 1600)
+	// Twice the pixels only means a sharper picture when macOS can draw them
+	// at twice the scale; with Retina off it would only make text tiny.
+	const BOOL retina = s->config.retina && !atomic_load(&g_noHiDPI);
+	BOOL twice = NO;
+	switch (s->config.pictureSize)
+	{
+		case MRDP_PICTURE_DOUBLE:
+			twice = YES;
+			break;
+		case MRDP_PICTURE_CLIENT:
+			twice = NO;
+			break;
+		default:
+			twice = s->mobile && MAX(width, height) < 1600;
+			break;
+	}
+	if (twice && retina && width * 2 <= MRDP_VDISPLAY_MAX_SIDE && height * 2 <= MRDP_VDISPLAY_MAX_SIDE)
 	{
 		*outWidth = width * 2;
 		*outHeight = height * 2;
 		*hidpi = YES;
 	}
-	if (atomic_load(&g_noHiDPI))
+	if (!retina)
 		*hidpi = NO;
 }
 
@@ -1242,13 +1431,14 @@ static void fit_hidpi(UINT32* width, UINT32* height, BOOL hidpi)
 // own screen, which mirrors the virtual display, lost its Retina look (0.0.6).
 // A desktop the client wants at 1x is drawn at twice its size and scaled
 // down for the client, as macOS does for its own "scaled" resolutions.
-static void vdisplay_pixels(UINT32 width, UINT32 height, BOOL hidpi, UINT32* vw, UINT32* vh,
-                            BOOL* vHiDPI)
+static void vdisplay_pixels(UINT32 width, UINT32 height, BOOL hidpi, BOOL retina, UINT32* vw,
+                            UINT32* vh, BOOL* vHiDPI)
 {
 	*vw = width;
 	*vh = height;
 	*vHiDPI = NO;
-	if (atomic_load(&g_noHiDPI))
+	// Retina off: the desktop is drawn at 1x, pixel for pixel, as in 0.0.6.
+	if (atomic_load(&g_noHiDPI) || !retina)
 		return;
 	*vHiDPI = YES;
 	if (hidpi)
@@ -1302,7 +1492,7 @@ static void create_virtual_display(MRDPSession* s, UINT32 width, UINT32 height, 
 	fit_hidpi(&width, &height, hidpi);
 	UINT32 vw = 0, vh = 0;
 	BOOL vHiDPI = NO;
-	vdisplay_pixels(width, height, hidpi, &vw, &vh, &vHiDPI);
+	vdisplay_pixels(width, height, hidpi, s->config.retina, &vw, &vh, &vHiDPI);
 	__block MRDPVirtualDisplay* vd = nil;
 	dispatch_sync(display_queue(), ^{
 		vd = [[MRDPVirtualDisplay alloc] initWithWidth:(int)vw
@@ -1507,7 +1697,7 @@ static BOOL follow_layout(MRDPSession* s)
 	{
 		fit_size(&width, &height);
 		fit_hidpi(&width, &height, hidpi);
-		vdisplay_pixels(width, height, hidpi, &vw, &vh, &vHiDPI);
+		vdisplay_pixels(width, height, hidpi, s->config.retina, &vw, &vh, &vHiDPI);
 		if (width == s->desktopWidth && height == s->desktopHeight &&
 		    (int)vw == vd.pixelWidth && (int)vh == vd.pixelHeight && vHiDPI == vd.hiDPI)
 			return YES;
@@ -1669,6 +1859,8 @@ static void choose_size(MRDPSession* s, rdpSettings* settings)
 	client_pixels(s, width, height, scale, &pw, &ph, &hidpi);
 	if (s->mobile && pw != width)
 		MRDP_INFO("a phone or tablet: sending twice the pixels, %ux%u, for sharp text", pw, ph);
+	else if (pw != width)
+		MRDP_INFO("sending twice the pixels, %ux%u, for sharp text", pw, ph);
 
 	// With a virtual display the client gets the size it asked for.
 	if (s->config.virtualDisplay && !s->vdisplay)
@@ -1972,7 +2164,13 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 		s->frameEvent = CreateEventA(NULL, FALSE, FALSE, NULL);
 		s->queueLock = OS_UNFAIR_LOCK_INIT;
 		s->encoded = [NSMutableArray new];
-		s->flowControl = YES;
+		s->flowControl = s->config.maxInflight > 0;
+		{
+			char described[512];
+			mrdp_settings_describe(&s->config, described, sizeof described);
+			MRDP_INFO("session settings: %s; resize the Mac's screen to the client: %s",
+			          described, s->config.virtualDisplay ? "on" : "off");
+		}
 		s->layoutLock = OS_UNFAIR_LOCK_INIT;
 		s->display = config->display;
 		// The Mac's display size now (it may have changed since macrdp started).

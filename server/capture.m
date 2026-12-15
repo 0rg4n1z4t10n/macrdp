@@ -5,7 +5,9 @@
 #import <CoreMedia/CoreMedia.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
+#include <dlfcn.h>
 #include <mach/mach_time.h>
+#import <IOSurface/IOSurface.h>
 
 #include "encoder.h"
 #include "log.h"
@@ -35,32 +37,6 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	*height = ph & ~1;
 }
 
-@interface MRDPCapture () <SCStreamOutput, SCStreamDelegate>
-{
-	int _maxWidth;
-	int _fps;
-	dispatch_queue_t _queue;
-	SCStream *_stream;
-	SCDisplay *_display;
-	dispatch_queue_t _audioQueue;
-	float *_audioBuffer;
-	size_t _audioBufferFrames;
-	// Our own copies of the captured frames (see copy_frame).
-	CVPixelBufferPoolRef _pool;
-	OSType _poolFormat;
-	size_t _poolWidth, _poolHeight;
-}
-@end
-
-@implementation MRDPCapture
-
-- (void)dealloc
-{
-	free(_audioBuffer);
-	if (_pool)
-		CVPixelBufferPoolRelease(_pool);
-}
-
 // ScreenCaptureKit draws into a pool of only queueDepth surfaces. While the
 // encoder keeps frames (a backlog during an animation, the last picture kept
 // for a refresh), it can run out; it then skips pictures, and when the
@@ -69,16 +45,29 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 // Every frame is copied into a buffer of our own, and the surface goes back
 // to ScreenCaptureKit at once. The copy costs well under a millisecond.
 // Capture queue only.
-- (CVPixelBufferRef)copyFrame:(CVPixelBufferRef)src CF_RETURNS_RETAINED
+typedef struct
+{
+	CVPixelBufferPoolRef pool;
+	OSType format;
+	size_t width, height;
+} mrdp_frame_pool;
+
+static void free_frame_pool(mrdp_frame_pool *fp)
+{
+	if (fp->pool)
+		CVPixelBufferPoolRelease(fp->pool);
+	fp->pool = NULL;
+}
+
+static CVPixelBufferRef copy_frame(mrdp_frame_pool *fp, CVPixelBufferRef src) CF_RETURNS_RETAINED;
+static CVPixelBufferRef copy_frame(mrdp_frame_pool *fp, CVPixelBufferRef src)
 {
 	const OSType format = CVPixelBufferGetPixelFormatType(src);
 	const size_t width = CVPixelBufferGetWidth(src);
 	const size_t height = CVPixelBufferGetHeight(src);
-	if (!_pool || format != _poolFormat || width != _poolWidth || height != _poolHeight)
+	if (!fp->pool || format != fp->format || width != fp->width || height != fp->height)
 	{
-		if (_pool)
-			CVPixelBufferPoolRelease(_pool);
-		_pool = NULL;
+		free_frame_pool(fp);
 		NSDictionary *attrs = @{
 			(id)kCVPixelBufferPixelFormatTypeKey : @(format),
 			(id)kCVPixelBufferWidthKey : @(width),
@@ -86,17 +75,17 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 			(id)kCVPixelBufferIOSurfacePropertiesKey : @{},
 		};
 		if (CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attrs,
-		                            &_pool) != kCVReturnSuccess)
+		                            &fp->pool) != kCVReturnSuccess)
 		{
-			_pool = NULL;
+			fp->pool = NULL;
 			return NULL;
 		}
-		_poolFormat = format;
-		_poolWidth = width;
-		_poolHeight = height;
+		fp->format = format;
+		fp->width = width;
+		fp->height = height;
 	}
 	CVPixelBufferRef dst = NULL;
-	if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &dst) != kCVReturnSuccess)
+	if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, fp->pool, &dst) != kCVReturnSuccess)
 		return NULL;
 	if (CVPixelBufferLockBaseAddress(src, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
 	{
@@ -131,6 +120,29 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	return dst;
 }
 
+@interface MRDPCapture () <SCStreamOutput, SCStreamDelegate>
+{
+	int _maxWidth;
+	int _fps;
+	dispatch_queue_t _queue;
+	SCStream *_stream;
+	SCDisplay *_display;
+	dispatch_queue_t _audioQueue;
+	float *_audioBuffer;
+	size_t _audioBufferFrames;
+	// Our own copies of the captured frames (see copy_frame).
+	mrdp_frame_pool _pool;
+}
+@end
+
+@implementation MRDPCapture
+
+- (void)dealloc
+{
+	free(_audioBuffer);
+	free_frame_pool(&_pool);
+}
+
 - (instancetype)initWithDisplay:(CGDirectDisplayID)display
                        maxWidth:(int)maxWidth
                             fps:(int)fps
@@ -142,6 +154,7 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	_maxWidth = maxWidth;
 	_fps = fps;
 	_queue = queue;
+	_queueDepth = 6;
 
 	__block SCShareableContent *content = nil;
 	__block NSError *error = nil;
@@ -199,7 +212,7 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	}
 	cfg.colorSpaceName = kCGColorSpaceSRGB;
 	cfg.minimumFrameInterval = CMTimeMake(1, _fps);
-	cfg.queueDepth = 6;
+	cfg.queueDepth = _queueDepth >= 3 ? _queueDepth : 6;
 	cfg.showsCursor = NO;
 	cfg.scalesToFit = YES;
 	// A screen of another shape than the frame is centred, with black bars
@@ -207,7 +220,7 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	cfg.preservesAspectRatio = YES;
 	if (@available(macOS 14.0, *))
 	{
-		cfg.captureResolution = SCCaptureResolutionBest;
+		cfg.captureResolution = _nominalResolution ? SCCaptureResolutionNominal : SCCaptureResolutionBest;
 	}
 	if (_capturesAudio)
 	{
@@ -246,7 +259,9 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 		         startError ? startError.localizedDescription.UTF8String : "timed out");
 		return NO;
 	}
-	MRDP_INFO("capturing display %u at %dx%d, up to %d fps", _displayID, _width, _height, _fps);
+	MRDP_INFO("capturing display %u at %dx%d, up to %d fps, with ScreenCaptureKit (%s, %d buffers)",
+	          _displayID, _width, _height, _fps, _nominalResolution ? "nominal" : "best",
+	          (int)cfg.queueDepth);
 	return YES;
 }
 
@@ -305,7 +320,7 @@ void mrdp_capture_size(CGDirectDisplayID display, int maxWidth, int *width, int 
 	void (^onFrame)(CVPixelBufferRef, uint64_t) = self.onFrame;
 	if (!onFrame)
 		return;
-	CVPixelBufferRef copy = [self copyFrame:frame];
+	CVPixelBufferRef copy = copy_frame(&_pool, frame);
 	if (!copy)
 	{
 		MRDP_ERR("cannot copy a captured frame");
@@ -392,6 +407,186 @@ out:
 	void (^onStopped)(NSError *) = self.onStopped;
 	if (onStopped)
 		onStopped(error);
+}
+
+@end
+
+// ---------------------------------------------------------------------------
+// CGDisplayStream. Apple marks it deprecated and newer SDKs leave it out, so
+// it is looked up at run time.
+
+typedef CFTypeRef mrdp_cgds_ref;
+typedef void (^mrdp_cgds_handler)(int32_t status, uint64_t displayTime, IOSurfaceRef surface,
+                                  CFTypeRef update);
+typedef mrdp_cgds_ref (*mrdp_cgds_create_fn)(CGDirectDisplayID display, size_t outputWidth,
+                                             size_t outputHeight, int32_t pixelFormat,
+                                             CFDictionaryRef properties, dispatch_queue_t queue,
+                                             mrdp_cgds_handler handler);
+typedef CGError (*mrdp_cgds_start_fn)(mrdp_cgds_ref stream);
+
+enum
+{
+	kMRDPDisplayStreamFrameComplete = 0,
+	kMRDPDisplayStreamStopped = 3,
+};
+
+static void *cg_symbol(const char *name)
+{
+	static void *cg;
+	if (!cg)
+		cg = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY);
+	return cg ? dlsym(cg, name) : NULL;
+}
+
+static CFStringRef cg_key(const char *name)
+{
+	CFStringRef *key = cg_symbol(name);
+	return key ? *key : NULL;
+}
+
+@implementation MRDPDisplayStream
+{
+	CGDirectDisplayID _display;
+	int _fps;
+	dispatch_queue_t _queue;
+	mrdp_cgds_ref _stream;
+	mrdp_frame_pool _pool;
+	BOOL _stopping;
+}
+
+- (instancetype)initWithDisplay:(CGDirectDisplayID)display fps:(int)fps queue:(dispatch_queue_t)queue
+{
+	if (!(self = [super init]))
+		return nil;
+	if (!cg_symbol("CGDisplayStreamCreateWithDispatchQueue") || !cg_symbol("CGDisplayStreamStart") ||
+	    !cg_symbol("CGDisplayStreamStop"))
+	{
+		MRDP_ERR("this macOS has no CGDisplayStream");
+		return nil;
+	}
+	_display = display;
+	_fps = fps;
+	_queue = queue;
+	_bounds = CGDisplayBounds(display);
+	mrdp_capture_size(display, 0, &_width, &_height);
+	return self;
+}
+
+- (void)dealloc
+{
+	if (_stream)
+		CFRelease(_stream);
+	free_frame_pool(&_pool);
+}
+
+- (void)setOutputWidth:(int)width height:(int)height
+{
+	if (width > 0 && height > 0)
+	{
+		_width = width & ~1;
+		_height = height & ~1;
+	}
+}
+
+- (BOOL)start
+{
+	mrdp_cgds_create_fn create = cg_symbol("CGDisplayStreamCreateWithDispatchQueue");
+	mrdp_cgds_start_fn start = cg_symbol("CGDisplayStreamStart");
+	NSMutableDictionary *props = [NSMutableDictionary dictionary];
+	CFStringRef key;
+	if ((key = cg_key("kCGDisplayStreamMinimumFrameTime")))
+		props[(__bridge NSString *)key] = @(1.0 / MAX(_fps, 1));
+	if ((key = cg_key("kCGDisplayStreamShowCursor")))
+		props[(__bridge NSString *)key] = @NO;
+	if ((key = cg_key("kCGDisplayStreamPreserveAspectRatio")))
+		props[(__bridge NSString *)key] = @YES;
+	if ((key = cg_key("kCGDisplayStreamQueueDepth")))
+		props[(__bridge NSString *)key] = @6;
+	CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	if ((key = cg_key("kCGDisplayStreamColorSpace")) && srgb)
+		props[(__bridge NSString *)key] = (__bridge id)srgb;
+	if (!_capturesBGRA && (key = cg_key("kCGDisplayStreamYCbCrMatrix")))
+	{
+		CFStringRef bt709 = cg_key("kCGDisplayStreamYCbCrMatrix_ITU_R_709_2");
+		if (bt709)
+			props[(__bridge NSString *)key] = (__bridge NSString *)bt709;
+	}
+	const int32_t format = _capturesBGRA ? (int32_t)kCVPixelFormatType_32BGRA
+	                                     : (int32_t)kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+
+	__weak MRDPDisplayStream *weak = self;
+	mrdp_cgds_handler handler = ^(int32_t status, uint64_t displayTime, IOSurfaceRef surface,
+	                              CFTypeRef update) {
+		MRDPDisplayStream *strong = weak;
+		if (strong)
+			[strong onStatus:status time:displayTime surface:surface];
+	};
+	_stream = create(_display, (size_t)_width, (size_t)_height, format,
+	                 (__bridge CFDictionaryRef)props, _queue, handler);
+	if (srgb)
+		CGColorSpaceRelease(srgb);
+	if (!_stream)
+	{
+		MRDP_ERR("CGDisplayStream: cannot capture display %u", _display);
+		return NO;
+	}
+	const CGError err = start(_stream);
+	if (err != kCGErrorSuccess)
+	{
+		MRDP_ERR("CGDisplayStream: cannot start (error %d)", err);
+		CFRelease(_stream);
+		_stream = NULL;
+		return NO;
+	}
+	MRDP_INFO("capturing display %u at %dx%d, up to %d fps, with CGDisplayStream (no sound)",
+	          _display, _width, _height, _fps);
+	return YES;
+}
+
+- (void)stop
+{
+	mrdp_cgds_start_fn stop = cg_symbol("CGDisplayStreamStop");
+	if (!_stream)
+		return;
+	_stopping = YES;
+	self.onFrame = nil;
+	stop(_stream);
+}
+
+// The capture queue.
+- (void)onStatus:(int32_t)status time:(uint64_t)displayTime surface:(IOSurfaceRef)surface
+{
+	if (status == kMRDPDisplayStreamStopped)
+	{
+		if (!_stopping)
+		{
+			void (^onStopped)(NSError *) = self.onStopped;
+			if (onStopped)
+				onStopped([NSError errorWithDomain:@"macrdp" code:1 userInfo:@{
+					NSLocalizedDescriptionKey : @"CGDisplayStream stopped"
+				}]);
+		}
+		return;
+	}
+	if (status != kMRDPDisplayStreamFrameComplete || !surface)
+		return;
+	void (^onFrame)(CVPixelBufferRef, uint64_t) = self.onFrame;
+	if (!onFrame)
+		return;
+	CVPixelBufferRef wrapped = NULL;
+	if (CVPixelBufferCreateWithIOSurface(kCFAllocatorDefault, surface, NULL, &wrapped) !=
+	        kCVReturnSuccess ||
+	    !wrapped)
+		return;
+	CVPixelBufferRef copy = copy_frame(&_pool, wrapped);
+	CVPixelBufferRelease(wrapped);
+	if (!copy)
+		return;
+	static mach_timebase_info_data_t tb;
+	if (tb.denom == 0)
+		mach_timebase_info(&tb);
+	onFrame(copy, displayTime * tb.numer / tb.denom);
+	CVPixelBufferRelease(copy);
 }
 
 @end

@@ -23,6 +23,8 @@ add_executable(macrdp
   server/auth.m
   server/vdisplay.m
   server/app.m
+  server/settings.c
+  server/planar.m
 )
 
 target_compile_options(macrdp PRIVATE -fobjc-arc -Wall -Wextra -Wno-unused-parameter
@@ -36,6 +38,7 @@ target_link_libraries(macrdp PRIVATE
   "-framework CoreVideo"
   "-framework VideoToolbox"
   "-framework ScreenCaptureKit"
+  "-framework IOSurface"
   "-framework ApplicationServices"
   "-framework OpenDirectory"
 )
@@ -76,7 +79,7 @@ target_link_libraries(avc444probe PRIVATE
 )
 
 # What the RemoteFX encoder sends while the screen moves and once still.
-add_executable(rfxbench tools/rfxbench.m server/rfx.m server/encoder.m)
+add_executable(rfxbench tools/rfxbench.m server/rfx.m server/planar.m server/encoder.m)
 target_include_directories(rfxbench PRIVATE server)
 target_compile_options(rfxbench PRIVATE -fobjc-arc -Wall -Wno-unused-parameter)
 target_link_libraries(rfxbench PRIVATE

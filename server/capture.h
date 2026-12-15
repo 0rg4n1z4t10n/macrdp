@@ -17,6 +17,11 @@
 // when the frame reached the screen, on the mrdp_now_ns clock, or 0.
 @property(nonatomic, copy) void (^onFrame)(CVPixelBufferRef frame, uint64_t displayNs);
 @property(nonatomic, copy) void (^onStopped)(NSError *error);
+// Set before start: 32BGRA frames instead of 4:2:0.
+@property(nonatomic) BOOL capturesBGRA;
+// Set before start: the frame size to capture at, in place of the display's
+// own (which CoreGraphics can report late after the display changes size).
+- (void)setOutputWidth:(int)width height:(int)height;
 - (BOOL)start;
 - (void)stop;
 @end
@@ -40,9 +45,13 @@
 @property(nonatomic) BOOL capturesBGRA;
 @property(nonatomic, copy) void (^onAudio)(const float *samples, size_t frames, uint32_t channels);
 
-// Set before start: the frame size to capture at, in place of the display's
-// own (which CoreGraphics can report late after the display changes size).
 - (void)setOutputWidth:(int)width height:(int)height;
+
+// Set before start: how many pictures ScreenCaptureKit may have ready at
+// once (default 6), and whether to read a Retina screen at its size in
+// points (nominal) rather than at its full pixels (best, the default).
+@property(nonatomic) int queueDepth;
+@property(nonatomic) BOOL nominalResolution;
 
 // maxWidth: scale down wider displays (0 for native pixels).
 - (instancetype)initWithDisplay:(CGDirectDisplayID)display
@@ -50,6 +59,21 @@
                             fps:(int)fps
                           queue:(dispatch_queue_t)queue;
 
+@end
+
+// CGDisplayStream backend: the older capture API, kept to compare with
+// ScreenCaptureKit. It has no sound. Returns nil where macOS no longer has it.
+@interface MRDPDisplayStream : NSObject <MRDPFrameSource>
+@property(nonatomic, readonly) CGRect bounds;
+@property(nonatomic, readonly) int width;
+@property(nonatomic, readonly) int height;
+@property(nonatomic, copy) void (^onFrame)(CVPixelBufferRef frame, uint64_t displayNs);
+@property(nonatomic, copy) void (^onStopped)(NSError *error);
+@property(nonatomic) BOOL capturesBGRA;
+- (void)setOutputWidth:(int)width height:(int)height;
+- (instancetype)initWithDisplay:(CGDirectDisplayID)display
+                            fps:(int)fps
+                          queue:(dispatch_queue_t)queue;
 @end
 
 BOOL mrdp_capture_has_access(void);

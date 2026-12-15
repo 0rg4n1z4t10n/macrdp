@@ -19,6 +19,10 @@ uint64_t mrdp_now_ns(void)
 {
 	VTCompressionSessionRef _session;
 	int _fps;
+	// BGRA pictures (taken for exact still pictures) are converted to the
+	// same 4:2:0 that ScreenCaptureKit makes: full range, BT.709.
+	VTPixelTransferSessionRef _transfer;
+	CVPixelBufferPoolRef _yuvPool;
 }
 @end
 
@@ -181,6 +185,17 @@ static NSData *to_annexb(CMSampleBufferRef sample, BOOL keyframe)
 
 - (void)invalidate
 {
+	if (_transfer)
+	{
+		VTPixelTransferSessionInvalidate(_transfer);
+		CFRelease(_transfer);
+		_transfer = NULL;
+	}
+	if (_yuvPool)
+	{
+		CVPixelBufferPoolRelease(_yuvPool);
+		_yuvPool = NULL;
+	}
 	if (_session)
 	{
 		VTCompressionSessionCompleteFrames(_session, kCMTimeInvalid);
@@ -221,6 +236,15 @@ static NSData *to_annexb(CMSampleBufferRef sample, BOOL keyframe)
 	if (!_session)
 		return NO;
 
+	CVPixelBufferRef converted = NULL;
+	if (CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA)
+	{
+		converted = [self convert:pixelBuffer];
+		if (!converted)
+			return NO;
+		pixelBuffer = converted;
+	}
+
 	const uint64_t submitNs = mrdp_now_ns();
 	// Timestamps in microseconds of real time: the encoder's rate control
 	// sees the true spacing between frames.
@@ -257,12 +281,55 @@ static NSData *to_annexb(CMSampleBufferRef sample, BOOL keyframe)
 		    frame.encodedNs = mrdp_now_ns();
 		    completion(frame.annexB ? frame : nil);
 	    });
+	if (converted)
+		CVPixelBufferRelease(converted);
 	if (st != noErr)
 	{
 		MRDP_ERR("VTCompressionSessionEncodeFrame failed: %d", (int)st);
 		return NO;
 	}
 	return YES;
+}
+
+- (CVPixelBufferRef)convert:(CVPixelBufferRef)bgra CF_RETURNS_RETAINED
+{
+	const size_t width = CVPixelBufferGetWidth(bgra), height = CVPixelBufferGetHeight(bgra);
+	if (!_transfer)
+	{
+		if (VTPixelTransferSessionCreate(kCFAllocatorDefault, &_transfer) != noErr)
+		{
+			_transfer = NULL;
+			MRDP_ERR("cannot convert pictures for H.264");
+			return NULL;
+		}
+		VTSessionSetProperty(_transfer, kVTPixelTransferPropertyKey_DestinationYCbCrMatrix,
+		                     kCVImageBufferYCbCrMatrix_ITU_R_709_2);
+		NSDictionary *attrs = @{
+			(id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+			(id)kCVPixelBufferWidthKey : @(width),
+			(id)kCVPixelBufferHeightKey : @(height),
+			(id)kCVPixelBufferIOSurfacePropertiesKey : @{},
+		};
+		if (CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attrs,
+		                            &_yuvPool) != kCVReturnSuccess)
+		{
+			_yuvPool = NULL;
+			return NULL;
+		}
+	}
+	CVPixelBufferRef out = NULL;
+	if (!_yuvPool ||
+	    CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _yuvPool, &out) != kCVReturnSuccess)
+		return NULL;
+	CVBufferSetAttachment(out, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+	                      kCVAttachmentMode_ShouldPropagate);
+	if (VTPixelTransferSessionTransferImage(_transfer, bgra, out) != noErr)
+	{
+		CVPixelBufferRelease(out);
+		MRDP_ERR("converting a picture for H.264 failed");
+		return NULL;
+	}
+	return out;
 }
 
 @end

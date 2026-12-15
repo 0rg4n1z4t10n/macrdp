@@ -26,6 +26,7 @@
 #include "input.h"
 #include "log.h"
 #include "peer.h"
+#include "settings.h"
 #import "vdisplay.h"
 
 extern char** environ;
@@ -51,11 +52,14 @@ static void usage(const char* app)
 	        "  --fps N           frames per second (default 60)\n"
 	        "  --max-width N     scale wider screens down to this width (default: native)\n"
 	        "  --bitrate KBPS    video bit rate (default: from the resolution)\n"
-	        "  --inflight N      frames sent ahead of the client's acknowledgement (default 2)\n"
+	        "  --inflight N      frames sent ahead of the client's acknowledgement (default 2;\n"
+	        "                    0: don't wait for acknowledgements)\n"
 	        "  --no-clipboard    do not share the clipboard with the client\n"
 	        "  --no-audio        do not play the Mac's sound on the client\n"
 	        "  --avc444          full colour detail (sharper coloured text) for clients\n"
-	        "                    that support AVC444; uses about twice the encoder time\n"
+	        "                    that support AVC444; the same as --set codec=h264-444\n"
+	        "  --set KEY=VALUE   a picture quality or speed setting (listed below); the\n"
+	        "                    app's menu has the same ones\n"
 	        "  --virtual-display give the client a screen of its window's size, following\n"
 	        "                    its resizes; the Mac's screens mirror it while connected\n"
 	        "  --stats FILE      append per-frame timings (frame, encode, send, ack in ms)\n"
@@ -63,6 +67,7 @@ static void usage(const char* app)
 	        "                    when a session ends, to compare with what the client shows\n"
 	        "  --verbose         debug logging\n",
 	        app);
+	mrdp_settings_usage();
 }
 
 static int run(const char* path, char* const argv[])
@@ -235,10 +240,8 @@ int main(int argc, char* argv[])
 
 		g_config.auth = MRDP_AUTH_SYSTEM;
 		g_config.display = CGMainDisplayID();
-		g_config.fps = 60;
+		mrdp_settings_defaults(&g_config);
 		g_config.maxWidth = 0;
-		g_config.bitrateKbps = 0;
-		g_config.maxInflight = 2;
 		const bool appMode = mrdp_app_mode(argc);
 		mrdp_app_prepare(appMode, &g_config);
 
@@ -260,6 +263,7 @@ int main(int argc, char* argv[])
 			OPT_NO_AUDIO,
 			OPT_AVC444,
 			OPT_VIRTUAL_DISPLAY,
+			OPT_SET,
 			OPT_NLA,
 			OPT_VERBOSE,
 			OPT_HELP
@@ -281,6 +285,7 @@ int main(int argc, char* argv[])
 			{ "no-audio", no_argument, NULL, OPT_NO_AUDIO },
 			{ "avc444", no_argument, NULL, OPT_AVC444 },
 			{ "virtual-display", no_argument, NULL, OPT_VIRTUAL_DISPLAY },
+			{ "set", required_argument, NULL, OPT_SET },
 			{ "nla", no_argument, NULL, OPT_NLA },
 			{ "verbose", no_argument, NULL, OPT_VERBOSE },
 			{ "help", no_argument, NULL, OPT_HELP },
@@ -345,7 +350,15 @@ int main(int argc, char* argv[])
 					g_config.noAudio = true;
 					break;
 				case OPT_AVC444:
-					g_config.avc444 = true;
+					g_config.codec = MRDP_CODEC_AVC444;
+					break;
+				case OPT_SET:
+					if (!mrdp_settings_parse(&g_config, optarg))
+					{
+						MRDP_ERR("unknown setting or value: %s", optarg);
+						usage(argv[0]);
+						return 2;
+					}
 					break;
 				case OPT_VIRTUAL_DISPLAY:
 					g_config.virtualDisplay = true;
@@ -363,7 +376,7 @@ int main(int argc, char* argv[])
 		}
 
 		if (port < 1 || port > 65535 || g_config.fps < 1 || g_config.fps > 240 ||
-		    g_config.maxInflight < 1)
+		    g_config.maxInflight < 0)
 		{
 			usage(argv[0]);
 			return 2;

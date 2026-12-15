@@ -31,18 +31,29 @@
       keyframe:(BOOL)forceKeyframe;
 - (void)invalidate;
 
+// Set before the first frame. Which tiles go at full detail while the screen
+// moves: changes of up to 64 tiles (the default, MRDP_MOTION_AUTO), all
+// (MRDP_MOTION_FULL) or none (MRDP_MOTION_STANDARD).
+@property(nonatomic) int motionDetail;
+// What a still screen gets (MRDP_STILL_*): the exact pixels of every tile
+// RemoteFX sent (Planar, the default), the tiles sent at standard detail
+// again at full detail, or nothing.
+@property(nonatomic) int stillPicture;
+
 // Whether a still screen has anything to gain from encodeStill: tiles that
 // went at standard detail, or a whole picture at full detail is due (every
 // few seconds, which puts right anything a client may have missed).
 - (BOOL)wantsStillPass;
-// Sends again, at full detail, the tiles last sent at standard detail and
-// those that changed (or the whole picture, when that is due).
+// Sends again, at full detail or losslessly (stillPicture), the tiles that
+// need it and those that changed (or the whole picture, when that is due).
 - (BOOL)encodeStill:(CVPixelBufferRef)pixelBuffer captureNs:(uint64_t)captureNs;
 
 // Encoder statistics, read from any thread.
 @property(nonatomic, readonly) uint64_t standardFrames; // frames at standard detail
 @property(nonatomic, readonly) uint64_t fineFrames;     // frames at full detail
 @property(nonatomic, readonly) uint64_t encodeNs;       // time spent encoding
+@property(nonatomic, readonly) uint64_t losslessFrames; // still pictures sent losslessly
+@property(nonatomic, readonly) uint64_t losslessBytes;
 
 @end
 

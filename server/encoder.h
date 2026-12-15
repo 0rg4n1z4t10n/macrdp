@@ -18,6 +18,11 @@
 @property(nonatomic) BOOL remoteFX;
 // With remoteFX: the progressive form (CAPROGRESSIVE), else CAVIDEO.
 @property(nonatomic) BOOL progressive;
+// Lossless: the picture is these Planar bands (and annexB is empty), each
+// for the rectangle at the same index of planarRects (uint16 left, top,
+// right and bottom, right and bottom exclusive). See planar.h.
+@property(nonatomic, strong) NSArray<NSData *> *planarBands;
+@property(nonatomic, strong) NSData *planarRects;
 @end
 
 // Called once for every submitted picture: with the encoded frame, or nil when

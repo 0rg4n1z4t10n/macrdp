@@ -14,10 +14,19 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
-**What's new in 0.0.7:**
-- The picture no longer freezes. Windows App pauses frame acknowledgements for a while and then sends them again; macrdp kept counting every frame sent during the pause as unanswered, so once acknowledgements came back it waited forever. It now counts by frame number, and if no acknowledgement comes for a second it keeps sending anyway. The log says so with an error if the screen changes and nothing goes out.
-- When macrdp resizes the Mac's screen to the client's window, macOS now draws it at twice the pixels (HiDPI), so text on the Mac is sharp, and the client gets that picture scaled down. If the Mac offers no HiDPI mode at that size, the log lists the modes it does offer.
-- A new automatic test acknowledges frames the way Windows App does and fails if the picture stops updating while the screen keeps changing.
+**What's new in 0.0.8:**
+- A Picture and Speed menu, so you can try every setting that changes latency, sharpness or frame rate yourself, without a new build. Each change applies to the next connection, and the log lists the settings at the start of every session.
+  - **Retina:** off draws the resized Mac screen at 1x, as 0.0.6 did. Less work for the Mac; softer on the Mac's own screen.
+  - **Picture size:** Automatic, the client's size, or twice the client's size (sharp text on any client that stretches the picture, when Retina is on).
+  - **Capture:** ScreenCaptureKit or the older CGDisplayStream (no sound), and ScreenCaptureKit's detail and buffer count.
+  - **Codec:** Automatic, H.264, H.264 Full Colour (AVC444) or RemoteFX Progressive.
+  - **Once the screen is still:** the exact pixels (new, lossless), full detail, or nothing; and how long to wait first.
+  - **Detail while moving, frame rate, frames queued, frames sent ahead of the client, and H.264 bitrate.**
+- New default once the screen is still: whatever changed is sent again losslessly (Planar), so a still picture on the client is pixel for pixel the Mac's. This works with H.264 too.
+- The same settings work from the command line: `--set retina=off`, and so on (`macrdp --help` lists them).
+- The log no longer reports a frozen picture while a resize briefly stops capture.
+
+**In 0.0.7:** the picture no longer freezes when Windows App pauses frame acknowledgements, and the Mac's screen stays HiDPI when macrdp resizes it to the client's window.
 
 **In 0.0.6:** fewer leftovers and smoother animations, above all in Windows App on iPhone and iPad.
 - No more ghosts after the Dock, Control Center or a tooltip goes away. macrdp kept captured frames while it encoded them, which could leave macOS's screen capture with no buffer to draw into; it then skipped pictures, and when the screen went still right after, the last one (the Dock shrinking back) never came. Each frame is now copied and handed back at once.
