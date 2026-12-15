@@ -350,7 +350,8 @@ jobs:
           echo $! > out/server-resize.pid
           sleep 3
           set +e
-          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 16 --min-frames 1 \
+          # Resizing the virtual display takes up to 8 s on the macOS 26 runner.
+          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 24 --min-frames 1 \
             --resize 1600x900 --resize-at 4 --move-mouse --screenshot out/client-resize.bmp \
             /v:127.0.0.1:3392 /u:runner /p:ci-secret /cert:ignore /sec:tls \
             /size:1280x800 /dynamic-resolution /gfx:avc420 /log-level:WARN > out/client-resize.log 2>&1
