@@ -21,10 +21,12 @@
 #import <Foundation/Foundation.h>
 
 #include <freerdp/codec/color.h>
+#include <freerdp/codec/planar.h>
 #include <freerdp/codec/progressive.h>
 #include <freerdp/codec/region.h>
 
 #include "encoder.h"
+#include "config.h"
 #include "rfx.h"
 
 int mrdp_log_level = 1;
@@ -128,6 +130,7 @@ static CVPixelBufferRef make_frame(int typed, int panelX)
 
 static MRDPRemoteFXEncoder* g_enc;
 static PROGRESSIVE_CONTEXT* g_dec;
+static BITMAP_PLANAR_CONTEXT* g_planarDec;
 static uint8_t* g_client; // what the client shows, BGRX
 static uint32_t g_frameId;
 
@@ -166,19 +169,39 @@ static result_t run(CVPixelBufferRef pb, BOOL keyframe, BOOL still)
 		printf("rfxbench: the encoder dropped a frame\n");
 		exit(1);
 	}
-	REGION16 invalid;
-	region16_init(&invalid);
-	const INT32 rc = progressive_decompress(g_dec, out.annexB.bytes, (UINT32)out.annexB.length,
-	                                        g_client, PIXEL_FORMAT_BGRX32, (UINT32)W * 4, 0, 0,
-	                                        &invalid, 1, ++g_frameId);
-	region16_uninit(&invalid);
-	if (rc < 0)
+	size_t bytes = out.annexB.length;
+	if (out.annexB.length)
 	{
-		printf("rfxbench: the progressive decoder failed (%d)\n", rc);
-		exit(1);
+		REGION16 invalid;
+		region16_init(&invalid);
+		const INT32 rc = progressive_decompress(g_dec, out.annexB.bytes, (UINT32)out.annexB.length,
+		                                        g_client, PIXEL_FORMAT_BGRX32, (UINT32)W * 4, 0, 0,
+		                                        &invalid, 1, ++g_frameId);
+		region16_uninit(&invalid);
+		if (rc < 0)
+		{
+			printf("rfxbench: the progressive decoder failed (%d)\n", rc);
+			exit(1);
+		}
 	}
-	return (result_t){ out.annexB.length, (double)(g_enc.encodeNs - nsBefore) / 1e6,
-		               g_enc.fineFrames > fineBefore };
+	// Lossless still pictures: Planar bands, each in its own place.
+	const uint16_t* rects = (const uint16_t*)out.planarRects.bytes;
+	for (NSUInteger i = 0; i < out.planarBands.count; i++)
+	{
+		NSData* band = out.planarBands[i];
+		const uint16_t* r = rects + 4 * i;
+		if (!freerdp_bitmap_decompress_planar(g_planarDec, band.bytes, (UINT32)band.length,
+		                                      r[2] - r[0], r[3] - r[1], g_client,
+		                                      PIXEL_FORMAT_BGRX32, (UINT32)W * 4, r[0], r[1],
+		                                      (UINT32)W, (UINT32)H, FALSE))
+		{
+			printf("rfxbench: the Planar decoder failed\n");
+			exit(1);
+		}
+		bytes += band.length;
+	}
+	return (result_t){ bytes, (double)(g_enc.encodeNs - nsBefore) / 1e6,
+		               g_enc.fineFrames > fineBefore || out.planarBands.count > 0 };
 }
 
 // Mean and largest per-tile mean absolute difference between the client's
@@ -226,9 +249,13 @@ int main(int argc, char* argv[])
 		}
 		printf("rfxbench: %dx%d\n", W, H);
 		g_enc = [[MRDPRemoteFXEncoder alloc] initWithWidth:W height:H];
+		// The full-detail still picture first; the lossless one is below.
+		g_enc.stillPicture = MRDP_STILL_FINE;
 		g_dec = progressive_context_new(FALSE);
+		g_planarDec = freerdp_bitmap_planar_context_new(0, (UINT32)W, 64);
 		g_client = calloc((size_t)W * H, 4);
-		if (!g_enc || !g_dec || !g_client || progressive_create_surface_context(g_dec, 1, W, H) < 0)
+		if (!g_enc || !g_dec || !g_planarDec || !g_client ||
+		    progressive_create_surface_context(g_dec, 1, W, H) < 0)
 		{
 			printf("rfxbench: cannot set up\n");
 			return 1;
@@ -314,9 +341,52 @@ int main(int argc, char* argv[])
 		check(mean < 1.5 && worst < 6, "the client's picture is near exact once still");
 		check(!g_enc.wantsStillPass, "nothing is left to improve");
 		CVPixelBufferRelease(last);
+		[g_enc invalidate];
+		progressive_context_free(g_dec);
+
+		// The same with the exact still picture (the default): once still,
+		// the client's picture is the screen's, pixel for pixel.
+		g_enc = [[MRDPRemoteFXEncoder alloc] initWithWidth:W height:H];
+		g_enc.stillPicture = MRDP_STILL_LOSSLESS;
+		g_dec = progressive_context_new(FALSE);
+		g_frameId = 0;
+		memset(g_client, 0, (size_t)W * H * 4);
+		if (!g_enc || !g_dec || progressive_create_surface_context(g_dec, 1, W, H) < 0)
+		{
+			printf("rfxbench: cannot set up\n");
+			return 1;
+		}
+		desk = make_frame(0, W);
+		run(desk, YES, NO);
+		check(g_enc.wantsStillPass, "lossless: a still screen wants the exact picture");
+		const result_t exact = run(desk, NO, YES);
+		compare(desk, &mean, &worst);
+		printf("rfxbench: lossless whole picture: %zu KB in %.1f ms; error %.2f, worst tile %.2f\n",
+		       exact.bytes / 1024, exact.ms, mean, worst);
+		check(mean == 0 && worst == 0, "lossless: the client's picture is exact once still");
+		check(!g_enc.wantsStillPass, "lossless: nothing is left to improve");
+		last = desk;
+		for (int step = 1; step <= 12; step++)
+		{
+			CVPixelBufferRef pb = make_frame(12, W - panelW * step / 12);
+			run(pb, NO, NO);
+			CVPixelBufferRelease(last);
+			last = pb;
+		}
+		check(g_enc.wantsStillPass, "lossless: after the panel, the still screen wants the exact picture");
+		const result_t exactAgain = run(last, NO, YES);
+		compare(last, &mean, &worst);
+		printf("rfxbench: lossless still pass after the panel: %zu KB in %.1f ms; error %.2f, "
+		       "worst tile %.2f\n",
+		       exactAgain.bytes / 1024, exactAgain.ms, mean, worst);
+		check(mean == 0 && worst == 0, "lossless: the client's picture is exact after the panel");
+		check(exactAgain.bytes < exact.bytes, "lossless: only what changed is sent again");
+		check(!g_enc.wantsStillPass, "lossless: nothing is left to improve after the panel");
+		CVPixelBufferRelease(last);
 
 		printf("rfxbench: %s\n", g_failures ? "FAILED" : "OK");
 		[g_enc invalidate];
+		freerdp_bitmap_planar_context_free(g_planarDec);
 		progressive_context_free(g_dec);
 		free(g_client);
 		return g_failures ? 1 : 0;
