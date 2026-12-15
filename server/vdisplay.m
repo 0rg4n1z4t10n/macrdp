@@ -4,7 +4,11 @@
 
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
+#include <errno.h>
+#include <spawn.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 
 #import <objc/runtime.h>
 #include <unistd.h>
@@ -84,6 +88,115 @@ static void current_pixels(CGDirectDisplayID display, int *width, int *height)
 	// that size is in points, which are pixels unless it is HiDPI.
 	*width = CGDisplayIsOnline(display) ? (int)CGDisplayPixelsWide(display) : 0;
 	*height = CGDisplayIsOnline(display) ? (int)CGDisplayPixelsHigh(display) : 0;
+}
+
+static CFIndex mrdp_display_mode_count(CGDirectDisplayID display)
+{
+	CFArrayRef modes = CGDisplayCopyAllDisplayModes(display, NULL);
+	if (!modes)
+		return 0;
+	const CFIndex n = CFArrayGetCount(modes);
+	CFRelease(modes);
+	return n;
+}
+
+// Sets the display's mode to the one with that pixel size and that width in
+// points. scope: kCGConfigureForAppOnly or kCGConfigureForSession.
+static BOOL choose_mode(CGDirectDisplayID display, int width, int height, int pointsWide,
+                        CGConfigureOption scope)
+{
+	NSDictionary *options = @{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes : @YES};
+	CFArrayRef modes = CGDisplayCopyAllDisplayModes(display, (__bridge CFDictionaryRef)options);
+	if (!modes)
+		return NO;
+	BOOL ok = NO;
+	for (CFIndex i = 0; i < CFArrayGetCount(modes) && !ok; i++)
+	{
+		CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+		if ((int)CGDisplayModeGetPixelWidth(mode) == width &&
+		    (int)CGDisplayModeGetPixelHeight(mode) == height &&
+		    (int)CGDisplayModeGetWidth(mode) == pointsWide)
+		{
+			CGDisplayConfigRef config = NULL;
+			if (CGBeginDisplayConfiguration(&config) == kCGErrorSuccess)
+			{
+				CGConfigureDisplayWithDisplayMode(config, display, mode, NULL);
+				ok = CGCompleteDisplayConfiguration(config, scope) == kCGErrorSuccess;
+			}
+		}
+	}
+	CFRelease(modes);
+	return ok;
+}
+
+// Once a process has used ScreenCaptureKit, CoreGraphics lists no modes for
+// a display added later, so the HiDPI mode can't be picked from it. A copy
+// of the program that hasn't used it picks the mode instead, for the login
+// session (a mode set for the app alone would end with that copy).
+extern char **environ;
+static char g_modeHelper[1024];
+
+void mrdp_vdisplay_set_mode_helper(const char *executable)
+{
+	snprintf(g_modeHelper, sizeof(g_modeHelper), "%s", executable ? executable : "");
+}
+
+int mrdp_choose_display_mode_main(int argc, char **argv)
+{
+	if (argc != 6 || strcmp(argv[1], "--choose-display-mode"))
+		return -1;
+	@autoreleasepool
+	{
+		const CGDirectDisplayID display = (CGDirectDisplayID)strtoul(argv[2], NULL, 10);
+		const int width = atoi(argv[3]), height = atoi(argv[4]), pointsWide = atoi(argv[5]);
+		BOOL chose = NO;
+		// The display may still be coming up: wait up to two seconds for the
+		// mode to be listed, then for it to be in place.
+		for (int i = 0; i < 100; i++)
+		{
+			if (!chose)
+				chose = choose_mode(display, width, height, pointsWide, kCGConfigureForSession);
+			if (chose)
+			{
+				CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+				const BOOL inPlace = mode && (int)CGDisplayModeGetPixelWidth(mode) == width &&
+				                     (int)CGDisplayModeGetPixelHeight(mode) == height &&
+				                     (int)CGDisplayModeGetWidth(mode) == pointsWide;
+				if (mode)
+					CGDisplayModeRelease(mode);
+				if (inPlace)
+					return 0;
+			}
+			CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+		}
+		fprintf(stderr, "display %u: %s %dx%d pixels, %d points wide; offered: %s\n", display,
+		        chose ? "did not show" : "no mode of", width, height, pointsWide,
+		        mrdp_display_modes(display).UTF8String);
+		return 1;
+	}
+}
+
+// Runs the mode helper; YES once the mode is in place.
+static BOOL choose_mode_elsewhere(CGDirectDisplayID display, int width, int height, int pointsWide)
+{
+	if (!g_modeHelper[0])
+		return NO;
+	char displayText[16], w[16], h[16], pw[16];
+	snprintf(displayText, sizeof(displayText), "%u", display);
+	snprintf(w, sizeof(w), "%d", width);
+	snprintf(h, sizeof(h), "%d", height);
+	snprintf(pw, sizeof(pw), "%d", pointsWide);
+	char *const args[] = { g_modeHelper, "--choose-display-mode", displayText, w, h, pw, NULL };
+	pid_t pid = 0;
+	if (posix_spawn(&pid, g_modeHelper, NULL, NULL, args, environ) != 0)
+	{
+		MRDP_ERR("could not run %s to pick the display mode", g_modeHelper);
+		return NO;
+	}
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+	return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
 @implementation MRDPVirtualDisplay
@@ -240,7 +353,8 @@ NSString *mrdp_display_modes(CGDirectDisplayID display)
 	CFAbsoluteTime deadline = begin + 2.0;
 	BOOL appeared = NO;
 	const int pointsWide = hiDPI ? width / 2 : width;
-	BOOL chose = NO;
+	int chose = 0; // 1: picked here, 2: by the helper
+	BOOL helperTried = NO;
 	CFAbsoluteTime lastListed = begin;
 	int pw = 0, ph = 0;
 	for (;;)
@@ -292,7 +406,30 @@ NSString *mrdp_display_modes(CGDirectDisplayID display)
 		if (CFAbsoluteTimeGetCurrent() > deadline)
 			break;
 		if (hiDPI && !chose)
-			chose = [self chooseModeWithPixelWidth:width height:height pointsWide:pointsWide];
+		{
+			if (choose_mode(_displayID, width, height, pointsWide, kCGConfigureForAppOnly))
+				chose = 1;
+			else if (!helperTried && mrdp_display_mode_count(_displayID) == 0)
+			{
+				helperTried = YES;
+				if (choose_mode_elsewhere(_displayID, width, height, pointsWide))
+				{
+					chose = 2;
+					deadline = CFAbsoluteTimeGetCurrent() + 1.0;
+					MRDP_INFO("virtual display %u: a helper picked the %dx%d HiDPI mode", _displayID,
+					          width, height);
+				}
+			}
+		}
+		// A display whose modes this process can't see shows its size in
+		// points only; the helper saw the pixels.
+		if (chose == 2 && (int)CGDisplayPixelsWide(_displayID) == pointsWide &&
+		    (int)CGDisplayPixelsHigh(_displayID) == height / 2)
+		{
+			pw = width;
+			ph = height;
+			break;
+		}
 		// On the main thread, let the run loop take CoreGraphics' notices,
 		// which is how this process learns the new size.
 		if (![NSThread isMainThread] ||
@@ -310,33 +447,6 @@ NSString *mrdp_display_modes(CGDirectDisplayID display)
 	}
 	_up = YES;
 	return YES;
-}
-
-// Picks the display mode with that pixel size and that width in points.
-- (BOOL)chooseModeWithPixelWidth:(int)width height:(int)height pointsWide:(int)pointsWide
-{
-	NSDictionary *options = @{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes : @YES};
-	CFArrayRef modes = CGDisplayCopyAllDisplayModes(_displayID, (__bridge CFDictionaryRef)options);
-	if (!modes)
-		return NO;
-	BOOL ok = NO;
-	for (CFIndex i = 0; i < CFArrayGetCount(modes) && !ok; i++)
-	{
-		CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
-		if ((int)CGDisplayModeGetPixelWidth(mode) == width &&
-		    (int)CGDisplayModeGetPixelHeight(mode) == height &&
-		    (int)CGDisplayModeGetWidth(mode) == pointsWide)
-		{
-			CGDisplayConfigRef config = NULL;
-			if (CGBeginDisplayConfiguration(&config) == kCGErrorSuccess)
-			{
-				CGConfigureDisplayWithDisplayMode(config, _displayID, mode, NULL);
-				ok = CGCompleteDisplayConfiguration(config, kCGConfigureForAppOnly) == kCGErrorSuccess;
-			}
-		}
-	}
-	CFRelease(modes);
-	return ok;
 }
 
 - (BOOL)mirrorOtherDisplays

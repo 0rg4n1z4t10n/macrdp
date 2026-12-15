@@ -45,3 +45,11 @@
 // The display modes macOS offers for a display, HiDPI ones included, as
 // text for the log.
 NSString *mrdp_display_modes(CGDirectDisplayID display);
+
+// The program to run as `program --choose-display-mode ID W H POINTS` when
+// this process can't pick a HiDPI mode itself (after ScreenCaptureKit).
+void mrdp_vdisplay_set_mode_helper(const char *executable);
+
+// Call first in main: when the arguments are --choose-display-mode ...,
+// picks that mode and returns the exit status; otherwise returns -1.
+int mrdp_choose_display_mode_main(int argc, char **argv);

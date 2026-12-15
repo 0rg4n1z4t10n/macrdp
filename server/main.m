@@ -1,5 +1,6 @@
 // macrdp: RDP server for macOS.
 
+#include <mach-o/dyld.h>
 #import <Foundation/Foundation.h>
 
 #include <getopt.h>
@@ -25,6 +26,7 @@
 #include "input.h"
 #include "log.h"
 #include "peer.h"
+#import "vdisplay.h"
 
 extern char** environ;
 
@@ -213,6 +215,16 @@ static void* listener_thread(void* arg)
 
 int main(int argc, char* argv[])
 {
+	// A copy of this program run to pick a HiDPI mode (see vdisplay.m).
+	const int chooseStatus = mrdp_choose_display_mode_main(argc, argv);
+	if (chooseStatus >= 0)
+		return chooseStatus;
+	{
+		char exePath[4096];
+		uint32_t size = sizeof(exePath);
+		if (_NSGetExecutablePath(exePath, &size) == 0)
+			mrdp_vdisplay_set_mode_helper(exePath);
+	}
 	@autoreleasepool
 	{
 		long port = 3389;

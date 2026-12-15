@@ -9,6 +9,7 @@
 //   --capture-first  capture the main display before making it
 //   --thread         make it from a thread other than the main one
 //   --verbose        debug messages
+#include <mach-o/dyld.h>
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
@@ -105,6 +106,16 @@ static void* create_on_thread(void* out)
 
 int main(int argc, char** argv)
 {
+	// A copy of this program run to pick a HiDPI mode (see vdisplay.m).
+	const int chooseStatus = mrdp_choose_display_mode_main(argc, argv);
+	if (chooseStatus >= 0)
+		return chooseStatus;
+	{
+		char exePath[4096];
+		uint32_t size = sizeof(exePath);
+		if (_NSGetExecutablePath(exePath, &size) == 0)
+			mrdp_vdisplay_set_mode_helper(exePath);
+	}
 	@autoreleasepool
 	{
 		BOOL quick = NO, appkit = NO, captureFirst = NO, thread = NO;
@@ -212,8 +223,15 @@ int main(int argc, char** argv)
 			failures += check(capture_once(vd.displayID, &w, &h), "capture HiDPI while mirrored");
 		list_displays("mirrored, HiDPI");
 
+		t = now_ms();
+		[vd invalidate];
+		vd = nil;
+		printf("vdisplayprobe: removing took %.0f ms\n", now_ms() - t);
+		usleep(1000000);
+		list_displays("after");
+
 		// What the server does for a new session: a new display asked for
-		// HiDPI straight away.
+		// HiDPI straight away, once the other one is gone.
 		t = now_ms();
 		MRDPVirtualDisplay* fresh = [[MRDPVirtualDisplay alloc] initWithWidth:2560
 		                                                               height:1600
@@ -224,12 +242,6 @@ int main(int argc, char** argv)
 		failures += check(fresh && fresh.hiDPI, "new display at HiDPI");
 		[fresh invalidate];
 
-		t = now_ms();
-		[vd invalidate];
-		vd = nil;
-		printf("vdisplayprobe: removing took %.0f ms\n", now_ms() - t);
-		usleep(1000000);
-		list_displays("after");
 		printf("vdisplayprobe: %d failure(s)\n", failures);
 		return failures ? 1 : 0;
 	}
