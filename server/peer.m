@@ -138,6 +138,7 @@ typedef struct
 
 	// Statistics, peer thread only.
 	uint64_t statsStartNs;
+	uint64_t pipelineStartNs; // encode queue: when the pipeline last started
 	uint32_t statsFrames;
 	uint32_t statsKeyframes;
 	uint64_t statsBytes;
@@ -473,6 +474,7 @@ static BOOL start_pipeline(MRDPSession* s)
 	s->outstanding = 0;
 	s->unsent = 0;
 	s->lastAckNs = mrdp_now_ns(); // the wait for the first one starts now
+	s->pipelineStartNs = s->lastAckNs;
 	s->needKeyframe = YES;
 
 	if (![capture start])
@@ -710,13 +712,14 @@ static void log_stats(MRDPSession* s, uint64_t now)
 	// Since the session started.
 	{
 		__block uint64_t captured = 0, skipped = 0, standard = 0, fine = 0, encodeNs = 0;
-		__block uint64_t stalls = 0;
+		__block uint64_t stalls = 0, pipelineStart = 0;
 		__block int outstanding = 0, unsent = 0;
 		__block BOOL rfx = NO, flow = NO, paused = NO, pendingFrame = NO, hasEncoder = NO;
 		dispatch_sync(s->encodeQueue, ^{
 			captured = s->captured;
 			skipped = s->skipped;
 			stalls = s->stalls;
+			pipelineStart = s->pipelineStartNs;
 			outstanding = s->outstanding;
 			unsent = s->unsent;
 			flow = s->flowControl;
@@ -734,7 +737,10 @@ static void log_stats(MRDPSession* s, uint64_t now)
 		});
 		// The screen changed, yet nothing went to the client: say why, so a
 		// frozen picture shows in the log.
-		if (s->statsFrames == 0 && captured > s->capturedLogged && !paused)
+		// A resize stops the pipeline for a while; only a pipeline that ran
+		// the whole time counts.
+		if (s->statsFrames == 0 && captured > s->capturedLogged && !paused &&
+		    pipelineStart <= s->statsStartNs)
 			MRDP_ERR("the screen changed %llu times but no frame was sent in %.0f s: %d frames "
 			         "being encoded or sent, %d unacknowledged, waiting for acknowledgements %s, "
 			         "a frame %s, encoder %s",
