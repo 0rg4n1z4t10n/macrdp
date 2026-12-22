@@ -507,7 +507,7 @@ jobs:
           kill $pid || true
           sleep 1
           grep -v "dyld\[" out/app-cli.log | head -20
-          if grep "dyld\[" out/app-cli.log | grep -E "/(opt/homebrew|usr/local|Users)/"; then
+          if grep "dyld\[" out/app-cli.log | grep -E "/(opt/homebrew|usr/local)/|/freerdp-udp/"; then
             echo "::error::the app loaded libraries from Homebrew"; rc=1
           fi
           grep -q "logged in" out/app-cli.log || { echo "::error::no sign-in with the app's own libraries"; rc=1; }

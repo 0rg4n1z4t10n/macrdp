@@ -56,7 +56,7 @@ dylibbundler -of -b -cd \
 
 # Nothing may still point into Homebrew or the FreeRDP built for CI.
 left=$( (otool -L "$app/Contents/MacOS/macrdp"; find "$app/Contents/Frameworks" -name '*.dylib' -exec otool -L {} \;) \
-	| grep -E '/(opt/homebrew|usr/local|Users)/' || true)
+	| grep -E '/(opt/homebrew|usr/local)/|/freerdp-udp/' || true)
 if [ -n "$left" ]; then
 	echo "error: libraries still point into Homebrew:" >&2
 	echo "$left" >&2
