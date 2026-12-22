@@ -38,17 +38,21 @@ notarized, so the first launch needs System Settings > Privacy & Security > Open
   follows the window when it is resized (RDP display control, `/dynamic-resolution` in FreeRDP).
 - Optional Network Level Authentication (`--nla`, with `--auth password` for now): the password
   is checked before a session starts, and clients that offer only TLS are turned away.
+- Optional RDP over UDP (MS-RDPEUDP), as Windows' own server uses on a LAN: `--set transport=udp`
+  or Picture and Speed > Network Transport. Experimental; the session stays on TCP if UDP fails.
+  CI builds FreeRDP 3.35 with UDP for this ([tools/build-freerdp.sh](tools/build-freerdp.sh)).
 
 Not yet: multiple monitors, NLA with the Mac account's own password, files on the clipboard,
 HiDPI on the virtual display (the CI virtual machines offer no HiDPI modes, so it is untested).
 
 ## Build
 
-Needs macOS 14 or later, Xcode command line tools, CMake and Homebrew's FreeRDP 3.
+Needs macOS 14 or later, Xcode command line tools, CMake and FreeRDP 3.35 built with UDP.
 
 ```sh
-brew install cmake freerdp
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+brew install cmake pkgconf openssl@3 ffmpeg
+tools/build-freerdp.sh ~/freerdp-udp   # FreeRDP 3.35 with UDP
+PKG_CONFIG_PATH=~/freerdp-udp/lib/pkgconfig cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
@@ -109,6 +113,13 @@ In CI a resize takes about 2 to 3.5 s, most of it macOS changing the mirror set.
   list of displays has the new size sooner.
 
 `tools/vdisplayprobe.m` creates, resizes, captures and mirrors a virtual display and times each step.
+
+## Research
+
+`.github/workflows/research.yml` reads how Apple's own fast paths (Screen Sharing's High
+Performance mode, Sidecar, iPhone Mirroring, CoreDevice) are built on GitHub's macOS 15, 26 and 27
+runners, and benchmarks H.264 against HEVC (`tools/vtbench.m`, also in the app's menu as
+Test the Video Encoder). Read only; findings are in the job log.
 
 ## Tests
 

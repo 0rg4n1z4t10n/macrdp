@@ -14,7 +14,12 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
-**What's new in 0.0.8:**
+**What's new in 0.0.9:**
+- **Network Transport (Experimental)** in the Picture and Speed menu. UDP sends the picture over RDP's own UDP transport, the way Windows' RDP server does on a local network, when the client offers it; if UDP can't start, the session stays on TCP. The log says "UDP transport: ready" when the picture moves to UDP, and reports the round trip. It is off (TCP only) by default until it has been tried with Windows App.
+- **Test the Video Encoder** in the menu: about a minute of H.264 and HEVC encoding on this Mac's own video encoder, with the timings written to the log. GitHub's test Macs are virtual and can't measure this.
+- macrdp now ships with FreeRDP 3.35.0, built with UDP support, instead of Homebrew's build.
+
+**In 0.0.8:**
 - A Picture and Speed menu, so you can try every setting that changes latency, sharpness or frame rate yourself, without a new build. Each change applies to the next connection, and the log lists the settings at the start of every session.
   - **Retina:** off draws the resized Mac screen at 1x, as 0.0.6 did. Less work for the Mac; softer on the Mac's own screen.
   - **Picture size:** Automatic, the client's size, or twice the client's size (sharp text on any client that stretches the picture, when Retina is on).
