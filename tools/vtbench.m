@@ -269,8 +269,12 @@ static void run_config(const Config *c, int baseW, int baseH, int nframes, BOOL 
 	VTCompressionSessionCompleteFrames(s, kCMTimeInvalid);
 	dispatch_semaphore_wait(run.done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
 
+	// The low-latency encoder doesn't say whether it runs on the hardware.
 	CFBooleanRef hwUsed = NULL;
-	VTSessionCopyProperty(s, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, NULL, &hwUsed);
+	if (VTSessionCopyProperty(s, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder, NULL,
+	                          &hwUsed) != noErr)
+		hwUsed = NULL;
+	const char* hw = !hwUsed ? "?" : hwUsed == kCFBooleanTrue ? "yes" : "no";
 	VTCompressionSessionInvalidate(s);
 	CFRelease(s);
 
@@ -291,7 +295,7 @@ static void run_config(const Config *c, int baseW, int baseH, int nframes, BOOL 
 	} else {
 		printf("%-13s %4dx%-4d  %s  hw=%s  encode ms: median %.1f  p95 %.1f  max %.1f  "
 		       "keyframe %zu KB  moving %.0f KB/frame  still %.1f KB/frame  dropped=%s%s  (%s)\n",
-		       c->name, w, h, chroma, hwUsed == kCFBooleanTrue ? "yes" : "no", lat[m / 2], lat[m * 95 / 100],
+		       c->name, w, h, chroma, hw, lat[m / 2], lat[m * 95 / 100],
 		       lat[m - 1], run.bytes[0] / 1024, bytesMoving / 1024 / (moving > 1 ? moving - 1 : 1),
 		       bytesStill / 1024 / (run.n - moving > 0 ? run.n - moving : 1), run.dropped ? "yes" : "no",
 		       profileStatus != noErr ? "  4:4:4 profile refused" : "", c->what);

@@ -35,6 +35,10 @@ jobs:
           perl -e 'alarm 600; exec @ARGV' bin/vtbench --properties 2>&1 | tee out/50-vtbench-1080p.txt
           perl -e 'alarm 600; exec @ARGV' bin/vtbench --width 1280 --height 720 \
             --only h264-ll,hevc-ll 2>&1 | tee out/51-vtbench-720p.txt
+      - name: Print the findings
+        if: always()
+        # Also in the log, for readers that can't download artifacts.
+        run: for f in out/[0-4]*.txt; do echo "===== $f"; cat "$f"; done
       - name: Summary
         if: always()
         run: |
