@@ -52,10 +52,19 @@ int main(int argc, char **argv) {
 			return 1;
 		}
 		const struct mach_header_64 *hdr = NULL;
+		// Frameworks load under their versioned path (.../Versions/A/Name).
+		const char *base = strrchr(path, '/');
+		base = base ? base + 1 : path;
+		char bundle[512];
+		snprintf(bundle, sizeof bundle, "/%s.framework/", base);
+		const char *imageName = path;
 		for (uint32_t i = 0; i < _dyld_image_count(); i++) {
 			const char *name = _dyld_get_image_name(i);
-			if (name && strcmp(name, path) == 0) {
+			if (!name) continue;
+			const char *nb = strrchr(name, '/');
+			if (strcmp(name, path) == 0 || (strstr(name, bundle) && nb && strcmp(nb + 1, base) == 0)) {
 				hdr = (const struct mach_header_64 *)_dyld_get_image_header(i);
+				imageName = name;
 				break;
 			}
 		}
@@ -73,7 +82,7 @@ int main(int argc, char **argv) {
 			scan_section(hdr, "__TEXT", "__objc_methname", &re, seen, "sel");
 		if (all || strcmp(mode, "classes") == 0) {
 			unsigned int count = 0;
-			const char **names = objc_copyClassNamesForImage(path, &count);
+			const char **names = objc_copyClassNamesForImage(imageName, &count);
 			for (unsigned int i = 0; i < count; i++)
 				if (regexec(&re, names[i], 0, NULL, 0) == 0) printf("class %s\n", names[i]);
 			free(names);

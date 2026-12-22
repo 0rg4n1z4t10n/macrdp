@@ -36,7 +36,7 @@ dump_binary() {
 	otool -L "$f" 2>/dev/null | tail -n +2 | awk '{print "  " $1}' | sort -u
 	echo "-- imported functions and data (capture, encode, input, network)"
 	{ dyld_info -imports "$f" 2>/dev/null || nm -u "$f" 2>/dev/null; } |
-		grep -E "$capture_re|$vt_re|$input_re|$net_re" | awk '{print "  " $NF}' | sort -u | head -300
+		grep -oE '_[A-Za-z_][A-Za-z0-9_$]*' | grep -E "$capture_re|$vt_re|$input_re|$net_re" | sed 's/^/  /' | sort -u | head -300
 	echo "-- strings (capture, encode, input, network)"
 	strings -a "$f" 2>/dev/null | grep -E "$capture_re|$vt_re|$input_re|$net_re" | sort -u | head -300 | sed 's/^/  /'
 	strings -a "$f" > "$out/strings-$name.txt" 2>/dev/null
@@ -48,8 +48,8 @@ dump_library() {
 	echo "-- linked libraries"
 	dyld_info -linked_dylibs "$lib" 2>/dev/null | tail -n +2 | sed 's/^/ /' | head -80
 	echo "-- imported functions and data (capture, encode, input, network)"
-	dyld_info -imports "$lib" 2>/dev/null | grep -E "$capture_re|$vt_re|$input_re|$net_re" |
-		awk '{print "  " $NF}' | sort -u | head -300
+	dyld_info -imports "$lib" 2>/dev/null | grep -oE '_[A-Za-z_][A-Za-z0-9_$]*' |
+		grep -E "$capture_re|$vt_re|$input_re|$net_re" | sed 's/^/  /' | sort -u | head -300
 	echo "-- classes"
 	"$scan" "$lib" '.' classes 2>&1 | head -200 | sed 's/^/  /'
 	echo "-- strings and selectors (capture, encode, input, network)"
