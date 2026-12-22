@@ -26,12 +26,16 @@ jobs:
         run: |
           mkdir -p bin
           clang -fobjc-arc -O2 -o bin/imagescan tools/research/imagescan.m -framework Foundation
+          clang -fobjc-arc -O2 -o bin/movedrects tools/research/movedrects.m -framework AppKit \
+            -framework CoreGraphics -framework IOSurface
           clang -fobjc-arc -O2 -o bin/vtbench tools/vtbench.m -framework Foundation -framework CoreMedia \
             -framework CoreVideo -framework CoreText -framework CoreGraphics -framework VideoToolbox
       - name: Read Apple's binaries
         run: tools/research/apple-paths.sh out bin/imagescan
       - name: Xcode's developer disk image for macOS (CoreDevice with a Mac as the device)
         run: sudo tools/research/macos-ddi.sh 2>&1 | tee out/45-macos-ddi.txt
+      - name: Is scrolling reported as a move?
+        run: perl -e 'alarm 60; exec @ARGV' bin/movedrects 5 2>&1 | tee out/46-movedrects.txt
       - name: Video encoders
         run: |
           perl -e 'alarm 600; exec @ARGV' bin/vtbench --properties 2>&1 | tee out/50-vtbench-1080p.txt
