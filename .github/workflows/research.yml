@@ -30,6 +30,8 @@ jobs:
             -framework CoreVideo -framework CoreText -framework CoreGraphics -framework VideoToolbox
       - name: Read Apple's binaries
         run: tools/research/apple-paths.sh out bin/imagescan
+      - name: Xcode's developer disk image for macOS (CoreDevice with a Mac as the device)
+        run: sudo tools/research/macos-ddi.sh 2>&1 | tee out/45-macos-ddi.txt
       - name: Video encoders
         run: |
           perl -e 'alarm 600; exec @ARGV' bin/vtbench --properties 2>&1 | tee out/50-vtbench-1080p.txt
