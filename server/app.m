@@ -109,6 +109,7 @@ static NSArray<NSString*>* addresses(void)
 @property(nonatomic) long port;
 @property(nonatomic) BOOL listening;
 @property(nonatomic, strong) NSStatusItem* item;
+@property(nonatomic) BOOL benchRunning;
 @end
 
 @implementation MRDPAppDelegate
@@ -246,6 +247,12 @@ static NSArray<NSString*>* addresses(void)
 		[self add:menu title:@"Screen Recording: on" action:NULL];
 	if (input)
 		[self add:menu title:@"Accessibility: on" action:NULL];
+	NSMenuItem* bench = [self add:menu
+	                        title:self.benchRunning ? @"Testing the Video Encoder\u2026"
+	                                                : @"Test the Video Encoder"
+	                       action:self.benchRunning ? NULL : @selector(testEncoder:)];
+	bench.toolTip = @"Times H.264 and HEVC on this Mac's video encoder for about a minute and "
+	                @"writes the results to the log. Best run with no one connected.";
 	[self add:menu title:@"Show Log" action:@selector(showLog:)];
 	[menu addItem:NSMenuItem.separatorItem];
 	NSMenuItem* quit = [menu addItemWithTitle:@"Quit macrdp" action:@selector(terminate:) keyEquivalent:@"q"];
@@ -385,6 +392,42 @@ static NSArray<NSString*>* addresses(void)
 	task.arguments = @[ @"-c", @"sleep 1; /usr/bin/open \"$0\"", app ];
 	[task launchAndReturnError:nil];
 	[NSApp terminate:nil];
+}
+
+// Runs vtbench, shipped beside macrdp, and appends what it prints to the log:
+// the encoder numbers GitHub's virtual Macs can't give.
+- (void)testEncoder:(id)sender
+{
+	NSString* tool = [NSBundle.mainBundle.executablePath.stringByDeletingLastPathComponent
+	    stringByAppendingPathComponent:@"vtbench"];
+	if (![NSFileManager.defaultManager isExecutableFileAtPath:tool])
+	{
+		MRDP_ERR("the encoder test is missing from the app (%s)", tool.UTF8String);
+		return;
+	}
+	NSFileHandle* log = [NSFileHandle fileHandleForWritingAtPath:log_path()];
+	if (!log)
+		return;
+	[log seekToEndOfFile];
+	MRDP_INFO("encoder test started");
+	NSTask* task = [NSTask new];
+	task.executableURL = [NSURL fileURLWithPath:tool];
+	task.arguments = @[];
+	task.standardOutput = log;
+	task.standardError = log;
+	self.benchRunning = YES;
+	task.terminationHandler = ^(NSTask* t) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			self.benchRunning = NO;
+			MRDP_INFO("encoder test finished (exit %d)", t.terminationStatus);
+		});
+	};
+	NSError* error = nil;
+	if (![task launchAndReturnError:&error])
+	{
+		self.benchRunning = NO;
+		MRDP_ERR("could not start the encoder test: %s", error.localizedDescription.UTF8String);
+	}
 }
 
 - (void)showLog:(id)sender

@@ -102,3 +102,16 @@ target_link_libraries(vdisplayprobe PRIVATE
   "-framework CoreGraphics"
   "-framework ScreenCaptureKit"
 )
+
+# What this Mac's video encoders do: H.264 against HEVC, low latency or not.
+# Shipped in the app, behind the menu's Test the Video Encoder.
+add_executable(vtbench tools/vtbench.m)
+target_compile_options(vtbench PRIVATE -fobjc-arc -Wall -Wno-unused-parameter)
+target_link_libraries(vtbench PRIVATE
+  "-framework Foundation"
+  "-framework CoreGraphics"
+  "-framework CoreText"
+  "-framework CoreMedia"
+  "-framework CoreVideo"
+  "-framework VideoToolbox"
+)

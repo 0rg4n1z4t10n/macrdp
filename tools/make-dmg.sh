@@ -17,6 +17,8 @@ app="$out/macrdp.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks/ossl-modules" "$app/Contents/Resources"
 cp "$root/build/macrdp" "$app/Contents/MacOS/macrdp"
+# The encoder test behind the menu (system frameworks only).
+cp "$root/build/vtbench" "$app/Contents/MacOS/vtbench"
 
 minos=$(vtool -show-build "$app/Contents/MacOS/macrdp" | awk '/minos/ {print $2; exit}')
 cat > "$app/Contents/Info.plist" <<EOF
@@ -63,6 +65,7 @@ fi
 
 # Ad hoc signature: the libraries first, then the app.
 find "$app/Contents/Frameworks" -name '*.dylib' -exec codesign --force --sign - {} \;
+codesign --force --sign - "$app/Contents/MacOS/vtbench"
 codesign --force --sign - --identifier io.github.t0rr3sp3dr0.macrdp "$app"
 codesign --verify --strict --verbose=2 "$app"
 

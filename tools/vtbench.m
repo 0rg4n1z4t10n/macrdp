@@ -309,6 +309,7 @@ static void run_config(const Config *c, int baseW, int baseH, int nframes, BOOL 
 
 int main(int argc, char **argv) {
 	@autoreleasepool {
+		setvbuf(stdout, NULL, _IOLBF, 0);
 		int w = 1920, h = 1080, nframes = 240;
 		NSSet *only = nil;
 		BOOL props = NO;

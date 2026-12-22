@@ -71,6 +71,8 @@ jobs:
         run: perl -e 'alarm 120; exec @ARGV' ./build/vdisplayprobe
       - name: AVC444 encoding probe
         run: perl -e 'alarm 120; exec @ARGV' ./build/avc444probe
+      - name: Video encoder test (the menu's Test the Video Encoder)
+        run: perl -e 'alarm 300; exec @ARGV' ./build/vtbench --frames 120
       - name: Connect a client
         env:
           MACRDP_PASSWORD: ci-secret
