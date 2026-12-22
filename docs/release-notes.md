@@ -10,7 +10,7 @@ mouse, the pointer's shape, clipboard text and sound.
 macOS first refuses to open it: click Done, then System Settings > Privacy &
 Security > Open Anyway. It then asks for Screen & System Audio Recording and
 Accessibility; turn macrdp on for both. Step by step:
-[docs/testing-on-a-mac.md](https://github.com/t0rr3sp3dr0/macrdp/blob/master/docs/testing-on-a-mac.md).
+[docs/testing-on-a-mac.md](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/testing-on-a-mac.md).
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 

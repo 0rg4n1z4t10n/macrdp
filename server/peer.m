@@ -37,6 +37,10 @@
 #include <freerdp/server/disp.h>
 #include <freerdp/server/rdpgfx.h>
 #include <freerdp/settings.h>
+#include <freerdp/config.h> // WITH_RDPEUDP_SERVER: this FreeRDP can carry RDP over UDP
+#if defined(WITH_RDPEUDP_SERVER)
+#include <freerdp/server/udp.h>
+#endif
 #include <winpr/synch.h>
 
 #import "audio.h"
@@ -138,6 +142,9 @@ typedef struct
 	uint64_t lastClientMouseNs;
 	uint32_t pointerX; // where the client's pointer is, as far as we know
 	uint32_t pointerY;
+	// RDP over UDP (MS-RDPEUDP), when this FreeRDP has it and the setting asks for it.
+	_Atomic(int) udpState; // FreeRDP_UdpLinkState; set on the peer thread
+	uint32_t udpRttMs;
 
 	// Statistics, peer thread only.
 	uint64_t statsStartNs;
@@ -809,6 +816,10 @@ static void log_stats(MRDPSession* s, uint64_t now)
 		if (s->avc444)
 			MRDP_INFO("AVC444 colour conversion %.2f ms per frame",
 			          (double)s->statsConvertNs / n / 1e6);
+#if defined(WITH_RDPEUDP_SERVER)
+		if (s->udpState == FREERDP_UDP_LINK_READY)
+			MRDP_INFO("over UDP, round trip %u ms", s->udpRttMs);
+#endif
 	}
 	const uint64_t refreshes = s->refreshes;
 	if (refreshes != s->refreshesLogged)
@@ -2073,6 +2084,44 @@ static BOOL on_suppress_output(rdpContext* context, BYTE allow, const RECTANGLE_
 
 // ---------------------------------------------------------------------------
 
+#if defined(WITH_RDPEUDP_SERVER)
+// Called on the peer thread while FreeRDP checks the connection.
+static void on_udp_link(void* custom, FreeRDP_UdpLinkState state)
+{
+	MRDPSession* s = (__bridge MRDPSession*)custom;
+	static const char* names[] = { "not available, staying on TCP", "offered to the client",
+		                           "client answered", "client verified",
+		                           "ready: the picture now goes over UDP" };
+	MRDP_INFO("UDP transport: %s", state <= FREERDP_UDP_LINK_READY ? names[state] : "unknown");
+	s->udpState = (int)state;
+	(void)SetEvent(s->frameEvent);
+}
+
+static void on_udp_unblocked(void* custom)
+{
+	MRDPSession* s = (__bridge MRDPSession*)custom;
+	(void)SetEvent(s->frameEvent);
+}
+#endif
+
+// TRUE while the UDP tunnel holds more than the link carries: frames wait.
+static BOOL udp_write_blocked(freerdp_peer* client, MRDPSession* s)
+{
+#if defined(WITH_RDPEUDP_SERVER)
+	if (s->udpState != FREERDP_UDP_LINK_READY)
+		return FALSE;
+	FreeRDP_UdpSendState state = { .size = sizeof(state) };
+	if (!freerdp_peer_get_udp_send_state(client, &state))
+		return FALSE;
+	s->udpRttMs = state.rttMs;
+	return state.writeBlocked;
+#else
+	(void)client;
+	(void)s;
+	return FALSE;
+#endif
+}
+
 static BOOL configure(freerdp_peer* client, MRDPSession* s)
 {
 	rdpSettings* settings = client->context->settings;
@@ -2135,6 +2184,27 @@ static BOOL configure(freerdp_peer* client, MRDPSession* s)
 	if (s->config.samFile &&
 	    !freerdp_settings_set_string(settings, FreeRDP_NtlmSamFile, s->config.samFile))
 		return FALSE;
+
+	// RDP over UDP: the server offers a reliable UDP tunnel and, once the
+	// client takes it, moves the channels (the picture among them) onto it.
+	const BOOL udp = s->config.transport == MRDP_TRANSPORT_UDP;
+#if defined(WITH_RDPEUDP_SERVER)
+	if (!freerdp_settings_set_bool(settings, FreeRDP_SupportMultitransport, udp) ||
+	    !freerdp_settings_set_uint32(settings, FreeRDP_MultitransportFlags,
+	                                 udp ? (TRANSPORT_TYPE_UDP_FECR | SOFTSYNC_TCP_TO_UDP) : 0))
+		return FALSE;
+	if (udp)
+	{
+		const FreeRDP_UdpPeerCallbacks callbacks = { .size = sizeof(callbacks),
+			                                         .LinkChanged = on_udp_link,
+			                                         .WriteUnblocked = on_udp_unblocked };
+		if (!freerdp_peer_set_udp_callbacks(client, &callbacks, (__bridge void*)s))
+			MRDP_ERR("could not watch the UDP transport");
+	}
+#else
+	if (udp)
+		MRDP_INFO("this build of macrdp has no UDP transport; using TCP");
+#endif
 
 	client->Logon = on_logon;
 	client->PostConnect = on_post_connect;
@@ -2326,7 +2396,9 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 
 			if (!follow_layout(s))
 				break;
-			if (!send_encoded_frames(s))
+			// On UDP, encoded frames wait while the tunnel is full; the
+			// in-flight limit stops new ones meanwhile, as on TCP.
+			if (!udp_write_blocked(client, s) && !send_encoded_frames(s))
 				break;
 			if (!send_cursor(s))
 				break;

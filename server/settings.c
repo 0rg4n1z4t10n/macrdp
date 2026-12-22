@@ -79,6 +79,12 @@ const mrdp_setting mrdp_settings[] = {
 	  CHOICES({ 0, "auto", "Automatic" }, { 10000, "10000", "10 Mbit/s" },
 	          { 20000, "20000", "20 Mbit/s" }, { 50000, "50000", "50 Mbit/s" },
 	          { 100000, "100000", "100 Mbit/s" }) },
+	{ "transport", "Network Transport (Experimental)",
+	  "UDP carries the picture over RDP's own UDP transport, as Windows' RDP server does on a "
+	  "local network, when the client offers it; it stays on TCP if UDP fails to start.",
+	  offsetof(mrdp_config, transport), MRDP_TRANSPORT_TCP,
+	  CHOICES({ MRDP_TRANSPORT_TCP, "tcp", "TCP Only" },
+	          { MRDP_TRANSPORT_UDP, "udp", "UDP When the Client Offers It" }) },
 };
 
 const int mrdp_settings_count = (int)(sizeof(mrdp_settings) / sizeof(mrdp_settings[0]));

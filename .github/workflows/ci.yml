@@ -30,10 +30,22 @@ jobs:
           sw_vers
           xcodebuild -version
           swift --version
-      - name: Install FreeRDP
+      - name: Homebrew packages FreeRDP needs
+        id: deps
         run: |
-          brew install freerdp
-          ls "$(brew --prefix freerdp)/bin"
+          brew install cmake pkgconf openssl@3 ffmpeg
+          echo "key=$(brew list --versions openssl@3 ffmpeg | tr ' \n' '-_')" >> "$GITHUB_OUTPUT"
+      - name: FreeRDP with UDP, from the cache
+        id: freerdp-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/freerdp-udp
+          key: freerdp-${{ matrix.os }}-${{ hashFiles('tools/build-freerdp.sh') }}-${{ steps.deps.outputs.key }}
+      - name: Build FreeRDP with UDP
+        if: steps.freerdp-cache.outputs.cache-hit != 'true'
+        run: tools/build-freerdp.sh ~/freerdp-udp
+      - name: Use it
+        run: echo "PKG_CONFIG_PATH=$HOME/freerdp-udp/lib/pkgconfig" >> "$GITHUB_ENV"
       - name: Build probe
         run: swift build -c release
       - name: Build server
@@ -332,6 +344,32 @@ jobs:
           grep -q "graphics codec 0x000a" out/client-h264still.log || { echo "::error::H.264 sent no lossless still picture"; rc=1; }
           sips -s format png out/client-h264still.bmp --out out/client-h264still.png >/dev/null 2>&1 || true
           exit $rc
+      - name: H.264 over UDP
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          mkdir -p out
+          ./build/macrdp --port 3399 --auth password --no-audio --verbose \
+            --set transport=udp > out/server-udp.log 2>&1 &
+          echo $! > out/server-udp.pid
+          sleep 3
+          ./build/capturebench --animate-only 30 --shm /tmp/macrdp-latudp > out/animate-udp.log 2>&1 &
+          echo $! > out/animate-udp.pid
+          sleep 2
+          set +e
+          perl -e 'alarm 60; exec @ARGV' ./build/rdptest --seconds 20 --min-frames 1 \
+            --move-mouse --latency /tmp/macrdp-latudp --steady-updates 4 18 \
+            /v:127.0.0.1:3399 /u:runner /p:ci-secret /cert:ignore /sec:tls \
+            /multitransport:udp /gfx:avc420 /log-level:WARN > out/client-udp.log 2>&1
+          rc=$?
+          cat out/client-udp.log
+          set -e
+          kill "$(cat out/server-udp.pid)" "$(cat out/animate-udp.pid)" || true
+          sleep 2
+          echo "---- server log ----"
+          cat out/server-udp.log
+          grep -q "UDP transport: ready" out/server-udp.log || { echo "::error::the picture did not move to UDP"; rc=1; }
+          exit $rc
       - name: Virtual display variants
         continue-on-error: true
         run: |
@@ -421,8 +459,24 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Install FreeRDP and dylibbundler
-        run: brew install freerdp dylibbundler
+      - name: Homebrew packages FreeRDP needs
+        id: deps
+        run: |
+          brew install cmake pkgconf openssl@3 ffmpeg
+          echo "key=$(brew list --versions openssl@3 ffmpeg | tr ' \n' '-_')" >> "$GITHUB_OUTPUT"
+      - name: FreeRDP with UDP, from the cache
+        id: freerdp-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/freerdp-udp
+          key: freerdp-${{ 'macos-15' }}-${{ hashFiles('tools/build-freerdp.sh') }}-${{ steps.deps.outputs.key }}
+      - name: Build FreeRDP with UDP
+        if: steps.freerdp-cache.outputs.cache-hit != 'true'
+        run: tools/build-freerdp.sh ~/freerdp-udp
+      - name: Use it
+        run: echo "PKG_CONFIG_PATH=$HOME/freerdp-udp/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: dylibbundler
+        run: brew install dylibbundler
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -451,7 +505,7 @@ jobs:
           kill $pid || true
           sleep 1
           grep -v "dyld\[" out/app-cli.log | head -20
-          if grep "dyld\[" out/app-cli.log | grep -E "/(opt/homebrew|usr/local)/"; then
+          if grep "dyld\[" out/app-cli.log | grep -E "/(opt/homebrew|usr/local|Users)/"; then
             echo "::error::the app loaded libraries from Homebrew"; rc=1
           fi
           grep -q "logged in" out/app-cli.log || { echo "::error::no sign-in with the app's own libraries"; rc=1; }

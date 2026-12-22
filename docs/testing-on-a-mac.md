@@ -3,7 +3,7 @@
 CI runs on virtual Macs with the client and server on the same machine, so it
 cannot say whether macrdp feels like Windows RDP on a real network. This test can.
 Nothing needs building: download the app from the
-[Releases page](https://github.com/t0rr3sp3dr0/macrdp/releases).
+[Releases page](https://github.com/0rg4n1z4t10n/macrdp/releases).
 
 It needs a Mac with Apple silicon and macOS 15 or later.
 

@@ -36,6 +36,7 @@ typedef struct
 	int stillDelayMs;   // how long the screen must be still first
 	int motionDetail;   // mrdp_motion: RemoteFX detail while the screen moves
 	int maxUnsent;      // frames being encoded or waiting for the connection
+	int transport;      // mrdp_transport
 } mrdp_config;
 
 typedef enum
@@ -44,6 +45,12 @@ typedef enum
 	MRDP_SIZE_CLIENT = 1, // the client's size
 	MRDP_SIZE_DOUBLE = 2, // twice the client's size
 } mrdp_picture_size;
+
+typedef enum
+{
+	MRDP_TRANSPORT_TCP = 0, // TCP only
+	MRDP_TRANSPORT_UDP = 1, // offer RDP over UDP (MS-RDPEUDP), fall back to TCP
+} mrdp_transport;
 
 typedef enum
 {

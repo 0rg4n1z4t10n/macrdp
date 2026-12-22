@@ -10,7 +10,7 @@ for the protocol choice and architecture.
 
 ## Install
 
-Download the DMG from [Releases](https://github.com/t0rr3sp3dr0/macrdp/releases) and drag macrdp
+Download the DMG from [Releases](https://github.com/0rg4n1z4t10n/macrdp/releases) and drag macrdp
 to Applications (Apple silicon, macOS 15 or later). It runs as a menu bar app. The build is not
 notarized, so the first launch needs System Settings > Privacy & Security > Open Anyway;
 [docs/testing-on-a-mac.md](docs/testing-on-a-mac.md) walks through it and the permissions it asks for.
