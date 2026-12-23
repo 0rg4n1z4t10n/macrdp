@@ -200,6 +200,10 @@ struct ScreenView: View {
         #if os(macOS)
         .toolbar {
             ToolbarItem {
+                Button("Copy the Numbers") { model.copySummary() }
+                    .help("Copies the last minute's latency, frame rate and bit rate")
+            }
+            ToolbarItem {
                 Button("Disconnect") { model.disconnect() }
             }
         }

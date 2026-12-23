@@ -44,6 +44,9 @@ struct ScreenControls: View {
                     Button { PhoneScreenView.current?.sendEscape() } label: {
                         Text("esc").font(.system(size: 13, weight: .semibold))
                     }
+                    Button { model.copySummary() } label: {
+                        Image(systemName: "doc.on.clipboard")
+                    }
                     Button(role: .destructive) { model.disconnect() } label: {
                         Image(systemName: "xmark")
                     }

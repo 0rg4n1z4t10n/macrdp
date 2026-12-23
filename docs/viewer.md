@@ -1,0 +1,96 @@
+# macrdp Viewer, and comparing it with Windows App
+
+macrdp Viewer is a client written for macrdp alone, for iPhone, iPad and Mac.
+Where Windows App on iPhone gets RemoteFX Progressive over RDP, the viewer
+gets HEVC from the Mac's low-latency hardware encoder: in full colour (4:4:4)
+when the Mac's encoder and the device's decoder can, else HEVC 4:2:0, else
+H.264. It falls back by itself when a device can't decode 4:4:4 fast enough.
+
+## Install
+
+From the [release](https://github.com/0rg4n1z4t10n/macrdp/releases), next to
+the macrdp DMG:
+
+- **Mac:** `macrdp-viewer-VERSION.dmg`. Drag macrdp Viewer to Applications.
+  It is signed ad hoc, so the first launch needs System Settings > Privacy &
+  Security > Open Anyway.
+- **iPhone and iPad:** `macrdp-viewer-VERSION.ipa`, unsigned. Sign it with
+  your Apple Developer account, as you do your other apps, then install it.
+  The bundle identifier is `io.github.t0rr3sp3dr0.macrdp.viewer`; change it
+  if your signing needs one of your own.
+
+Update macrdp on the Mac being controlled to the same version: the viewer
+connects to macrdp's port 3399, beside RDP's 3389.
+
+## Use
+
+The viewer lists the Macs running macrdp nearby; pick one (or type an
+address), sign in with the Mac's user name and password, and connect.
+
+- **Mac:** the keyboard, mouse and trackpad work as on the Mac itself
+  (Command shortcuts go to the remote Mac; trackpad scrolling keeps its
+  momentum). The pointer is drawn locally, in the remote Mac's shape.
+- **iPhone and iPad:** the screen is a trackpad. Drag one finger to move the
+  pointer, tap to click, tap with two fingers to right-click, drag two
+  fingers to scroll, touch and hold then drag to drag. The buttons at the
+  bottom right show the keyboard, send Escape, copy the numbers, and
+  disconnect. An iPad's mouse or trackpad moves the pointer directly.
+
+The numbers at the top left (switch them off before connecting, under
+Picture) are for each second:
+
+- the latency from macrdp capturing a picture to the viewer decoding it,
+  median and 95th percentile, on the Mac's clock (synchronised with pings);
+- frames per second, bit rate, video format;
+- how that splits into encoding, the network and decoding, and the ping;
+- **clock**, when macrdp shows the latency clock: the latency from the Mac's
+  screen itself to the viewer, read from the picture (see below).
+
+Showing a picture takes up to one more screen refresh after decoding (about
+8 ms at 120 Hz, 17 ms at 60 Hz), on the viewer as on any client.
+
+## Comparing it with Windows App
+
+Everything below runs on the Mac being controlled (with macrdp) and the
+iPhone or Mac you connect from. Use the same network for both clients, and
+the same picture size if you can (Windows App's resolution settings).
+
+1. On the Mac being controlled, open macrdp's menu and choose
+   **Show the Latency Clock**. A window shows the time to the millisecond, a
+   green square that moves every 60th of a second, and a patch of one-pixel
+   red and blue lines. A strip of black and white squares appears at the
+   screen's top-left corner: it carries the same time for the viewer to read.
+2. **macrdp Viewer:** connect. The numbers show **clock: screen to here**,
+   the latency from the Mac's screen to decoded on the iPhone, measured on
+   every picture. Tap the clipboard button (Copy the Numbers on the Mac) to
+   copy the last minute's figures.
+3. **Both clients, the same way:** put the iPhone next to the Mac's screen,
+   both showing the clock window, and take photos (or a slow-motion video,
+   which gives many readings at once). In each photo, the Mac's time minus
+   the iPhone's time is the whole latency, glass to glass, including the
+   iPhone's own display. Take ten or so and use the median. Do this once
+   connected with Windows App and once with macrdp Viewer.
+4. **Frame rate:** in a slow-motion video, the green square should step
+   through every position; jumps of two or more mean skipped pictures.
+   macrdp's log (menu > Show Log) also has a line every few seconds per
+   session: `sent N fps` for Windows App, `viewer …: N fps captured, N sent`
+   for the viewer.
+5. **Picture quality:** look at text and the red and blue lines. With full
+   colour (macrdp Viewer's HEVC 4:4:4, or AVC444 for clients that take it)
+   the lines stay red and blue; with 4:2:0 they blend into purple.
+   Windows App on iPhone gets RemoteFX Progressive, which is full colour
+   once the screen is still and softer while it moves.
+
+Things that change the result: Wi-Fi versus Ethernet on the Mac being
+controlled, the picture size (Picture > Size in the viewer; Windows App's
+display settings), and frames per second (the viewer can ask for 120 on a
+120 Hz iPhone; the Mac's screen refresh caps what macrdp can capture).
+
+## What CI measures
+
+CI starts macrdp on GitHub's macOS virtual machines and runs `macrdp-bench`,
+the viewer without its window, on the same machine: it checks the picture,
+each video format, the pointer, a wrong password, and reading the latency
+clock, and prints the latency by timestamps and by pixels (a square that
+changes colour every 8 ms, drawn by `capturebench`). Those machines have no
+GPU of their own, so real hardware should do better.

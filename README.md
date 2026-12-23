@@ -8,6 +8,15 @@ Status: early. It works end to end in CI on GitHub's macOS runners (virtual mach
 it has not yet been measured on real hardware. See [docs/research.md](docs/research.md)
 for the protocol choice and architecture.
 
+## macrdp Viewer
+
+macrdp also has a client of its own for iPhone, iPad and Mac, built for speed: HEVC from the
+Mac's low-latency hardware encoder, in full colour (4:4:4) where the devices can, over its own
+protocol on port 3399. Each release has `macrdp-viewer-VERSION.dmg` for the Mac and
+`macrdp-viewer-VERSION.ipa` (unsigned) for iPhone and iPad. See [docs/viewer.md](docs/viewer.md),
+which also shows how to compare it with Windows App using macrdp's latency clock, and
+[docs/viewer-protocol.md](docs/viewer-protocol.md).
+
 ## Install
 
 Download the DMG from [Releases](https://github.com/0rg4n1z4t10n/macrdp/releases) and drag macrdp
@@ -85,6 +94,8 @@ Options:
 | `--no-audio` | do not play the Mac's sound on the client |
 | `--stats FILE` | append per-frame timings |
 | `--dump-frame FILE` | write the last picture captured as a BMP when a session ends (RemoteFX only; for tests) |
+| `--viewer-port N` | port for macrdp Viewer (default 3399; 0: off) |
+| `--latency-clock` | show the latency clock (as the menu's Show the Latency Clock) |
 | `--verbose` | debug logging |
 
 ## How AVC444 works here

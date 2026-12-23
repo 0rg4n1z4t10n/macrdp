@@ -67,6 +67,16 @@
 		[((frame % 30) == (uint64_t)i ? NSColor.systemGreenColor : [NSColor colorWithWhite:0.18 alpha:1]) setFill];
 		NSRectFill(NSMakeRect(i * cell + 1, 40, cell - 2, 18));
 	}
+	// Colour detail: one-pixel red and blue lines. A client that keeps full
+	// colour (4:4:4) shows them as lines; 4:2:0 blends them into purple.
+	const CGFloat px = 1.0 / MAX(self.window.backingScaleFactor, 1.0);
+	const NSRect stripes = NSMakeRect(self.bounds.size.width - 90, 170, 80, 40);
+	int column = 0;
+	for (CGFloat x = stripes.origin.x; x < NSMaxX(stripes); x += px, column++)
+	{
+		[(column % 2 ? NSColor.blueColor : NSColor.redColor) setFill];
+		NSRectFill(NSMakeRect(x, stripes.origin.y, px, stripes.size.height));
+	}
 	NSString* help = @"Photograph this window and the client's copy of it together: the difference is the latency.";
 	NSDictionary* small = @{
 		NSFontAttributeName : [NSFont systemFontOfSize:12],

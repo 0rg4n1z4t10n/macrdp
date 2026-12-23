@@ -7,6 +7,11 @@ import Foundation
 import Network
 import Security
 import SwiftUI
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 struct DiscoveredMac: Identifiable, Hashable {
     let name: String
@@ -64,6 +69,8 @@ final class ViewerModel: ObservableObject {
     @Published var remoteCursor = CGPoint.zero
 
     let renderer = FrameRenderer()
+    /// The last two minutes of statistics, a second each.
+    private(set) var history: [ViewerStats] = []
     private(set) var session: ViewerSession?
     private var browser: NWBrowser?
     private var lastTarget: (String, UInt16, Bool)?
@@ -112,15 +119,55 @@ final class ViewerModel: ObservableObject {
                 self.phase = message.map { .failed($0) } ?? .idle
             }
         }
-        s.onStats = { [weak self] st in self?.stats = st }
+        s.onStats = { [weak self] st in
+            guard let self else { return }
+            self.stats = st
+            self.history.append(st)
+            if self.history.count > 120 { self.history.removeFirst(self.history.count - 120) }
+        }
         s.onCursorShape = { [weak self] image, hot in
             self?.cursorImage = image
             self?.cursorHot = hot
         }
         s.onCursorPosition = { [weak self] p in self?.remoteCursor = p }
         session = s
+        history.removeAll()
         phase = .connecting
         s.start()
+    }
+
+    /// The last minute in a few lines, to paste somewhere.
+    func summary() -> String {
+        let last = Array(history.suffix(60))
+        guard !last.isEmpty else { return "macrdp Viewer: no numbers yet" }
+        func median(_ v: [Double]) -> Double {
+            let s = v.sorted()
+            return s.isEmpty ? 0 : s[s.count / 2]
+        }
+        let clock = last.filter { $0.clockLatencyMs > 0 }
+        var lines = [
+            String(format: "macrdp Viewer, last %d seconds: %dx%d %@", last.count, last.last!.width, last.last!.height,
+                   last.last!.codec.shortName),
+            String(format: "latency (Mac's capture to decoded here): median %.1f ms, 95th percentile %.1f ms",
+                   median(last.map(\.latencyMs)), median(last.map(\.latencyP95Ms))),
+            String(format: "frames per second %.1f, %.1f Mbit/s, encode %.1f ms, network %.1f ms, decode %.1f ms, ping %.1f ms",
+                   median(last.map(\.fps)), median(last.map(\.mbps)), median(last.map(\.encodeMs)),
+                   median(last.map(\.networkMs)), median(last.map(\.decodeMs)), median(last.map(\.rttMs))),
+        ]
+        if !clock.isEmpty {
+            lines.append(String(format: "latency clock (Mac's screen to decoded here): median %.1f ms, 95th percentile %.1f ms",
+                                median(clock.map(\.clockLatencyMs)), median(clock.map(\.clockLatencyP95Ms))))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    func copySummary() {
+        #if os(iOS)
+        UIPasteboard.general.string = summary()
+        #else
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(summary(), forType: .string)
+        #endif
     }
 
     func disconnect() {
