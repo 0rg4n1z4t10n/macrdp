@@ -873,11 +873,13 @@ static NSArray<NSData*>* parameter_sets(CMFormatDescriptionRef fmt, BOOL hevc)
 			break;
 		}
 		case MSG_KEYFRAME:
+		{
 			dispatch_async(_encodeQueue, ^{
 				self->_needKeyframe = YES;
 				[self pump];
 			});
 			break;
+		}
 		case MSG_CODEC:
 		{
 			const uint8_t codec = get8(r);
