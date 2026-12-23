@@ -82,14 +82,15 @@ class MCP:
         self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "method": method}) + "\n").encode())
         self.p.stdin.flush()
 
-    def call(self, name, timeout=90, **args):
+    def call(self, tool, **args):
+        """A tool call; the tool's own arguments are the keywords (one may be called name)."""
         t = time.time()
-        r = self.rpc("tools/call", {"name": name, "arguments": args}, timeout)
+        r = self.rpc("tools/call", {"name": tool, "arguments": args}, 120)
         res = r.get("result") or {}
         text = "\n".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
         images = [base64.b64decode(c["data"]) for c in res.get("content", []) if c.get("type") == "image"]
         short = text if len(text) < 600 else text[:600] + "..."
-        print(f"  {name} {json.dumps(args)[:160]} -> {'ERROR ' if res.get('isError') else ''}"
+        print(f"  {tool} {json.dumps(args)[:160]} -> {'ERROR ' if res.get('isError') else ''}"
               f"{short!r} {len(images)} image(s) in {time.time() - t:.2f} s", flush=True)
         return res.get("isError", False), text, images
 

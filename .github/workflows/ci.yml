@@ -494,47 +494,10 @@ jobs:
           grep -a "viewer\|error" out/server-clock.log | head -30
           [ $rc -eq 0 ] || echo "::error::the viewer could not read the latency clock"
           exit $rc
-      - name: Build macrdp-mcp and a window to test it on
-        run: |
-          tools/build-mcp.sh 0.0.0 build/mcp binary
-          app=build/MCPTestApp.app
-          mkdir -p "$app/Contents/MacOS"
-          xcrun -sdk macosx swiftc -O -target "$(uname -m)-apple-macos14.0" tools/mcp-testapp.swift \
-            -o "$app/Contents/MacOS/MCPTestApp"
-          cat > "$app/Contents/Info.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-          <key>CFBundleName</key><string>MCPTestApp</string>
-          <key>CFBundleExecutable</key><string>MCPTestApp</string>
-          <key>CFBundleIdentifier</key><string>io.github.t0rr3sp3dr0.macrdp.mcptest</string>
-          <key>CFBundlePackageType</key><string>APPL</string>
-          <key>CFBundleShortVersionString</key><string>1.0</string>
-          <key>LSMinimumSystemVersion</key><string>14.0</string>
-          </dict></plist>
-          PLIST
-          codesign --force --sign - "$app"
       - name: An AI agent works the Mac through macrdp-mcp
         env:
           MACRDP_PASSWORD: ci-secret
-        run: |
-          mkdir -p out/mcp
-          ./build/macrdp --port 3393 --viewer-port 3401 --auth password --verbose --no-audio \
-            > out/server-mcp.log 2>&1 &
-          pid=$!
-          sleep 4
-          rc=0
-          perl -e 'alarm 600; exec @ARGV' python3 tools/mcp_test.py build/mcp/macrdp-mcp 3401 \
-            "$PWD/build/MCPTestApp.app" out/mcp || rc=1
-          screencapture -x out/mcp/after.png || true
-          pkill -x MCPTestApp || true
-          kill $pid || true
-          sleep 1
-          echo "---- macrdp-mcp's log ----"
-          tail -50 out/mcp/mcp-stderr.log || true
-          echo "---- server log ----"
-          grep -a "viewer\|request\|error" out/server-mcp.log | tail -80
-          exit $rc
+        run: tools/mcp-ci.sh out/mcp
       - name: Sign in with NLA
         env:
           MACRDP_PASSWORD: ci-secret
