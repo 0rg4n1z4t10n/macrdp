@@ -522,6 +522,7 @@ static NSArray<NSData*>* parameter_sets(CMFormatDescriptionRef fmt, BOOL hevc)
 	uint64_t _pendingNs;
 	CVPixelBufferRef _last;
 	int _refreshesLeft;
+	BOOL _refreshDue; // the screen has been still long enough for a refresh
 	uint64_t _refreshGeneration;
 	uint64_t _lastAckNs;
 	BOOL _sentFormat;
@@ -690,14 +691,16 @@ static NSArray<NSData*>* parameter_sets(CMFormatDescriptionRef fmt, BOOL hevc)
 			CVPixelBufferRelease(_last);
 		_last = frame; // keeps the reference taken in captured:
 		_refreshesLeft = 3;
+		_refreshDue = NO;
 	}
-	else if (_last && (_needKeyframe || _refreshesLeft > 0))
+	else if (_last && (_needKeyframe || (_refreshDue && _refreshesLeft > 0)))
 	{
 		// No new picture: the same one again. The encoder spends the bits
 		// on what the moving picture left soft, so a still screen sharpens.
 		frame = _last;
 		captureNs = now;
 		refresh = !_needKeyframe;
+		_refreshDue = NO;
 		if (refresh)
 			_refreshesLeft--;
 	}
@@ -738,7 +741,10 @@ static NSArray<NSData*>* parameter_sets(CMFormatDescriptionRef fmt, BOOL hevc)
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), _encodeQueue, ^{
 		MRDPViewerSession* s = weak;
 		if (s && s->_refreshGeneration == generation && !s->_pending)
+		{
+			s->_refreshDue = YES;
 			[s pump];
+		}
 	});
 }
 
