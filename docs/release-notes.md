@@ -14,7 +14,11 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
-**What's new in 0.0.10:**
+**What's new in 0.0.11:**
+- **macrdp-mcp**, for AI agents: an MCP server that connects Claude Code (or any MCP client) to Macs running macrdp, so an agent can work them on its own. It finds Macs nearby, signs in, takes lossless screenshots of any display, clicks, drags, scrolls, types and presses key combinations, reads and sets the clipboard (text and pictures), copies files both ways, waits for the screen to change or settle, finds and clicks text on screen, reads and works apps' accessibility trees, and opens apps and URLs, with several sessions at once. Install `macrdp-mcp-0.0.11.pkg` (unsigned) on the agent's Mac, store each Mac's password once with `macrdp-mcp set-password HOST USER`, then `claude mcp add macrdp -- /usr/local/bin/macrdp-mcp`. [Setup and the list of tools](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/mcp.md).
+- The Macs being controlled need this version of macrdp for screenshots, the clipboard, files, the accessibility tree and opening apps; older ones give agents the picture, keyboard and mouse only.
+
+**In 0.0.10:**
 - **macrdp Viewer**, a client of macrdp's own for iPhone, iPad and Mac: `macrdp-viewer-0.0.10.dmg` for the Mac, `macrdp-viewer-0.0.10.ipa` for iPhone and iPad (unsigned: sign it with your Apple Developer account). It gets HEVC from the Mac's low-latency hardware encoder, in full colour (4:4:4) where the devices can, over macrdp's own protocol on port 3399, finds Macs running macrdp by itself, and shows its latency, frame rate and bit rate as it runs. RDP clients work as before. [How to use it and compare it with Windows App](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/viewer.md).
 - **Show the Latency Clock** in the menu: the time to the millisecond, to photograph beside any client (Windows App, Screen Sharing, macrdp Viewer) and read the latency off the two clocks; macrdp Viewer also reads it from the picture by itself.
 
