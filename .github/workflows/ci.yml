@@ -28,6 +28,8 @@ jobs:
           xcodebuild -showsdks | grep -i -E "macos|iphoneos"
       - name: Build the Mac app, the iPhone and iPad app and the benchmark
         run: tools/build-viewer.sh 0.0.0 dist
+      - name: Build macrdp-mcp (the MCP server for AI agents) and its package
+        run: tools/build-mcp.sh 0.0.0 dist
       - name: Upload them
         uses: actions/upload-artifact@v4
         with:
@@ -35,6 +37,7 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.ipa
+            dist/*.pkg
   build:
     strategy:
       fail-fast: false
@@ -491,6 +494,47 @@ jobs:
           grep -a "viewer\|error" out/server-clock.log | head -30
           [ $rc -eq 0 ] || echo "::error::the viewer could not read the latency clock"
           exit $rc
+      - name: Build macrdp-mcp and a window to test it on
+        run: |
+          tools/build-mcp.sh 0.0.0 build/mcp binary
+          app=build/MCPTestApp.app
+          mkdir -p "$app/Contents/MacOS"
+          xcrun -sdk macosx swiftc -O -target "$(uname -m)-apple-macos14.0" tools/mcp-testapp.swift \
+            -o "$app/Contents/MacOS/MCPTestApp"
+          cat > "$app/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleName</key><string>MCPTestApp</string>
+          <key>CFBundleExecutable</key><string>MCPTestApp</string>
+          <key>CFBundleIdentifier</key><string>io.github.t0rr3sp3dr0.macrdp.mcptest</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>1.0</string>
+          <key>LSMinimumSystemVersion</key><string>14.0</string>
+          </dict></plist>
+          PLIST
+          codesign --force --sign - "$app"
+      - name: An AI agent works the Mac through macrdp-mcp
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          mkdir -p out/mcp
+          ./build/macrdp --port 3393 --viewer-port 3401 --auth password --verbose --no-audio \
+            > out/server-mcp.log 2>&1 &
+          pid=$!
+          sleep 4
+          rc=0
+          perl -e 'alarm 600; exec @ARGV' python3 tools/mcp_test.py build/mcp/macrdp-mcp 3401 \
+            "$PWD/build/MCPTestApp.app" out/mcp || rc=1
+          screencapture -x out/mcp/after.png || true
+          pkill -x MCPTestApp || true
+          kill $pid || true
+          sleep 1
+          echo "---- macrdp-mcp's log ----"
+          tail -50 out/mcp/mcp-stderr.log || true
+          echo "---- server log ----"
+          grep -a "viewer\|request\|error" out/server-mcp.log | tail -80
+          exit $rc
       - name: Sign in with NLA
         env:
           MACRDP_PASSWORD: ci-secret
@@ -573,6 +617,8 @@ jobs:
         run: |
           tools/build-viewer.sh "$VERSION" dist
           ls -la dist
+      - name: Make macrdp-mcp's package
+        run: tools/build-mcp.sh "$VERSION" dist
       - name: The app loads nothing from Homebrew and signs in with NLA
         env:
           MACRDP_PASSWORD: ci-secret
@@ -609,6 +655,7 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.ipa
+            dist/*.pkg
       # The first master build of a new VERSION becomes its release; later builds of the
       # same VERSION leave that release as it is, so bump VERSION to publish again.
       - name: Publish a release for a new version
@@ -620,6 +667,6 @@ jobs:
             echo "v$VERSION is already released"
           else
             gh release create "v$VERSION" "dist/macrdp-$VERSION.dmg" "dist/macrdp-viewer-$VERSION.dmg" \
-              "dist/macrdp-viewer-$VERSION.ipa" --target "$GITHUB_SHA" \
+              "dist/macrdp-viewer-$VERSION.ipa" "dist/macrdp-mcp-$VERSION.pkg" --target "$GITHUB_SHA" \
               --title "macrdp $VERSION" --notes-file docs/release-notes.md --prerelease
           fi

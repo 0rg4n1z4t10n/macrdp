@@ -17,6 +17,13 @@ protocol on port 3399. Each release has `macrdp-viewer-VERSION.dmg` for the Mac 
 which also shows how to compare it with Windows App using macrdp's latency clock, and
 [docs/viewer-protocol.md](docs/viewer-protocol.md).
 
+## AI agents: macrdp-mcp
+
+`macrdp-mcp` is an MCP server that connects AI agents to Macs running macrdp, so they can see the
+screen, type, click, use the clipboard and files, read the accessibility tree and open apps on
+their own. Each release has `macrdp-mcp-VERSION.pkg`; then `claude mcp add macrdp -- /usr/local/bin/macrdp-mcp`.
+See [docs/mcp.md](docs/mcp.md).
+
 ## Install
 
 Download the DMG from [Releases](https://github.com/0rg4n1z4t10n/macrdp/releases) and drag macrdp
