@@ -100,6 +100,19 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 }
 
 let app = NSApplication.shared
+// An Edit menu, so Command-A, C, V and Z work in the text field as in any app.
+let mainMenu = NSMenu()
+let editItem = NSMenuItem()
+let edit = NSMenu(title: "Edit")
+edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+editItem.submenu = edit
+mainMenu.addItem(NSMenuItem())
+mainMenu.addItem(editItem)
+app.mainMenu = mainMenu
 let controller = Controller()
 app.delegate = controller
 app.setActivationPolicy(.regular)

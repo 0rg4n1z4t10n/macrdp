@@ -26,7 +26,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 codesign --force --sign - "$app"
-xcrun -sdk macosx swiftc -O tools/keyprobe.swift -o build/keyprobe
 set +e
 
 ./build/macrdp --port 3393 --viewer-port 3401 --auth password --verbose --no-audio > "$out/server.log" 2>&1 &

@@ -251,14 +251,10 @@ check(wait_new(r"^text Keys: typed \(1\)$") is not None, "type_text by key press
 clear_log()
 err, text, _ = m.call("press_keys", keys=["shift+left", "shift+left", "delete"])
 check(wait_new(r"^text Keys: typed \($") is not None, "press_keys with a list: shift-select two characters and delete them")
-
-print("  the app's log since the key tests:", new_log_lines()[-30:])
-if os.path.exists("build/keyprobe"):
-    # Which way of posting keys types here (a diagnostic, not a check).
-    clear_log()
-    print(subprocess.run(["build/keyprobe"], capture_output=True, text=True).stdout)
-    time.sleep(0.5)
-    print("  keyprobe's keys in the app's log:", new_log_lines())
+m.call("clipboard_set", text=" pasted")
+clear_log()
+m.call("press_keys", keys="cmd+v")
+check(wait_new(r"^text Keys: typed \( pasted$") is not None, "clipboard_set then cmd+v pastes into the field")
 
 if accessibility and field:
     err, text, _ = m.call("ui_action", app="MCPTestApp", path=field[0], value="set by accessibility")
