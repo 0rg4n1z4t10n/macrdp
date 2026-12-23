@@ -6,6 +6,15 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_OBJC_STANDARD 11)
 
 find_package(PkgConfig REQUIRED)
+# OpenSSL for the viewer's TLS (FreeRDP uses the same one).
+if(NOT OPENSSL_ROOT_DIR)
+  execute_process(COMMAND brew --prefix openssl@3 OUTPUT_VARIABLE _brew_openssl
+                  OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(_brew_openssl)
+    set(OPENSSL_ROOT_DIR "${_brew_openssl}")
+  endif()
+endif()
+find_package(OpenSSL 3 REQUIRED)
 pkg_check_modules(FREERDP REQUIRED IMPORTED_TARGET freerdp3 freerdp-server3 winpr3)
 
 add_executable(macrdp
@@ -25,12 +34,15 @@ add_executable(macrdp
   server/app.m
   server/settings.c
   server/planar.m
+  server/viewer.m
 )
 
 target_compile_options(macrdp PRIVATE -fobjc-arc -Wall -Wextra -Wno-unused-parameter
   -Wno-unused-result)
 target_link_libraries(macrdp PRIVATE
   PkgConfig::FREERDP
+  OpenSSL::SSL
+  OpenSSL::Crypto
   "-framework Foundation"
   "-framework AppKit"
   "-framework CoreGraphics"

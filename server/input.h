@@ -21,3 +21,17 @@ void mrdp_input_unicode(mrdp_input* in, uint16_t flags, uint16_t code);
 void mrdp_input_mouse(mrdp_input* in, uint16_t flags, uint16_t x, uint16_t y);
 void mrdp_input_extended_mouse(mrdp_input* in, uint16_t flags, uint16_t x, uint16_t y);
 void mrdp_input_release_all(mrdp_input* in);
+
+// For the macrdp viewer, which speaks in the desktop's pixels and the Mac's
+// own key codes. x and y are desktop pixels (fractions allowed).
+void mrdp_input_move_to(mrdp_input* in, double x, double y);
+// button: 0 left, 1 right, 2 middle, 3 and 4 the side buttons.
+void mrdp_input_button_at(mrdp_input* in, int button, bool down, double x, double y);
+// Pixel deltas as NSEvent's scrollingDeltaX/Y give them (positive y: content
+// moves down). phase: 0 none (a wheel), 1 began, 2 changed, 3 ended,
+// 4 cancelled, 5 may begin. momentum: 0 none, 1 began, 2 changed, 3 ended.
+void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int momentum);
+// A Mac virtual key code (kVK_*).
+void mrdp_input_mac_key(mrdp_input* in, uint16_t keycode, bool down);
+// Types text that has no key, as the iPhone's on-screen keyboard sends it.
+void mrdp_input_text(mrdp_input* in, const uint16_t* utf16, size_t count);

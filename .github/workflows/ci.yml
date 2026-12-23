@@ -16,6 +16,25 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg python3-numpy
       - name: Check the AVC444 stream join
         run: bash tools/h264join_test.sh
+  viewer:
+    # The macrdp viewer alone: Swift only, no FreeRDP, so it is quick.
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i -E "macos|iphoneos"
+      - name: Build the Mac app, the iPhone and iPad app and the benchmark
+        run: tools/build-viewer.sh 0.0.0 dist
+      - name: Upload them
+        uses: actions/upload-artifact@v4
+        with:
+          name: macrdp-viewer-test-build
+          path: |
+            dist/*.dmg
+            dist/*.ipa
   build:
     strategy:
       fail-fast: false
@@ -412,6 +431,47 @@ jobs:
           system_profiler SPDisplaysDataType | sed -n '/Displays:/,$p' || true
           sips -s format png out/client-resize.bmp --out out/client-resize.png >/dev/null 2>&1 || true
           exit $rc
+      - name: Build the macrdp viewer's benchmark
+        run: tools/build-viewer.sh 0.0.0 build/viewer bench
+      - name: The macrdp viewer connects, measures and moves the pointer
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          mkdir -p out
+          ./build/macrdp --port 3395 --viewer-port 3399 --auth password --verbose --no-audio \
+            > out/server-viewer.log 2>&1 &
+          echo $! > out/server-viewer.pid
+          sleep 3
+          # The square that changes colour every 8 ms, and the colour stripes.
+          ./build/capturebench --animate-only 90 --shm /tmp/macrdp-lat-viewer > out/animate-viewer.log 2>&1 &
+          echo $! > out/animate-viewer.pid
+          sleep 2
+          rc=0
+          bench() { # name, then options
+            name=$1; shift
+            perl -e 'alarm 60; exec @ARGV' build/viewer/macrdp-bench --host 127.0.0.1 --port 3399 --user runner \
+              --seconds 10 --min-frames 30 --latency /tmp/macrdp-lat-viewer --json "out/viewer-$name.json" "$@" \
+              > "out/viewer-$name.log" 2>&1 || { echo "::error::the viewer ($name) failed"; rc=1; }
+            echo "---- viewer: $name"
+            cat "out/viewer-$name.log"
+          }
+          bench auto --move-test
+          bench hevc --codec hevc --expect-codec "HEVC 4:2:0"
+          bench h264 --codec h264 --expect-codec H.264
+          bench hevc444 --codec hevc444
+          # A wrong password gets no picture.
+          set +e
+          MACRDP_PASSWORD=wrong perl -e 'alarm 30; exec @ARGV' build/viewer/macrdp-bench --host 127.0.0.1 --port 3399 \
+            --user runner --seconds 4 > out/viewer-wrong.log 2>&1
+          wrong=$?
+          set -e
+          cat out/viewer-wrong.log
+          [ $wrong -ne 0 ] || { echo "::error::the viewer got in with a wrong password"; rc=1; }
+          kill "$(cat out/animate-viewer.pid)" "$(cat out/server-viewer.pid)" || true
+          sleep 1
+          echo "---- server log ----"
+          grep -a "viewer\|error" out/server-viewer.log | head -80
+          exit $rc
       - name: Sign in with NLA
         env:
           MACRDP_PASSWORD: ci-secret
@@ -454,7 +514,7 @@ jobs:
   package:
     # The app people install: built on the oldest macOS it supports, and
     # only once the tests above pass, since it may be published.
-    needs: [build, stream-join]
+    needs: [build, stream-join, viewer]
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
@@ -490,6 +550,10 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
           tools/make-dmg.sh "$version" dist
           ls -la dist
+      - name: Make the macrdp viewer (Mac DMG, iPhone and iPad IPA)
+        run: |
+          tools/build-viewer.sh "$VERSION" dist
+          ls -la dist
       - name: The app loads nothing from Homebrew and signs in with NLA
         env:
           MACRDP_PASSWORD: ci-secret
@@ -523,7 +587,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: macrdp-dmg
-          path: dist/*.dmg
+          path: |
+            dist/*.dmg
+            dist/*.ipa
       # The first master build of a new VERSION becomes its release; later builds of the
       # same VERSION leave that release as it is, so bump VERSION to publish again.
       - name: Publish a release for a new version
@@ -534,6 +600,7 @@ jobs:
           if gh release view "v$VERSION" >/dev/null 2>&1; then
             echo "v$VERSION is already released"
           else
-            gh release create "v$VERSION" "dist/macrdp-$VERSION.dmg" --target "$GITHUB_SHA" \
+            gh release create "v$VERSION" "dist/macrdp-$VERSION.dmg" "dist/macrdp-viewer-$VERSION.dmg" \
+              "dist/macrdp-viewer-$VERSION.ipa" --target "$GITHUB_SHA" \
               --title "macrdp $VERSION" --notes-file docs/release-notes.md --prerelease
           fi

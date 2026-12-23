@@ -28,6 +28,7 @@
 #include "peer.h"
 #include "settings.h"
 #import "vdisplay.h"
+#include "viewer.h"
 
 extern char** environ;
 
@@ -65,8 +66,9 @@ static void usage(const char* app)
 	        "  --stats FILE      append per-frame timings (frame, encode, send, ack in ms)\n"
 	        "  --dump-frame FILE write the last picture captured (RemoteFX only) as a BMP\n"
 	        "                    when a session ends, to compare with what the client shows\n"
+	        "  --viewer-port N   port for the macrdp viewer app (default %d; 0: off)\n"
 	        "  --verbose         debug logging\n",
-	        app);
+	        app, MRDP_VIEWER_PORT);
 	mrdp_settings_usage();
 }
 
@@ -233,6 +235,7 @@ int main(int argc, char* argv[])
 	@autoreleasepool
 	{
 		long port = 3389;
+		long viewerPort = MRDP_VIEWER_PORT;
 		const char* bind = NULL;
 		char* certFile = NULL;
 		BOOL nla = NO;
@@ -265,6 +268,7 @@ int main(int argc, char* argv[])
 			OPT_VIRTUAL_DISPLAY,
 			OPT_SET,
 			OPT_NLA,
+			OPT_VIEWER_PORT,
 			OPT_VERBOSE,
 			OPT_HELP
 		};
@@ -287,6 +291,7 @@ int main(int argc, char* argv[])
 			{ "virtual-display", no_argument, NULL, OPT_VIRTUAL_DISPLAY },
 			{ "set", required_argument, NULL, OPT_SET },
 			{ "nla", no_argument, NULL, OPT_NLA },
+			{ "viewer-port", required_argument, NULL, OPT_VIEWER_PORT },
 			{ "verbose", no_argument, NULL, OPT_VERBOSE },
 			{ "help", no_argument, NULL, OPT_HELP },
 			{ NULL, 0, NULL, 0 },
@@ -365,6 +370,9 @@ int main(int argc, char* argv[])
 					break;
 				case OPT_NLA:
 					nla = YES;
+					break;
+				case OPT_VIEWER_PORT:
+					viewerPort = strtol(optarg, NULL, 10);
 					break;
 				case OPT_VERBOSE:
 					mrdp_log_level = 2;
@@ -460,6 +468,10 @@ int main(int argc, char* argv[])
 		pthread_t thread;
 		if (pthread_create(&thread, NULL, listener_thread, listener) != 0)
 			return 1;
+		// The macrdp viewer's own protocol, beside RDP; RDP still works if
+		// its port is taken.
+		if (viewerPort < 0 || viewerPort > 65535 || !mrdp_viewer_listen(&g_config, bind, viewerPort))
+			MRDP_ERR("the macrdp viewer cannot connect (port %ld)", viewerPort);
 		if (appMode)
 		{
 			// The app's run loop is the main thread's, as CFRunLoopRun below.

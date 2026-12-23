@@ -1,0 +1,206 @@
+// macrdp viewer: the app (iPhone, iPad and Mac). A list of the Macs running
+// macrdp nearby, the connection settings, then the Mac's screen.
+
+import Network
+import SwiftUI
+
+@main
+struct MacrdpViewerApp: App {
+    @StateObject private var model = ViewerModel()
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(model)
+        }
+        #if os(macOS)
+        .defaultSize(width: 1280, height: 800)
+        #endif
+    }
+}
+
+struct RootView: View {
+    @EnvironmentObject var model: ViewerModel
+
+    var body: some View {
+        Group {
+            if model.phase == .connected || model.phase == .connecting {
+                ScreenView()
+            } else {
+                ConnectView()
+            }
+        }
+        .onAppear { model.startBrowsing() }
+    }
+}
+
+struct ConnectView: View {
+    @EnvironmentObject var model: ViewerModel
+    @AppStorage("host") private var host = ""
+    @AppStorage("port") private var port = 3399
+    @AppStorage("user") private var user = ""
+    @AppStorage("codec") private var codec = Int(ViewerCodec.auto.rawValue)
+    @AppStorage("fps") private var fps = 60
+    @AppStorage("size") private var size = PictureSize.fit.rawValue
+    @AppStorage("showStats") private var showStats = true
+    @State private var password = ""
+    @State private var bonjourName: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if case .failed(let why) = model.phase {
+                    Section {
+                        Text(why).foregroundStyle(.red)
+                        if model.changedCertificate != nil {
+                            Button("Trust the Mac's new certificate and connect") { connect(trustNew: true) }
+                        }
+                    }
+                }
+                if !model.macs.isEmpty {
+                    Section("Macs nearby") {
+                        ForEach(model.macs) { mac in
+                            Button {
+                                bonjourName = mac.name
+                                host = ""
+                                loadPassword()
+                            } label: {
+                                HStack {
+                                    Image(systemName: "desktopcomputer")
+                                    Text(mac.name)
+                                    Spacer()
+                                    if bonjourName == mac.name { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+                }
+                Section("Mac") {
+                    TextField("Address (or pick a Mac above)", text: $host)
+                        .onChange(of: host) { _, new in if !new.isEmpty { bonjourName = nil } }
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        #endif
+                        .autocorrectionDisabled()
+                    TextField("Port", value: $port, format: .number.grouping(.never))
+                    TextField("User name on the Mac", text: $user)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    SecureField("Password", text: $password)
+                }
+                Section("Picture") {
+                    Picker("Video", selection: $codec) {
+                        ForEach(ViewerCodec.allCases) { c in Text(c.label).tag(Int(c.rawValue)) }
+                    }
+                    Picker("Frames per second", selection: $fps) {
+                        Text("30").tag(30)
+                        Text("60").tag(60)
+                        Text("120").tag(120)
+                    }
+                    Picker("Size", selection: $size) {
+                        ForEach(PictureSize.allCases) { s in Text(s.label).tag(s.rawValue) }
+                    }
+                    Toggle("Show speed and latency", isOn: $showStats)
+                }
+                Section {
+                    Button(model.phase == .connecting ? "Connecting…" : "Connect") { connect(trustNew: false) }
+                        .disabled(target == nil || model.phase == .connecting)
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("macrdp")
+            .onAppear(perform: loadPassword)
+        }
+    }
+
+    private var target: (String, Bool)? {
+        if let b = bonjourName { return (b, true) }
+        let h = host.trimmingCharacters(in: .whitespaces)
+        return h.isEmpty ? nil : (h, false)
+    }
+
+    private var account: String? {
+        target.map { ($0.1 ? "bonjour:" : "") + $0.0 + "|" + user }
+    }
+
+    private func loadPassword() {
+        if let a = account, let p = Keychain.password(for: a) { password = p }
+    }
+
+    private func connect(trustNew: Bool) {
+        guard let t = target else { return }
+        let (name, bonjour) = t
+        if let a = account { Keychain.save(password, for: a) }
+        var o = ViewerOptions()
+        o.user = user
+        o.password = password
+        o.codec = ViewerCodec(rawValue: UInt8(codec)) ?? .auto
+        o.fps = fps
+        o.trustNewCertificate = trustNew
+        let box = Screen.pixelSize
+        switch PictureSize(rawValue: size) ?? .fit {
+        case .fit: (o.maxWidth, o.maxHeight) = (Int(box.width), Int(box.height))
+        case .half: (o.maxWidth, o.maxHeight) = (Int(box.width / 2), Int(box.height / 2))
+        case .full: (o.maxWidth, o.maxHeight) = (0, 0)
+        }
+        model.changedCertificate = nil
+        model.connect(host: name, port: UInt16(clamping: port), bonjour: bonjour, options: o)
+    }
+}
+
+struct StatsOverlay: View {
+    let stats: ViewerStats?
+    var body: some View {
+        if let s = stats {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(String(format: "%.0f ms  (95%%: %.0f ms)", s.latencyMs, s.latencyP95Ms)).bold()
+                Text(String(format: "%.0f fps  %.1f Mbit/s  %@", s.fps, s.mbps, s.codec.shortName))
+                Text(String(format: "encode %.1f  network %.1f  decode %.1f ms", s.encodeMs, s.networkMs, s.decodeMs))
+                Text(String(format: "%d×%d  ping %.1f ms", s.width, s.height, s.rttMs))
+            }
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.white)
+            .padding(6)
+            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+            .padding(8)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+struct ScreenView: View {
+    @EnvironmentObject var model: ViewerModel
+    @AppStorage("showStats") private var showStats = true
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.ignoresSafeArea()
+            RemoteScreen(model: model)
+                .ignoresSafeArea()
+            if model.phase == .connecting {
+                ProgressView("Connecting…").tint(.white).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if showStats { StatsOverlay(stats: model.stats) }
+            #if os(iOS)
+            ScreenControls()
+            #endif
+        }
+        #if os(iOS)
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+        .defersSystemGestures(on: .all)
+        #endif
+        #if os(macOS)
+        .toolbar {
+            ToolbarItem {
+                Button("Disconnect") { model.disconnect() }
+            }
+        }
+        .navigationTitle(model.welcome?.hostName ?? "macrdp")
+        #endif
+    }
+}

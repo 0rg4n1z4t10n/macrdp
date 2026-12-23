@@ -354,3 +354,107 @@ void mrdp_input_release_all(mrdp_input* in)
 	}
 	in->modifiers &= kCGEventFlagMaskAlphaShift;
 }
+
+// ---- The macrdp viewer's input ----
+
+static CGPoint to_point_f(const mrdp_input* in, double x, double y)
+{
+	const CGFloat sx = in->bounds.size.width / (CGFloat)in->width;
+	const CGFloat sy = in->bounds.size.height / (CGFloat)in->height;
+	x = fmin(fmax(x, 0), (double)in->width - 0.01);
+	y = fmin(fmax(y, 0), (double)in->height - 0.01);
+	return CGPointMake(in->bounds.origin.x + (CGFloat)x * sx, in->bounds.origin.y + (CGFloat)y * sy);
+}
+
+void mrdp_input_move_to(mrdp_input* in, double x, double y)
+{
+	mouse_move(in, to_point_f(in, x, y));
+}
+
+void mrdp_input_button_at(mrdp_input* in, int button, bool down, double x, double y)
+{
+	if (button < 0 || button > 31)
+		return;
+	const CGPoint point = to_point_f(in, x, y);
+	if (fabs(point.x - in->lastPoint.x) > 0.01 || fabs(point.y - in->lastPoint.y) > 0.01)
+		mouse_move(in, point);
+	CGMouseButton b = kCGMouseButtonLeft;
+	if (button == 1)
+		b = kCGMouseButtonRight;
+	else if (button == 2)
+		b = kCGMouseButtonCenter;
+	else if (button > 2)
+		b = (CGMouseButton)button;
+	if (down == ((in->buttonsDown & (1u << b)) != 0))
+		return; // already in that state
+	mouse_button(in, b, down, point);
+}
+
+static double g_scroll_rest[2];
+
+void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int momentum)
+{
+	// Whole pixels in the event, with the fraction carried to the next one;
+	// the exact amounts also go in the point-delta fields.
+	g_scroll_rest[0] += dx;
+	g_scroll_rest[1] += dy;
+	const int32_t px = (int32_t)trunc(g_scroll_rest[0]);
+	const int32_t py = (int32_t)trunc(g_scroll_rest[1]);
+	g_scroll_rest[0] -= px;
+	g_scroll_rest[1] -= py;
+
+	CGEventRef event = CGEventCreateScrollWheelEvent(in->source, kCGScrollEventUnitPixel, 2, py, px);
+	if (!event)
+		return;
+	static const int64_t phases[] = { 0, kCGScrollPhaseBegan, kCGScrollPhaseChanged,
+		                              kCGScrollPhaseEnded, kCGScrollPhaseCancelled,
+		                              kCGScrollPhaseMayBegin };
+	static const int64_t momenta[] = { kCGMomentumScrollPhaseNone, kCGMomentumScrollPhaseBegin,
+		                               kCGMomentumScrollPhaseContinue, kCGMomentumScrollPhaseEnd };
+	if (phase > 0 || momentum > 0)
+	{
+		CGEventSetIntegerValueField(event, kCGScrollWheelEventIsContinuous, 1);
+		if (phase >= 0 && phase <= 5)
+			CGEventSetIntegerValueField(event, kCGScrollWheelEventScrollPhase, phases[phase]);
+		if (momentum >= 0 && momentum <= 3)
+			CGEventSetIntegerValueField(event, kCGScrollWheelEventMomentumPhase, momenta[momentum]);
+	}
+	CGEventSetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis1, py);
+	CGEventSetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis2, px);
+	CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis1, dy / 10.0);
+	CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis2, dx / 10.0);
+	CGEventSetFlags(event, in->modifiers);
+	post(event);
+}
+
+void mrdp_input_mac_key(mrdp_input* in, uint16_t keycode, bool down)
+{
+	if (keycode > 0x7f)
+		return;
+	if (keycode == MAC_VK_CAPSLOCK)
+	{
+		// A Caps Lock press toggles; its release does nothing.
+		if (down)
+			key_event(in, (CGKeyCode)keycode, true);
+		return;
+	}
+	key_event(in, (CGKeyCode)keycode, down);
+}
+
+void mrdp_input_text(mrdp_input* in, const uint16_t* utf16, size_t count)
+{
+	while (count > 0)
+	{
+		const size_t n = count > 20 ? 20 : count;
+		for (int down = 1; down >= 0; down--)
+		{
+			CGEventRef event = CGEventCreateKeyboardEvent(in->source, 0, down ? true : false);
+			if (!event)
+				return;
+			CGEventKeyboardSetUnicodeString(event, (UniCharCount)n, (const UniChar*)utf16);
+			post(event);
+		}
+		utf16 += n;
+		count -= n;
+	}
+}
