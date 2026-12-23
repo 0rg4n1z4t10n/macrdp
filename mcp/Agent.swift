@@ -61,6 +61,8 @@ final class AgentSession {
     private var _displays: [DisplayInfo] = []
     private var frame: CVPixelBuffer?
     private var _changes = 0
+    private var samples: [UInt8] = []
+    private var sampleSize = (0, 0)
     private var _lastChangeNs: UInt64 = uptimeNs()
     private var _lastActionNs: UInt64 = 0
     private var _cursor: CGPoint?
@@ -106,7 +108,7 @@ final class AgentSession {
         viewer.onFrame = { [weak self] image, _, decodedNs, refresh in
             guard let self else { return }
             self.lock.locked { self.frame = image }
-            self.frameArrived(decodedNs: decodedNs, refresh: refresh)
+            if !refresh, self.changedVisibly(image) { self.frameArrived(decodedNs: decodedNs, refresh: false) }
         }
         viewer.onCursorPosition = { [weak self] p in
             guard let self else { return }
@@ -145,6 +147,40 @@ final class AgentSession {
             }
         }
         try? await refreshDisplays()
+    }
+
+    /// Whether a new picture differs from the last one by more than a
+    /// blinking text cursor: a grid of samples, every few pixels, compared.
+    private func changedVisibly(_ buffer: CVPixelBuffer) -> Bool {
+        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA else { return true }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return true }
+        let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer), stride = CVPixelBufferGetBytesPerRow(buffer)
+        let step = max(2, w / 480)
+        let cols = w / step, rows = h / step
+        var next = [UInt8](repeating: 0, count: cols * rows)
+        for r in 0..<rows {
+            let row = base + r * step * stride
+            for c in 0..<cols {
+                let p = row + c * step * 4
+                next[r * cols + c] = UInt8((Int(p[0]) + 2 * Int(p[1]) + Int(p[2])) / 4)
+            }
+        }
+        let previous = samples
+        let previousSize = sampleSize
+        samples = next
+        sampleSize = (cols, rows)
+        guard previousSize == (cols, rows), previous.count == next.count else { return true }
+        var changed = 0, minX = cols, maxX = -1, minY = rows, maxY = -1
+        for i in 0..<next.count where abs(Int(next[i]) - Int(previous[i])) > 24 {
+            changed += 1
+            let x = i % cols, y = i / cols
+            minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
+        }
+        if changed == 0 { return false }
+        // A text cursor is one column of samples wide.
+        return changed >= 12 || (maxX - minX >= 1 && maxY - minY >= 1 && changed >= 3)
     }
 
     private func frameArrived(decodedNs: UInt64, refresh: Bool) {
@@ -283,10 +319,11 @@ final class AgentSession {
         viewer.text(s)
     }
 
-    func scroll(dx: Double, dy: Double) throws {
+    /// phase as a trackpad's: 1 began, 2 changed, 3 ended.
+    func scroll(dx: Double, dy: Double, phase: Int = 0) throws {
         if let why = closedReason { throw ToolError("The session \(name) is closed: \(why)") }
         markAction()
-        viewer.scroll(dx: dx, dy: dy)
+        viewer.scroll(dx: dx, dy: dy, phase: phase)
     }
 
     func releaseAll() { viewer.releaseAll() }

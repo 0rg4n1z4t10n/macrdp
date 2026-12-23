@@ -514,13 +514,17 @@ final class Tools {
             case "right": dx = -1
             default: throw ToolError("direction is up, down, left or right.")
             }
+            // As a trackpad scrolls: began, changed..., ended.
             var left = amount
+            var phase = 1
             while left > 0 {
-                let step = min(left, 40)
-                try s.scroll(dx: dx * step, dy: dy * step)
+                let step = min(left, 30)
+                try s.scroll(dx: dx * step, dy: dy * step, phase: phase)
+                phase = 2
                 left -= step
                 await sleepMs(8)
             }
+            try s.scroll(dx: 0, dy: 0, phase: 3)
             return try await self.after(s, a, d, "Scrolled \(a.string("direction") ?? "down") by \(fmt(amount)) points.")
         })
 

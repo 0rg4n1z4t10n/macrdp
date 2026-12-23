@@ -40,7 +40,7 @@ final class Pad: NSView {
         let p = convert(e.locationInWindow, from: nil)
         return "\(Int(p.x)) \(Int(bounds.height - p.y))"
     }
-    override func mouseDown(with e: NSEvent) { drags = 0; record("down \(e.clickCount) \(flags(e.modifierFlags)) \(at(e))") }
+    override func mouseDown(with e: NSEvent) { window?.makeFirstResponder(self); drags = 0; record("down \(e.clickCount) \(flags(e.modifierFlags)) \(at(e))") }
     override func mouseDragged(with e: NSEvent) { drags += 1 }
     override func mouseUp(with e: NSEvent) { record("up \(drags) \(at(e))") }
     override func rightMouseDown(with e: NSEvent) { record("right \(at(e))") }
