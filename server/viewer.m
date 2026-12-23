@@ -34,6 +34,7 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
+#import "agent.h"
 #import "auth.h"
 #import "capture.h"
 #import "cursor.h"
@@ -41,7 +42,8 @@
 #include "input.h"
 #include "log.h"
 
-#define VIEWER_VERSION 1
+// 2: requests (agent.h).
+#define VIEWER_VERSION 2
 
 enum
 {
@@ -57,6 +59,7 @@ enum
 	MSG_KEYFRAME = 9,
 	MSG_CODEC = 10,
 	MSG_RELEASE_ALL = 11,
+	MSG_REQUEST = 12,
 	// server -> viewer
 	MSG_WELCOME = 64,
 	MSG_FORMAT = 65,
@@ -64,6 +67,7 @@ enum
 	MSG_PONG = 67,
 	MSG_CURSOR_SHAPE = 68,
 	MSG_CURSOR_POS = 69,
+	MSG_RESPONSE = 70,
 };
 
 enum
@@ -904,9 +908,57 @@ static NSArray<NSData*>* parameter_sets(CMFormatDescriptionRef fmt, BOOL hevc)
 			if (_input)
 				mrdp_input_release_all(_input);
 			break;
+		case MSG_REQUEST:
+			[self request:r];
+			break;
 		default:
 			break;
 	}
+}
+
+// A request (agent.h): u32 id, str method, u32 length and JSON arguments,
+// then bytes. The response: u32 id, u8 ok, str error, u32 length and JSON,
+// then bytes.
+- (void)request:(reader*)r
+{
+	const uint32_t rid = get32(r);
+	char* name = getstr(r);
+	const uint32_t jsonLength = get32(r);
+	const uint8_t* json = take(r, jsonLength);
+	if (r->bad || !name)
+	{
+		free(name);
+		return;
+	}
+	NSString* method = [NSString stringWithUTF8String:name] ?: @"";
+	free(name);
+	id args = jsonLength ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:jsonLength]
+	                                                       options:0
+	                                                         error:NULL]
+	                     : @{};
+	NSData* payload = [NSData dataWithBytes:r->p length:r->n];
+	mrdp_agent_context ctx = {
+		.display = _config.display, .bounds = _bounds, .width = (uint32_t)_width, .height = (uint32_t)_height,
+		.input = _input
+	};
+	__weak MRDPViewerSession* weak = self;
+	MRDP_DBG("viewer %s: request %u %s", _peerName, rid, method.UTF8String);
+	mrdp_agent_request(&ctx, method, args, payload, ^(BOOL ok, NSString* error, NSDictionary* result, NSData* bytes) {
+		MRDPViewerSession* s = weak;
+		if (!s)
+			return;
+		NSData* out = result ? [NSJSONSerialization dataWithJSONObject:result options:0 error:NULL] : nil;
+		NSMutableData* m = message(MSG_RESPONSE);
+		put32(m, rid);
+		put8(m, ok ? 1 : 0);
+		putstr(m, ok ? "" : (error.UTF8String ?: "failed"));
+		put32(m, (uint32_t)out.length);
+		if (out)
+			[m appendData:out];
+		if (bytes)
+			[m appendData:bytes];
+		[s queue:finish(m)];
+	});
 }
 
 - (void)sendCursor
@@ -1024,7 +1076,7 @@ static NSArray<NSData*>* parameter_sets(CMFormatDescriptionRef fmt, BOOL hevc)
 			const uint8_t* p = (const uint8_t*)in.bytes + used;
 			const uint32_t len = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
 			                     ((uint32_t)p[3] << 24);
-			if (len < 1 || len > (1u << 20))
+			if (len < 1 || len > (16u << 20)) // requests carry files of up to a few MB
 				return; // not our protocol
 			if (in.length - used < 4 + (size_t)len)
 				break;

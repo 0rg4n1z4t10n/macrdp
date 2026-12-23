@@ -35,6 +35,7 @@ add_executable(macrdp
   server/settings.c
   server/planar.m
   server/viewer.m
+  server/agent.m
   server/latencyclock.m
 )
 
@@ -55,6 +56,7 @@ target_link_libraries(macrdp PRIVATE
   "-framework IOSurface"
   "-framework ApplicationServices"
   "-framework OpenDirectory"
+  "-framework ImageIO"
 )
 
 install(TARGETS macrdp RUNTIME DESTINATION bin)

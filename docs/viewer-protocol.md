@@ -65,3 +65,37 @@ with the shortest round trip. Latency is then a picture's decode time minus
 its capture time on one clock. The latency clock (macrdp's menu) adds a
 second measurement that also covers macOS drawing the screen and
 ScreenCaptureKit delivering it: see [viewer.md](viewer.md).
+
+## Requests
+
+From version 2 (the welcome's version), a client can send requests for what
+is not a picture or a key press; macrdp-mcp uses them
+([mcp.md](mcp.md)). They run on macrdp's side in `server/agent.m`.
+
+| Type | Name | Fields |
+| --- | --- | --- |
+| 12 | request (viewer to macrdp) | u32 id, str method, u32 length, JSON arguments (an object), then bytes (a file's contents, a picture) |
+| 70 | response (macrdp to viewer) | u32 id, u8 ok, str error, u32 length, JSON result, then bytes (a screenshot, a file's contents) |
+
+Messages from the viewer can be up to 16 MB. Display coordinates are points,
+global ones with the main display's top left at 0,0, a display's own ones with
+its top left at 0,0.
+
+| Method | Arguments | Result |
+| --- | --- | --- |
+| info | | methods, host, user, home, macOS, displays, accessibility |
+| displays | | displays: id, main, builtIn, streamed, frame (global points), pixelWidth, pixelHeight, scale |
+| screenshot | display (id; default the streamed one), rect (the display's points), width, height (pixels; default the rect's own), cursor, format (png or jpeg), quality | display, rect, width, height, format; bytes: the image (ScreenCaptureKit, lossless as PNG) |
+| clipboard.get | image | text, types, hasImage, changeCount; bytes: a PNG when image is true |
+| clipboard.set | text; image true with bytes (PNG, JPEG, TIFF...) | changeCount |
+| file.read | path (~ is the user's home), offset, length (up to 8 MB) | size, offset, length, eof, mode, modified; bytes: the data |
+| file.write | path, offset, truncate (default: offset is 0), mkdirs, mode; bytes: the data | size, written |
+| file.list | path, max | path, type, entries (name, type, size, modified), total; for a file: its type, size and modified |
+| state | | frontApp (name, bundleId, pid), pointer (global points), locked, onConsole, displays, windows (id, app, pid, title, frame), accessibility |
+| ui.tree | app (name or bundle id) or pid (default the app in front), root (w: focused window, m: menu bar, a: app, or a path), maxDepth, maxNodes | pid, app, tree (path, role, subrole, title, value, description, help, identifier, placeholder, frame, enabled, focused, selected, actions, children), nodes, truncated |
+| ui.action | app or pid, path, then value (to set), focus, or action (default AXPress) | done |
+| open | app, bundleId, url, path, background, newInstance (as /usr/bin/open) | opened |
+| pointer | display, x, y (its points), action (move, down, up), button | display, x, y (global points) |
+
+The pointer request moves in order with the other input on the connection,
+and needs a connection that takes the picture (the hello's flag 1).
