@@ -14,7 +14,11 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
-**What's new in 0.0.9:**
+**What's new in 0.0.10:**
+- **macrdp Viewer**, a client of macrdp's own for iPhone, iPad and Mac: `macrdp-viewer-0.0.10.dmg` for the Mac, `macrdp-viewer-0.0.10.ipa` for iPhone and iPad (unsigned: sign it with your Apple Developer account). It gets HEVC from the Mac's low-latency hardware encoder, in full colour (4:4:4) where the devices can, over macrdp's own protocol on port 3399, finds Macs running macrdp by itself, and shows its latency, frame rate and bit rate as it runs. RDP clients work as before. [How to use it and compare it with Windows App](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/viewer.md).
+- **Show the Latency Clock** in the menu: the time to the millisecond, to photograph beside any client (Windows App, Screen Sharing, macrdp Viewer) and read the latency off the two clocks; macrdp Viewer also reads it from the picture by itself.
+
+**In 0.0.9:**
 - **Network Transport (Experimental)** in the Picture and Speed menu. UDP sends the picture over RDP's own UDP transport, the way Windows' RDP server does on a local network, when the client offers it; if UDP can't start, the session stays on TCP. The log says "UDP transport: ready" when the picture moves to UDP, and reports the round trip. It is off (TCP only) by default until it has been tried with Windows App.
 - **Test the Video Encoder** in the menu: about a minute of H.264 and HEVC encoding on this Mac's own video encoder, with the timings written to the log. GitHub's test Macs are virtual and can't measure this.
 - macrdp now ships with FreeRDP 3.35.0, built with UDP support, instead of Homebrew's build.
