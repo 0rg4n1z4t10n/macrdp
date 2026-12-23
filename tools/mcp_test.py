@@ -252,6 +252,14 @@ clear_log()
 err, text, _ = m.call("press_keys", keys=["shift+left", "shift+left", "delete"])
 check(wait_new(r"^text Keys: typed \($") is not None, "press_keys with a list: shift-select two characters and delete them")
 
+print("  the app's log since the key tests:", new_log_lines()[-30:])
+if os.path.exists("build/keyprobe"):
+    # Which way of posting keys types here (a diagnostic, not a check).
+    clear_log()
+    print(subprocess.run(["build/keyprobe"], capture_output=True, text=True).stdout)
+    time.sleep(0.5)
+    print("  keyprobe's keys in the app's log:", new_log_lines())
+
 if accessibility and field:
     err, text, _ = m.call("ui_action", app="MCPTestApp", path=field[0], value="set by accessibility")
     check(not err, "ui_action sets the field's value")
@@ -393,6 +401,7 @@ except subprocess.TimeoutExpired:
     m.p.kill()
     check(False, "macrdp-mcp exits when its input closes")
 
+subprocess.run(["cp", LOG, outdir])
 for f in (big, back):
     try:
         os.remove(f)

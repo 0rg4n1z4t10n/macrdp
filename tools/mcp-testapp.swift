@@ -81,6 +81,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         window.setFrameTopLeftPoint(NSPoint(x: 60, y: (NSScreen.main?.frame.height ?? 800) - 60))
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { e in
+            record("key \(e.type == .keyDown ? "down" : "flags") \(e.keyCode) chars=\(e.type == .keyDown ? (e.characters ?? "nil").unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: ",") : "") \(flags(e.modifierFlags))")
+            return e
+        }
         record("ready")
     }
 
