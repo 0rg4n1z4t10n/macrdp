@@ -84,6 +84,8 @@ public struct ViewerWelcome {
     public var displayWidth: Double
     public var displayHeight: Double
     public var hostName: String
+    /// The protocol version macrdp speaks (2 and later: requests, as macrdp-mcp uses them).
+    public var version: Int = 1
 }
 
 public final class ViewerSession {
@@ -225,7 +227,7 @@ public final class ViewerSession {
         var r = MessageReader(body)
         switch type {
         case Msg.welcome:
-            _ = r.u16()
+            let version = Int(r.u16())
             let ok = r.u8() == 1
             let message = r.str()
             let width = Int(r.u32()), height = Int(r.u32())
@@ -239,7 +241,8 @@ public final class ViewerSession {
             }
             welcomed = true
             self.codec = codec
-            let w = ViewerWelcome(width: width, height: height, codec: codec, displayWidth: dw, displayHeight: dh, hostName: host)
+            var w = ViewerWelcome(width: width, height: height, codec: codec, displayWidth: dw, displayHeight: dh, hostName: host)
+            w.version = version
             welcome = w
             DispatchQueue.main.async { self.onWelcome?(w) }
             startPings()
@@ -287,9 +290,16 @@ public final class ViewerSession {
             let x = Double(r.f32()), y = Double(r.f32())
             DispatchQueue.main.async { self.onCursorPosition?(CGPoint(x: x, y: y)) }
         default:
-            break
+            onOtherMessage?(type, body)
         }
     }
+
+    /// Messages this session does not handle itself (a request's response),
+    /// on the network queue.
+    var onOtherMessage: ((UInt8, Data) -> Void)?
+
+    /// Sends a message built elsewhere (MessageWriter.finished()).
+    func send(message: Data) { connection.send(message) }
 
     private func startPings() {
         let t = DispatchSource.makeTimerSource(queue: connection.queue)
