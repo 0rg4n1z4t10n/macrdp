@@ -20,6 +20,8 @@ public struct ViewerOptions {
     public var video = true
     /// Decode to BGRA (the benchmark reads pixels).
     public var decodeBGRA = false
+    /// Read the latency clock's strip from each picture.
+    public var readClock = true
     public var trustNewCertificate = false
     public init() {}
 }
@@ -35,6 +37,10 @@ public struct ViewerStats: CustomStringConvertible {
     public var decodeMs: Double = 0
     public var networkMs: Double = 0 // capture to received, less encoding
     public var rttMs: Double = 0
+    /// From the Mac's screen to decoded here, read from the latency clock's
+    /// strip (macrdp's menu, Show the Latency Clock); 0 when it is not shown.
+    public var clockLatencyMs: Double = 0
+    public var clockLatencyP95Ms: Double = 0
     public var codec: ViewerCodec = .hevc
     public var width = 0
     public var height = 0
@@ -42,6 +48,7 @@ public struct ViewerStats: CustomStringConvertible {
     public var description: String {
         String(format: "%dx%d %@ %.0f fps %.1f Mbit/s  latency %.1f ms (p95 %.1f)  encode %.1f  network %.1f  decode %.1f  rtt %.1f",
                width, height, codec.shortName, fps, mbps, latencyMs, latencyP95Ms, encodeMs, networkMs, decodeMs, rttMs)
+            + (clockLatencyMs > 0 ? String(format: "  clock %.1f ms (p95 %.1f)", clockLatencyMs, clockLatencyP95Ms) : "")
     }
 }
 
@@ -101,6 +108,7 @@ public final class ViewerSession {
     private var encodeUs: UInt64 = 0
     private var decodeUs: UInt64 = 0
     private var networkMs: Double = 0
+    private var clockLatencies: [Double] = []
 
     public private(set) var welcome: ViewerWelcome?
     public private(set) var codec: ViewerCodec = .hevc
@@ -333,6 +341,11 @@ public final class ViewerSession {
         decodedCount += 1
         let captureLocal = clock.valid ? clock.toLocal(info.captureNs) : 0
         onFrame?(image, captureLocal, decodedNs, info.refresh)
+        if options.readClock, clock.valid, let w = welcome, w.displayWidth > 0,
+           let shown = ClockStrip.read(image, pixelsPerPoint: Double(w.width) / w.displayWidth) {
+            let ms = ClockStrip.latency(shown: shown, serverNs: clock.toServer(decodedNs))
+            if ms < 5000 { clockLatencies.append(ms) }
+        }
 
         frames += 1
         encodeUs += UInt64(info.encodeUs)
@@ -389,11 +402,16 @@ public final class ViewerSession {
             s.decodeMs = Double(decodeUs) / Double(frames) / 1000
         }
         s.rttMs = Double(clock.rtt) / 1e6
+        if !clockLatencies.isEmpty {
+            clockLatencies.sort()
+            s.clockLatencyMs = clockLatencies[clockLatencies.count / 2]
+            s.clockLatencyP95Ms = clockLatencies[min(clockLatencies.count - 1, Int(Double(clockLatencies.count) * 0.95))]
+        }
         s.codec = codec
         s.width = welcome?.width ?? 0
         s.height = welcome?.height ?? 0
         windowStart = now
-        frames = 0; bytes = 0; latencies.removeAll(keepingCapacity: true); encodeUs = 0; decodeUs = 0; networkMs = 0
+        frames = 0; bytes = 0; latencies.removeAll(keepingCapacity: true); clockLatencies.removeAll(keepingCapacity: true); encodeUs = 0; decodeUs = 0; networkMs = 0
         DispatchQueue.main.async { self.onStats?(s) }
     }
 

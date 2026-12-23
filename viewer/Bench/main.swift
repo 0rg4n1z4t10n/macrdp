@@ -184,11 +184,17 @@ if shm != nil {
                  pct(pixelLatencies, 0.5), pct(pixelLatencies, 0.95), pct(pixelLatencies, 1), pixelLatencies.count, unreadable))
     if sharpness >= 0 { print(String(format: "macrdp-bench: colour stripes |R-B| %.0f of 255 (sharp above 150)", sharpness)) }
 }
+let clockStats = allStats.filter { $0.clockLatencyMs > 0 }
+if !clockStats.isEmpty {
+    print(String(format: "macrdp-bench: latency by the latency clock (Mac's screen -> decoded here): median of seconds %.1f ms, p95 %.1f ms (%d seconds)",
+                 pct(clockStats.map(\.clockLatencyMs), 0.5), pct(clockStats.map(\.clockLatencyP95Ms), 0.5), clockStats.count))
+}
 if flag("--move-test") {
     let last = cursorMoves.last
     print("macrdp-bench: pointer moves reported: \(cursorMoves.count), last \(last.map { "\(Int($0.x)),\(Int($0.y))" } ?? "none")")
 }
 var rc: Int32 = 0
+if flag("--expect-clock"), clockStats.isEmpty { print("macrdp-bench: error: the latency clock was not read"); rc = 1 }
 if let m = closedMessage, decoded == 0 { print("macrdp-bench: \(m)"); rc = 1 }
 if decoded < minFrames { print("macrdp-bench: error: only \(decoded) pictures (wanted \(minFrames))"); rc = 1 }
 if let want = arg("--expect-codec"), !codecsSeen.contains(want) {

@@ -35,6 +35,7 @@ add_executable(macrdp
   server/settings.c
   server/planar.m
   server/viewer.m
+  server/latencyclock.m
 )
 
 target_compile_options(macrdp PRIVATE -fobjc-arc -Wall -Wextra -Wno-unused-parameter
@@ -45,6 +46,7 @@ target_link_libraries(macrdp PRIVATE
   OpenSSL::Crypto
   "-framework Foundation"
   "-framework AppKit"
+  "-framework QuartzCore"
   "-framework CoreGraphics"
   "-framework CoreMedia"
   "-framework CoreVideo"

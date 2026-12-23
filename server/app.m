@@ -14,6 +14,8 @@
 #import "capture.h"
 #import "log.h"
 #include "settings.h"
+#import "latencyclock.h"
+#include "viewer.h"
 
 static NSString* const kVirtualDisplay = @"VirtualDisplay";
 static NSString* const kAVC444 = @"AVC444"; // before 0.0.8; now the codec setting
@@ -231,6 +233,13 @@ static NSArray<NSString*>* addresses(void)
 		}
 		[self add:menu title:[NSString stringWithFormat:@"Sign in as %@ with your Mac password", NSUserName()]
 		       action:NULL];
+		const int viewers = mrdp_viewer_sessions();
+		NSMenuItem* v = [self add:menu
+		                    title:viewers > 0 ? [NSString stringWithFormat:@"macrdp Viewer: %d connected", viewers]
+		                                      : @"macrdp Viewer finds this Mac by itself (port 3399)"
+		                   action:NULL];
+		v.toolTip = @"The macrdp Viewer app for iPhone, iPad and Mac connects over its own fast "
+		            @"protocol (HEVC); other apps use RDP on the port above.";
 	}
 	[menu addItem:NSMenuItem.separatorItem];
 
@@ -253,6 +262,11 @@ static NSArray<NSString*>* addresses(void)
 	                       action:self.benchRunning ? NULL : @selector(testEncoder:)];
 	bench.toolTip = @"Times H.264 and HEVC on this Mac's video encoder for about a minute and "
 	                @"writes the results to the log. Best run with no one connected.";
+	NSMenuItem* clock = [self add:menu title:@"Show the Latency Clock" action:@selector(toggleClock:)];
+	clock.state = mrdp_latency_clock_shown() ? NSControlStateValueOn : NSControlStateValueOff;
+	clock.toolTip = @"A clock to the millisecond: photograph the Mac and a client side by side to "
+	                @"compare their times. The squares at the top left let the macrdp Viewer "
+	                @"measure its latency by itself.";
 	[self add:menu title:@"Show Log" action:@selector(showLog:)];
 	[menu addItem:NSMenuItem.separatorItem];
 	NSMenuItem* quit = [menu addItemWithTitle:@"Quit macrdp" action:@selector(terminate:) keyEquivalent:@"q"];
@@ -428,6 +442,11 @@ static NSArray<NSString*>* addresses(void)
 		self.benchRunning = NO;
 		MRDP_ERR("could not start the encoder test: %s", error.localizedDescription.UTF8String);
 	}
+}
+
+- (void)toggleClock:(id)sender
+{
+	mrdp_latency_clock_show(!mrdp_latency_clock_shown(), self.config->display);
 }
 
 - (void)showLog:(id)sender

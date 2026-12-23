@@ -157,6 +157,9 @@ struct StatsOverlay: View {
         if let s = stats {
             VStack(alignment: .leading, spacing: 2) {
                 Text(String(format: "%.0f ms  (95%%: %.0f ms)", s.latencyMs, s.latencyP95Ms)).bold()
+                if s.clockLatencyMs > 0 {
+                    Text(String(format: "clock: screen to here %.0f ms (95%%: %.0f)", s.clockLatencyMs, s.clockLatencyP95Ms))
+                }
                 Text(String(format: "%.0f fps  %.1f Mbit/s  %@", s.fps, s.mbps, s.codec.shortName))
                 Text(String(format: "encode %.1f  network %.1f  decode %.1f ms", s.encodeMs, s.networkMs, s.decodeMs))
                 Text(String(format: "%d×%d  ping %.1f ms", s.width, s.height, s.rttMs))

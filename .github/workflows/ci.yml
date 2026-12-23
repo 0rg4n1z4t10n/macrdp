@@ -472,6 +472,25 @@ jobs:
           echo "---- server log ----"
           grep -a "viewer\|error" out/server-viewer.log | head -80
           exit $rc
+      - name: The macrdp viewer reads the latency clock
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          mkdir -p out
+          ./build/macrdp --port 3396 --viewer-port 3398 --auth password --no-audio --latency-clock \
+            > out/server-clock.log 2>&1 &
+          pid=$!
+          sleep 4
+          rc=0
+          perl -e 'alarm 40; exec @ARGV' build/viewer/macrdp-bench --host 127.0.0.1 --port 3398 --user runner \
+            --seconds 8 --min-frames 30 --expect-clock > out/viewer-clock.log 2>&1 || rc=1
+          cat out/viewer-clock.log
+          screencapture -x out/latency-clock.png || true
+          kill $pid || true
+          sleep 1
+          grep -a "viewer\|error" out/server-clock.log | head -30
+          [ $rc -eq 0 ] || echo "::error::the viewer could not read the latency clock"
+          exit $rc
       - name: Sign in with NLA
         env:
           MACRDP_PASSWORD: ci-secret
