@@ -7,8 +7,9 @@
 //   gestureprobe system    Spaces, Mission Control, App Expose, Show Desktop, apps
 //   gestureprobe tap       can a program take a gesture before the Dock does
 //   gestureprobe trackpad  does a virtual Magic Trackpad get Apple's driver
-//   gestureprobe send magnify|rotate|smart|swipe|sideways|vertical AMOUNT X Y [PID]
-//                          one gesture, as a trackpad's, with PID's app in front
+//   gestureprobe send magnify|rotate|smart|swipe|sideways|vertical AMOUNT X Y [PID [MS]]
+//                          one gesture, as a trackpad's, MS after PID's app came
+//                          to the front
 //   gestureprobe viewer PID LOG
 //                          which Mac gets the swipes made over macrdp Viewer
 //                          (LOG: what macrdp's side said, on this same Mac)
@@ -627,7 +628,7 @@ static NSUInteger said(NSString *path, NSString *what) {
 }
 
 // Gestures go to the app in front; this one is, if not for long.
-static void to_front(pid_t pid) {
+static void to_front(pid_t pid, int ms) {
 	OSStatus (*front)(ProcessSerialNumber *) = dlsym(RTLD_DEFAULT, "GetFrontProcess");
 	OSStatus (*pidOf)(const ProcessSerialNumber *, pid_t *) = dlsym(RTLD_DEFAULT, "GetProcessPID");
 	id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
@@ -639,7 +640,7 @@ static void to_front(pid_t pid) {
 		if (front(&psn) == noErr) pidOf(&psn, &now);
 		usleep(500);
 	}
-	usleep(5000);
+	usleep(ms * 1000);
 	printf("      asked %d to the front: %d, after %d looks %d is\n", pid, set, i, now);
 }
 
@@ -665,7 +666,7 @@ static int viewer(int argc, char **argv) {
 	sleep(3);
 	id w = ((NSArray *)ax((__bridge AXUIElementRef)app, @"AXWindows")).firstObject;
 	if (!w) return 1;
-	to_front(pid);
+	to_front(pid, 5);
 	sleep(1);
 	int rc = 0;
 	for (int full = 0; full < 2; full++) {
@@ -713,7 +714,7 @@ static int send_one(int argc, char **argv) {
 	// Not a warp: macOS drops input for a quarter of a second after one.
 	deliver(CGEventCreateMouseEvent(g_source, kCGEventMouseMoved, g_at, kCGMouseButtonLeft), kCGHIDEventTap);
 	usleep(100000);
-	if (argc > 6) to_front(atoi(argv[6]));
+	if (argc > 6) to_front(atoi(argv[6]), argc > 7 ? atoi(argv[7]) : 5);
 	const NSUInteger kind = [@[ @"", @"magnify", @"rotate", @"smart", @"swipe" ] indexOfObject:what];
 	if ([what isEqual:@"sideways"] || [what isEqual:@"vertical"]) {
 		swipe([what isEqual:@"sideways"] ? MRDP_GESTURE_DOCK_SIDEWAYS : MRDP_GESTURE_DOCK_VERTICAL, amount,

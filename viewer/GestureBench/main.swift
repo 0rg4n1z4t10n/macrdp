@@ -150,7 +150,8 @@ if let page = arg("--page") {
         let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         return all.reduce(into: [:]) { $0["\($1["kCGWindowOwnerName"] ?? "?")", default: 0] += 1 }
     }
-    func popup(_ title: String, _ act: () -> Void) {
+    @discardableResult
+    func popup(_ title: String, _ act: () -> Void) -> Bool {
         move(middle)
         pump(0.5)
         let before = owners()
@@ -160,9 +161,10 @@ if let page = arg("--page") {
         check(ok, "\(title): new windows of \(new)")
         session.key(0x35, down: true); session.key(0x35, down: false)
         pump(1)
+        return ok
     }
     popup("a tap of three fingers looks a word up") { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
-    popup("a force click does") {
+    let forced = popup("a force click does") {
         let p = pixel(middle)
         session.button(0, down: true, x: p.x, y: p.y)
         session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 1, value: 0.3, x: 1, y: 0.1))
@@ -178,6 +180,20 @@ if let page = arg("--page") {
         pump(0.1)
         session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 3))
         session.button(0, down: false, x: p.x, y: p.y)
+    }
+
+    if !forced {
+        let p = pixel(middle)
+        for (what, held, after) in [("right after a click", 0.0, 0.0), ("a moment after one", 0.05, 0.5), ("while the button is held", 0.5, -1)] {
+            popup("a look up \(what)") {
+                session.button(0, down: true, x: p.x, y: p.y)
+                pump(held)
+                if after < 0 { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
+                session.button(0, down: false, x: p.x, y: p.y)
+                if after > 0 { pump(after) }
+                if after >= 0 { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
+            }
+        }
     }
 
     func other() {

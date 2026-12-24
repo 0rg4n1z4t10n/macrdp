@@ -167,16 +167,20 @@ check(wait(3) { logText().components(separatedBy: "down w1 pad").count > before 
 if let probe = ProcessInfo.processInfo.environment["GESTUREPROBE"] {
     for (what, amount, there) in [("magnify", "0.25", "magnify w1 0.250"), ("rotate", "7", "rotate w1 7.00"),
                                   ("smart", "0", "smartmagnify w1"), ("swipe", "1", "swipe w1 1,0")] {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: probe)
-        p.arguments = ["send", what, amount, "\(Int(here.minX + 200))", "\(Int(here.minY + 110))", "\(pid)"]
-        try? p.run()
-        p.waitUntilExit()
-        let ok = wait(3) { logText().contains(there) }
+        // The remote app, on this same Mac, comes in front of its window here soon after.
+        var ok = false
+        for ms in [5, 15, 25, 40, 60, 100] where !ok {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: probe)
+            p.arguments = ["send", what, amount, "\(Int(here.minX + 200))", "\(Int(here.minY + 110))", "\(pid)", "\(ms)"]
+            try? p.run()
+            p.waitUntilExit()
+            ok = wait(1.5) { logText().contains(there) }
+        }
         check(ok, "a \(what) gesture on it reaches the remote app")
         if !ok {
             let at = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
-            print("      gestureprobe ended with \(p.terminationStatus); the pointer is at \(NSEvent.mouseLocation), over window \(at), this one is \(first.number); front \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "")")
+            print("      the pointer is at \(NSEvent.mouseLocation), over window \(at), this one is \(first.number); front \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "")")
             print("      the app logged " + logText().split(separator: "\n").suffix(4).joined(separator: " | "))
         }
     }

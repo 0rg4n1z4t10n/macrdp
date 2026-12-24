@@ -65,7 +65,7 @@ gui="dist/macrdp Viewer.app/Contents/MacOS/macrdp-viewer"
 if [ -x "$gui" ] && [ "${GUI:-1}" = 1 ]; then
 	echo "---- macrdp Viewer's own windows"
 	xcrun -sdk macosx swiftc -O tools/remoteapps/guitest.swift -o build/guitest 2>&1 | grep -v warning
-	perl -e 'alarm 100; exec @ARGV' build/guitest "$gui" "$PWD/$app" 3402 runner || rc=1
+	perl -e 'alarm 140; exec @ARGV' build/guitest "$gui" "$PWD/$app" 3402 runner || rc=1
 	pkill -x macrdp-app
 	pkill -x WinTestApp
 fi
