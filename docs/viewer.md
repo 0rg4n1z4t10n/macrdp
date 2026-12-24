@@ -53,7 +53,9 @@ so Windows App doesn't send any.
 | Launchpad or Apps, Show Desktop | thumb and three fingers | |
 
 What a gesture does is up to the remote Mac's own Trackpad settings: App
-Exposé's swipe, for one, is off until you switch it on there.
+Exposé's swipe, for one, is off until you switch it on there. As on any Mac,
+gestures go to the app in front. A force click looks up what is under the
+pointer, whatever else the app has for one.
 
 **Swipes for the whole Mac** (the last three rows) are normally taken by the
 Mac in front of you. When you connect, and in the window's toolbar, you choose
