@@ -49,7 +49,7 @@ pkill -x WinTestApp
 if [ "${TOUR:-1}" = 1 ]; then
 	for id in com.apple.TextEdit com.apple.Safari com.apple.finder com.apple.systempreferences com.apple.Notes; do
 		echo "---- $id"
-		perl -e 'alarm 60; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --tour "$id" --images \
+		perl -e 'alarm 90; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --tour "$id" --images \
 			--json "$out/tour-$id.json" || rc=1
 	done
 fi
@@ -80,6 +80,8 @@ for f in sorted(glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/*
         print("   ", r["usedImages"][x["imageIndex"]].get("name"), x.get("symbol"), x.get("symbolLocation"), hex(x["imageOffset"]))
 PY
 fi
+echo "---- pictures that came late ----"
+grep -a "its last picture" "$out/server.log" | head -20
 echo "---- server log ----"
 grep -a "viewer\|window\|app\|display\|error" "$out/server.log" | tail -60
 exit $rc

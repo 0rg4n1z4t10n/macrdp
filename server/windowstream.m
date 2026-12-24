@@ -255,8 +255,11 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	const int w = _pendingShot ? _pendingShot.width : _lastShot.width, h = _pendingShot ? _pendingShot.height : _lastShot.height;
 	if (w && abs(w - _width) <= 1 && abs(h - _height) <= 1)
 		return;
-	MRDP_DBG("window %u: %dx%d now, its last picture %dx%d", _window, _width, _height, w, h);
+	const uint64_t from = mrdp_now_ns();
 	[self grab];
+	MRDPWindowShot* got = _pendingShot ?: _lastShot;
+	MRDP_DBG("window %u: %dx%d now, its last picture %dx%d, a new one %dx%d after %.0f ms", _window, _width, _height, w, h,
+	         got.width, got.height, (double)(mrdp_now_ns() - from) / 1e6);
 }
 
 - (void)start

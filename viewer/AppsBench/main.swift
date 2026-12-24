@@ -338,7 +338,8 @@ func tour(_ id: String) -> Never {
         finishUp()
     }
     check(true, String(format: "its window came %.0f ms after asking", Double(w.firstNs - asked) / 1e6))
-    pump(2)
+    // Safari's first start on a new Mac keeps it busy for a while.
+    pump(short == "Safari" ? 15 : 2)
     check(true, "its windows: \(windows.values.map(describe).joined(separator: ", "))")
     printImage(short, w, side: 640)
     let one = w.state.id
