@@ -459,10 +459,11 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 						mrdp_input_gesture(self->_input, &g);
 						return;
 					}
-					if (g.kind == MRDP_GESTURE_LOOK_UP)
+					// macOS gives gestures to the app in front, wherever the pointer is.
+					pid_t front = 0;
+					if (g.kind == MRDP_GESTURE_LOOK_UP || !front_process(&front) || front != self->_pid)
 						[self hold];
-					else
-						[self uncover:n at:p];
+					[self uncover:n at:p];
 					mrdp_input_move_to(self->_input, p.x, p.y);
 					mrdp_input_gesture(self->_input, &g);
 					[self giveBackSoon];

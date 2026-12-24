@@ -167,6 +167,9 @@ check(wait(3) { logText().components(separatedBy: "down w1 pad").count > before 
 if let probe = ProcessInfo.processInfo.environment["GESTUREPROBE"] {
     for (what, amount, there) in [("magnify", "0.25", "magnify w1 0.250"), ("rotate", "7", "rotate w1 7.00"),
                                   ("smart", "0", "smartmagnify w1"), ("swipe", "1", "swipe w1 1,0")] {
+        // The remote app, on this same Mac, came in front of its window's app here.
+        AXUIElementSetAttributeValue(ax, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        check(wait(3) { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }, "its app is in front here")
         let p = Process()
         p.executableURL = URL(fileURLWithPath: probe)
         p.arguments = ["send", what, amount, "\(Int(here.minX + 200))", "\(Int(here.minY + 110))"]

@@ -43,6 +43,15 @@ jobs:
       - name: Force clicks
         if: ${{ !cancelled() }}
         run: perl -e 'alarm 40; exec @ARGV' build/gestureprobe force
+      - name: What AppKit asks of a force click
+        if: ${{ !cancelled() && inputs.probes }}
+        run: |
+          perl -e 'alarm 50; exec @ARGV' lldb -b /System/Applications/Calculator.app/Contents/MacOS/Calculator \
+            -o 'process launch --stop-at-entry' -o 'expression (void*)dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", 1)' \
+            -o "disassemble -n '-[NSEvent associatedEventsMask]'" \
+            -o "disassemble -n '-[NSImmediateActionGestureRecognizer mouseDown:]'" \
+            -o "disassemble -n '-[NSImmediateActionGestureRecognizer pressureChangeWithEvent:]'" \
+            -o "image lookup -r -n 'NSImmediateActionGestureRecognizer .*(own|ressure|hould|egin)'" -o 'process kill' 2>&1 | cut -c1-170 | head -400
       - name: In a window behind
         if: ${{ !cancelled() }}
         run: perl -e 'alarm 60; exec @ARGV' build/gestureprobe behind

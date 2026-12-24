@@ -200,23 +200,43 @@ static void app(void) {
 	}
 }
 
+// What the window server tells an app that is now in use, told to this one alone.
+static void believe(int window) {
+	OSStatus (*psnOf)(pid_t, ProcessSerialNumber *) = dlsym(RTLD_DEFAULT, "GetProcessForPID");
+	CGError (*postRecord)(ProcessSerialNumber *, uint8_t *) = sky("SLPSPostEventRecordTo");
+	ProcessSerialNumber psn = { 0 };
+	if (!psnOf || !postRecord || psnOf(getpid(), &psn) != noErr) return;
+	uint8_t r[0xf8] = { 0 };
+	r[0x04] = 0xf8;
+	r[0x08] = 0x0d;
+	r[0x8a] = 1;
+	memcpy(r + 0x3c, &window, 4);
+	postRecord(&psn, r);
+	usleep(300000);
+	printf("told it is active: active %d, in front %s\n", NSApp.active, NSWorkspace.sharedWorkspace.frontmostApplication.localizedName.UTF8String);
+}
+
 static void behind(int window) {
 	run(@"/usr/bin/open", @[ @"-a", @"Calculator" ]);
 	sleep(4);
 	printf("in front: %s, this app active: %d\n", NSWorkspace.sharedWorkspace.frontmostApplication.localizedName.UTF8String, NSApp.active);
-	enum { MOVE = 1, F51 = 2, F91 = 4, INSIDE = 8, PID = 16, SKYLIGHT = 32 };
+	enum { MOVE = 1, F51 = 2, F91 = 4, INSIDE = 8, PID = 16, SKYLIGHT = 32, ACTIVE = 64 };
 	const struct { const char *name; int how; } ways[] = {
 		{ "as it is", 0 }, { "after a move there", MOVE }, { "51", F51 }, { "91 and 92", F91 }, { "51, 91, 92", F51 | F91 },
 		{ "51, place in the window", F51 | INSIDE }, { "51, 91, 92, place", F51 | F91 | INSIDE },
 		{ "to the process", PID }, { "to the process: 51", PID | F51 }, { "to the process: 51, 91, 92, place", PID | F51 | F91 | INSIDE },
 		{ "SkyLight, process", SKYLIGHT }, { "SkyLight, process: 51", SKYLIGHT | F51 },
 		{ "SkyLight, process: all", SKYLIGHT | F51 | F91 | INSIDE },
+		{ "active, as it is", ACTIVE }, { "active, to the process", PID },
+		{ "active, to the process: all", PID | F51 | F91 | INSIDE },
+		{ "active, SkyLight, process", SKYLIGHT }, { "active, SkyLight, process: all", SKYLIGHT | F51 | F91 | INSIDE },
 	};
 	void (*setInside)(CGEventRef, CGPoint) = dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
 	void (*skyPost)(pid_t, CGEventRef) = sky("SLEventPostToPid");
 	printf("CGEventSetWindowLocation %d, SLEventPostToPid %d\n", setInside != NULL, skyPost != NULL);
 	for (size_t way = 0; way < sizeof ways / sizeof *ways; way++) {
 		const int how = ways[way].how;
+		if (how & ACTIVE) believe(window);
 		if (how & MOVE) {
 			deliver(CGEventCreateMouseEvent(g_source, kCGEventMouseMoved, g_at, kCGMouseButtonLeft), kCGHIDEventTap);
 			usleep(200000);
@@ -226,6 +246,7 @@ static void behind(int window) {
 				mrdp_gesture g = { kind, kind <= MRDP_GESTURE_ROTATE ? (uint8_t)(i + 1) : 0, i == 1 ? 0.1 : 0, kind == MRDP_GESTURE_PAGE_SWIPE, 0 };
 				CGEventRef e = mrdp_gesture_event(g_source, &g, 3);
 				CGEventSetLocation(e, g_at);
+				if (how & (PID | SKYLIGHT)) CGEventSetIntegerValueField(e, 40, getpid());
 				if (how & F51) CGEventSetIntegerValueField(e, 51, window);
 				if (how & F91) {
 					CGEventSetIntegerValueField(e, 91, window);
@@ -651,9 +672,7 @@ static int send_one(int argc, char **argv) {
 		return 2;
 	} else if (kind <= MRDP_GESTURE_ROTATE) {
 		post(kind, 1, 0, 0, 0, 3, kCGHIDEventTap);
-		usleep(16000);
 		post(kind, 2, amount, 0, 0, 3, kCGHIDEventTap);
-		usleep(16000);
 		post(kind, 3, 0, 0, 0, 3, kCGHIDEventTap);
 	} else {
 		post(kind, 0, 0, amount, 0, 3, kCGHIDEventTap);
