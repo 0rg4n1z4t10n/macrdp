@@ -100,6 +100,7 @@ check(wait(10) {
 guard let local else { exit(1) }
 check(local.activationPolicy == .regular, "it has a place in the Dock")
 let pid = local.processIdentifier
+let bundle = local.bundleURL!
 
 var w: Window?
 check(wait(15) { w = windows(of: pid).first { $0.layer == 0 && $0.title == "Test Window 1" }; return w != nil },
@@ -183,7 +184,6 @@ check(wait(6) { local.isTerminated }, "it ends when the remote app does")
 
 // Again, from its icon in the Dock or Finder, with the password it kept.
 pause(1)
-let bundle = local.bundleURL!
 let verify = Process()
 verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
 verify.arguments = ["--verify", "--verbose", bundle.appendingPathComponent("Contents/MacOS/macrdp-app").path]

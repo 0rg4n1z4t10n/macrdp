@@ -296,6 +296,9 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	uint64_t _titlePressNs;
 	CGPoint _titlePress;
 	BOOL _buttonDown;
+	atomic_uint _lentTo; // the window made key only to be scrolled, or 0
+	uint32_t _lender;    // the window that was key before, or 0: another app was in front
+	uint64_t _loan;
 
 	dispatch_queue_t _sizeQueue; // apps can take long to resize
 	NSMutableDictionary<NSNumber*, NSValue*>* _wanted;
@@ -362,6 +365,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 		{
 			const uint32_t n = get32(r);
 			dispatch_async(_inputQueue, ^{
+				[self keep];
 				[self focus:n];
 			});
 			return YES;
@@ -429,6 +433,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 						[self uncover:n at:p];
 						mrdp_input_move_to(self->_input, p.x, p.y);
 						mrdp_input_scroll_pixels(self->_input, dx, dy, phase, momentum);
+						[self giveBackSoon];
 					}
 				});
 			return YES;
@@ -867,7 +872,9 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 	for (MRDPRemoteWindow* w in _windows.allValues)
 		if (w.ax)
 			_elements[@(w.number)] = w.ax;
-	_key = _windows[@(front)] ? front : _lastMain;
+	const BOOL lent = front && front == atomic_load(&_lentTo);
+	if (!lent)
+		_key = _windows[@(front)] ? front : _lastMain;
 	os_unfair_lock_unlock(&_frameLock);
 
 	// Back to front, so that a window is there before what is attached to it.
@@ -890,7 +897,7 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 			[numbers addObject:n];
 		ask_for_notes(numbers);
 	}
-	if (front && front != _front && _windows[@(front)])
+	if (front && !lent && front != _front && _windows[@(front)])
 	{
 		_front = front;
 		NSMutableData* m = message(MSG_WINDOW_FRONT);
@@ -1113,6 +1120,21 @@ static uint32_t window_under(CGPoint p)
 	return number;
 }
 
+static BOOL front_process(pid_t* out)
+{
+	typedef OSStatus (*front_fn)(ProcessSerialNumber*);
+	typedef OSStatus (*pid_fn)(const ProcessSerialNumber*, pid_t*);
+	static front_fn front;
+	static pid_fn pidOf;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		front = dlsym(RTLD_DEFAULT, "GetFrontProcess");
+		pidOf = dlsym(RTLD_DEFAULT, "GetProcessPID");
+	});
+	ProcessSerialNumber psn = { 0 };
+	return front && pidOf && front(&psn) == noErr && pidOf(&psn, out) == noErr;
+}
+
 // Makes a window the key one of the app in front, without the app's other
 // windows coming along.
 - (void)focus:(uint32_t)number
@@ -1161,6 +1183,42 @@ static uint32_t window_under(CGPoint p)
 	return under && under != number;
 }
 
+// The window that was key before one was scrolled is key again.
+- (void)giveBack
+{
+	const uint32_t number = atomic_load(&_lentTo);
+	const uint64_t loan = ++_loan;
+	if (!number)
+		return;
+	if (_lender && _lender != number)
+		[self focus:_lender];
+	else if (!_lender)
+		[self stepBack];
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), _inputQueue, ^{
+		if (self->_loan == loan)
+			atomic_store(&self->_lentTo, 0);
+	});
+}
+
+// After the last of a scroll's events.
+- (void)giveBackSoon
+{
+	if (!atomic_load(&_lentTo))
+		return;
+	const uint64_t loan = ++_loan;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), _inputQueue, ^{
+		if (self->_loan == loan)
+			[self giveBack];
+	});
+}
+
+// The viewer's side chose a window: nothing to give back.
+- (void)keep
+{
+	_loan++;
+	atomic_store(&_lentTo, 0);
+}
+
 // WindowServer puts a raised window in front a moment after it is asked to.
 - (BOOL)wait:(int)ms forUncovered:(uint32_t)number at:(CGPoint)p
 {
@@ -1184,6 +1242,14 @@ static uint32_t window_under(CGPoint p)
 	if (!el)
 		return;
 	const uint64_t from = mrdp_now_ns();
+	if (!atomic_load(&_lentTo))
+	{
+		pid_t pid = 0;
+		os_unfair_lock_lock(&_frameLock);
+		_lender = front_process(&pid) && pid == _pid ? _key : 0;
+		os_unfair_lock_unlock(&_frameLock);
+	}
+	atomic_store(&_lentTo, number);
 	AXUIElementPerformAction((__bridge AXUIElementRef)el, kAXRaiseAction);
 	BOOL done = [self wait:60 forUncovered:number at:p];
 	if (!done)
@@ -1195,24 +1261,11 @@ static uint32_t window_under(CGPoint p)
 	         (double)(mrdp_now_ns() - from) / 1e6);
 }
 
-static BOOL front_process(pid_t* out)
-{
-	typedef OSStatus (*front_fn)(ProcessSerialNumber*);
-	typedef OSStatus (*pid_fn)(const ProcessSerialNumber*, pid_t*);
-	static front_fn front;
-	static pid_fn pidOf;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		front = dlsym(RTLD_DEFAULT, "GetFrontProcess");
-		pidOf = dlsym(RTLD_DEFAULT, "GetProcessPID");
-	});
-	ProcessSerialNumber psn = { 0 };
-	return front && pidOf && front(&psn) == noErr && pidOf(&psn, out) == noErr;
-}
-
 // Keys go to whichever app is in front: this one, before a key of its own.
 - (void)hold
 {
+	if (atomic_load(&_lentTo))
+		[self giveBack];
 	pid_t pid = 0;
 	if (!front_process(&pid) || pid == _pid)
 		return;
@@ -1320,6 +1373,7 @@ static BOOL front_process(pid_t* out)
 		mrdp_input_button_at(_input, button, false, p.x, p.y);
 		return;
 	}
+	[self keep];
 	if (![self attached:number] && [self covered:number at:p])
 	{
 		[self focus:number];

@@ -640,7 +640,11 @@ if let second = newWindow(attached: false, after: known, within: 4) {
     let pad2 = layout(2, "pad")
     session.scroll(two, at: pad2, dx: 0, dy: -30, phase: 0, momentum: 0)
     expect("scroll w2", "a scroll reaches the window behind")
-    check(!logged("became-key w2"), "which stays behind: \(newLog())")
+    pump(1.2)
+    check(front == one, "which stays behind here")
+    mark()
+    session.key(0x01, down: true); session.key(0x01, down: false)
+    expect("key w1 1 's'", "and keys still go to the one in front")
     command("title 2 Renamed")
     check(wait(2) { second.state.title == "Renamed" }, "a new title: \(second.state.title)")
     let before = second.state.frame
