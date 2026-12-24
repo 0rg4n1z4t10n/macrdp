@@ -129,7 +129,7 @@ static NSMutableArray<NSString *> *g_seen;
 - (void)swipeWithEvent:(NSEvent *)e { [self see:e as:@"swipe"]; }
 - (void)quickLookWithEvent:(NSEvent *)e { [self see:e as:@"quickLook"]; }
 - (void)pressureChangeWithEvent:(NSEvent *)e { [self see:e as:@"pressure"]; }
-- (void)immediate:(NSImmediateActionGestureRecognizer *)r {
+- (void)immediate:(NSGestureRecognizer *)r {
 	if (r.state == NSGestureRecognizerStateBegan || r.state == NSGestureRecognizerStateEnded)
 		@synchronized(g_seen) { [g_seen addObject:[NSString stringWithFormat:@"immediateAction(state %ld)", (long)r.state]]; }
 }
@@ -146,8 +146,8 @@ static NSWindow *window(void) {
 	                                              defer:NO];
 	w.title = @"gestureprobe";
 	w.contentView = [[Pad alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
-	NSImmediateActionGestureRecognizer *r = [[NSImmediateActionGestureRecognizer alloc] initWithTarget:w.contentView action:@selector(immediate:)];
-	[w.contentView addGestureRecognizer:r];
+	NSGestureRecognizer *r = [[NSClassFromString(@"NSImmediateActionGestureRecognizer") alloc] initWithTarget:w.contentView action:@selector(immediate:)];
+	if (r) [w.contentView addGestureRecognizer:r];
 	[w makeKeyAndOrderFront:nil];
 	[w makeFirstResponder:w.contentView];
 	[NSApp activateIgnoringOtherApps:YES];
@@ -204,27 +204,43 @@ static void behind(int window) {
 	run(@"/usr/bin/open", @[ @"-a", @"Calculator" ]);
 	sleep(4);
 	printf("in front: %s, this app active: %d\n", NSWorkspace.sharedWorkspace.frontmostApplication.localizedName.UTF8String, NSApp.active);
-	const char *ways[] = { "as it is", "after a move there", "field 51", "fields 91 and 92", "51, 91 and 92", "to the process", "to the process, with 51, 91 and 92" };
-	for (int way = 0; way < 7; way++) {
-		if (way == 1) {
+	enum { MOVE = 1, F51 = 2, F91 = 4, INSIDE = 8, PID = 16, SKYLIGHT = 32 };
+	const struct { const char *name; int how; } ways[] = {
+		{ "as it is", 0 }, { "after a move there", MOVE }, { "51", F51 }, { "91 and 92", F91 }, { "51, 91, 92", F51 | F91 },
+		{ "51, place in the window", F51 | INSIDE }, { "51, 91, 92, place", F51 | F91 | INSIDE },
+		{ "to the process", PID }, { "to the process: 51", PID | F51 }, { "to the process: 51, 91, 92, place", PID | F51 | F91 | INSIDE },
+		{ "SkyLight, process", SKYLIGHT }, { "SkyLight, process: 51", SKYLIGHT | F51 },
+		{ "SkyLight, process: all", SKYLIGHT | F51 | F91 | INSIDE },
+	};
+	void (*setInside)(CGEventRef, CGPoint) = dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
+	void (*skyPost)(pid_t, CGEventRef) = sky("SLEventPostToPid");
+	printf("CGEventSetWindowLocation %d, SLEventPostToPid %d\n", setInside != NULL, skyPost != NULL);
+	for (size_t way = 0; way < sizeof ways / sizeof *ways; way++) {
+		const int how = ways[way].how;
+		if (how & MOVE) {
 			deliver(CGEventCreateMouseEvent(g_source, kCGEventMouseMoved, g_at, kCGMouseButtonLeft), kCGHIDEventTap);
 			usleep(200000);
 		}
-		for (int i = 0; i < 3; i++) {
-			mrdp_gesture g = { MRDP_GESTURE_MAGNIFY, (uint8_t)(i + 1), i == 1 ? 0.1 : 0, 0, 0 };
-			CGEventRef e = mrdp_gesture_event(g_source, &g, 3);
-			CGEventSetLocation(e, g_at);
-			if (way == 2 || way == 4 || way == 6) CGEventSetIntegerValueField(e, 51, window);
-			if (way == 3 || way == 4 || way == 6) {
-				CGEventSetIntegerValueField(e, 91, window);
-				CGEventSetIntegerValueField(e, 92, window);
+		for (uint8_t kind = MRDP_GESTURE_MAGNIFY; kind <= MRDP_GESTURE_PAGE_SWIPE; kind++) {
+			for (int i = 0; i < (kind <= MRDP_GESTURE_ROTATE ? 3 : 1); i++) {
+				mrdp_gesture g = { kind, kind <= MRDP_GESTURE_ROTATE ? (uint8_t)(i + 1) : 0, i == 1 ? 0.1 : 0, kind == MRDP_GESTURE_PAGE_SWIPE, 0 };
+				CGEventRef e = mrdp_gesture_event(g_source, &g, 3);
+				CGEventSetLocation(e, g_at);
+				if (how & F51) CGEventSetIntegerValueField(e, 51, window);
+				if (how & F91) {
+					CGEventSetIntegerValueField(e, 91, window);
+					CGEventSetIntegerValueField(e, 92, window);
+				}
+				if ((how & INSIDE) && setInside) setInside(e, CGPointMake(300, 214));
+				if (how & SKYLIGHT) {
+					if (skyPost) skyPost(getpid(), e);
+				} else if (how & PID) CGEventPostToPid(getpid(), e);
+				else CGEventPost(kCGHIDEventTap, e);
+				CFRelease(e);
+				usleep(10000);
 			}
-			if (way < 5) CGEventPost(kCGHIDEventTap, e);
-			else CGEventPostToPid(getpid(), e);
-			CFRelease(e);
-			usleep(20000);
 		}
-		take([NSString stringWithFormat:@"%s:", ways[way]].UTF8String);
+		take([NSString stringWithFormat:@"%s:", ways[way].name].UTF8String);
 	}
 }
 
