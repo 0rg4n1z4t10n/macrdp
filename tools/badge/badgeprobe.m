@@ -270,6 +270,73 @@ static void dump(void)
 	}
 }
 
+@interface Ear : NSObject <SCStreamOutput>
+@property(nonatomic) int buffers;
+@property(nonatomic) double loudest;
+@end
+@implementation Ear
+- (void)stream:(SCStream*)s didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)type
+{
+	if (type != SCStreamOutputTypeAudio)
+		return;
+	_buffers++;
+	CMBlockBufferRef b = CMSampleBufferGetDataBuffer(sb);
+	const size_t n = b ? CMBlockBufferGetDataLength(b) : 0;
+	NSMutableData* d = [NSMutableData dataWithLength:n];
+	if (n && CMBlockBufferCopyDataBytes(b, 0, n, d.mutableBytes) == noErr)
+		for (size_t i = 0; i < n / 4; i++)
+			_loudest = MAX(_loudest, fabs(((const float*)d.bytes)[i]));
+}
+@end
+
+static void sound(void)
+{
+	for (int way = 0; way < 6; way++)
+	{
+		SCShareableContent* c = content();
+		SCRunningApplication* app = nil;
+		NSMutableArray* others = [NSMutableArray array];
+		for (SCRunningApplication* a in c.applications)
+			if (a.processID == g_pid)
+				app = a;
+			else
+				[others addObject:a];
+		SCDisplay* d = c.displays.firstObject;
+		SCContentFilter* f = way < 3 ? [[SCContentFilter alloc] initWithDisplay:d includingApplications:@[ app ] exceptingWindows:@[]]
+		                     : way < 5 ? [[SCContentFilter alloc] initWithDisplay:d excludingApplications:others exceptingWindows:@[]]
+		                               : [[SCContentFilter alloc] initWithDisplay:d excludingWindows:@[]];
+		SCStreamConfiguration* k = [SCStreamConfiguration new];
+		k.capturesAudio = YES;
+		k.width = k.height = 2;
+		Ear* e = [Ear new];
+		SCStream* s = [[SCStream alloc] initWithFilter:f configuration:k delegate:nil];
+		[s addStreamOutput:e type:SCStreamOutputTypeAudio sampleHandlerQueue:dispatch_queue_create("a", 0) error:nil];
+		void (*set)(id, SEL, long) = (void (*)(id, SEL, long))objc_msgSend;
+		if (way == 1 || way == 4)
+			set(s, NSSelectorFromString(@"setClientOutputType:"), 0);
+		dispatch_semaphore_t done = dispatch_semaphore_create(0);
+		__block NSError* failed = nil;
+		[s startCaptureWithCompletionHandler:^(NSError* x) {
+			failed = x;
+			dispatch_semaphore_signal(done);
+		}];
+		dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+		if (way == 2)
+			set(s, NSSelectorFromString(@"setClientOutputType:"), 0);
+		run_for(0.5);
+		tell(@"sound 1");
+		run_for(1.5);
+		const char* names[] = { "app", "app type 0", "app type 0 later", "not others", "not others type 0", "display" };
+		printf("sound %s: %d buffers, loudest %.3f %s\n", names[way], e.buffers, e.loudest, failed.localizedDescription.UTF8String ?: "");
+		badge(names[way]);
+		[s stopCaptureWithCompletionHandler:^(NSError* x) {
+			dispatch_semaphore_signal(done);
+		}];
+		dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+		run_for(0.7);
+	}
+}
+
 static void client(void)
 {
 	SCWindow* w = nil;
@@ -537,6 +604,8 @@ int main(int argc, char** argv)
 		run_for(0.5);
 		if (!strcmp(section, "streams"))
 			streams();
+		else if (!strcmp(section, "sound"))
+			sound();
 		else if (!strcmp(section, "client"))
 			client();
 		else if (!strcmp(section, "hw"))

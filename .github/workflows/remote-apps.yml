@@ -10,6 +10,7 @@ on:
       - server/**
       - viewer/**
       - tools/remoteapps/**
+      - tools/badge/**
       - tools/build-viewer.sh
       - CMakeLists.txt
       - .github/workflows/remote-apps.yml
@@ -39,16 +40,12 @@ jobs:
           GUI: 0
           TOUR: 0
         run: tools/remoteapps/ci.sh out/apps-own --set apps-screen=own
-      - name: How macOS captures single windows
+      - name: How macOS hears an app
         if: always()
         run: |
-          clang -fobjc-arc -O2 -mmacosx-version-min=14.0 -Wno-deprecated-declarations -o build/windowprobe \
-            tools/remoteapps/windowprobe.m -framework AppKit -framework ApplicationServices -framework CoreMedia \
-            -framework CoreVideo -framework IOSurface -framework ScreenCaptureKit
-          for s in classes latency menu resize notify input windows many; do
-            perl -e 'alarm 60; exec @ARGV' build/windowprobe build/WinTestApp.app/Contents/MacOS/WinTestApp $s || echo "$s: exit $?"
-            pkill -x WinTestApp || true
-          done
+          clang -fobjc-arc -O2 -mmacosx-version-min=14.0 -Wno-deprecated-declarations -o build/badgeprobe tools/badge/badgeprobe.m \
+            -framework AppKit -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit -framework QuartzCore
+          perl -e 'alarm 60; exec @ARGV' build/badgeprobe build/WinTestApp.app/Contents/MacOS/WinTestApp sound
       - name: Upload test output
         if: always()
         uses: actions/upload-artifact@v4

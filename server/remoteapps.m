@@ -1161,6 +1161,19 @@ static uint32_t window_under(CGPoint p)
 	return under && under != number;
 }
 
+// WindowServer puts a raised window in front a moment after it is asked to.
+- (BOOL)wait:(int)ms forUncovered:(uint32_t)number at:(CGPoint)p
+{
+	const uint64_t end = mrdp_now_ns() + (uint64_t)ms * NSEC_PER_MSEC;
+	while ([self covered:number at:p])
+	{
+		if (mrdp_now_ns() > end)
+			return NO;
+		usleep(2000);
+	}
+	return YES;
+}
+
 // The wheel turns what is under the pointer, whichever window is in use. Over
 // there it has to be uncovered for that, which nobody sees.
 - (void)uncover:(uint32_t)number at:(CGPoint)p
@@ -1170,9 +1183,16 @@ static uint32_t window_under(CGPoint p)
 	id el = [self elementOf:number];
 	if (!el)
 		return;
+	const uint64_t from = mrdp_now_ns();
 	AXUIElementPerformAction((__bridge AXUIElementRef)el, kAXRaiseAction);
-	if ([self covered:number at:p])
+	BOOL done = [self wait:60 forUncovered:number at:p];
+	if (!done)
+	{
 		[self focus:number];
+		done = [self wait:100 forUncovered:number at:p];
+	}
+	MRDP_DBG("%s: window %u uncovered to scroll it: %d, %.0f ms", _name.UTF8String, number, done,
+	         (double)(mrdp_now_ns() - from) / 1e6);
 }
 
 static BOOL front_process(pid_t* out)
@@ -1301,7 +1321,12 @@ static BOOL front_process(pid_t* out)
 		return;
 	}
 	if (![self attached:number] && [self covered:number at:p])
+	{
 		[self focus:number];
+		if (![self wait:200 forUncovered:number at:p])
+			MRDP_DBG("%s: window %u is still covered by %u", _name.UTF8String, number,
+			         window_under(CGPointMake(p.x + desktop().origin.x, p.y + desktop().origin.y)));
+	}
 	if (button == 0 && ![self attached:number])
 	{
 		const CGRect all = desktop();

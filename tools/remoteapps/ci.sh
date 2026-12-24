@@ -61,8 +61,25 @@ if [ -x "$gui" ] && [ "${GUI:-1}" = 1 ]; then
 	pkill -x macrdp-app
 	pkill -x WinTestApp
 fi
-kill $pid
-sleep 1
+if kill -0 $pid 2> /dev/null; then
+	kill $pid
+	sleep 1
+else
+	echo "FAIL  macrdp's side crashed"
+	rc=1
+	sleep 5
+	python3 - <<'PY'
+import glob, json, os
+for f in sorted(glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/*.ips")))[-4:]:
+    head, body = open(f).read().split("\n", 1)
+    r = json.loads(body)
+    print(os.path.basename(f), r.get("exception"), r.get("lastExceptionBacktrace", "")and"exception")
+    t = r["threads"][r.get("faultingThread", 0)]
+    print("  queue", t.get("queue"))
+    for x in t["frames"][:24]:
+        print("   ", r["usedImages"][x["imageIndex"]].get("name"), x.get("symbol"), x.get("symbolLocation"), hex(x["imageOffset"]))
+PY
+fi
 echo "---- server log ----"
 grep -a "viewer\|window\|app\|display\|error" "$out/server.log" | tail -60
 exit $rc

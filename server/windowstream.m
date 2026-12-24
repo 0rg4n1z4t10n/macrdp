@@ -248,8 +248,10 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 - (void)catchUp
 {
 	const int w = _pendingShot ? _pendingShot.width : _lastShot.width, h = _pendingShot ? _pendingShot.height : _lastShot.height;
-	if (!w || abs(w - _width) > 1 || abs(h - _height) > 1)
-		[self grab];
+	if (w && abs(w - _width) <= 1 && abs(h - _height) <= 1)
+		return;
+	MRDP_DBG("window %u: %dx%d now, its last picture %dx%d", _window, _width, _height, w, h);
+	[self grab];
 }
 
 - (void)start
@@ -363,7 +365,9 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 				[self retry:failed.localizedDescription];
 			}
 			else if (self->_stream == stream && (w != self->_streamWidth || h != self->_streamHeight))
-				[stream updateConfiguration:[self configuration] completionHandler:nil];
+				[stream updateConfiguration:[self configuration]
+			                 completionHandler:^(NSError* e){
+			                 }];
 		});
 	}];
 }
@@ -842,7 +846,8 @@ static void own_colours(uint8_t* row, int w)
 	if (atomic_exchange(&_stopped, true))
 		return;
 	dispatch_async(_queue, ^{
-		[self->_stream stopCaptureWithCompletionHandler:nil];
+		[self->_stream stopCaptureWithCompletionHandler:^(NSError* e){
+		                                         }];
 		self->_stream = nil;
 		[self->_encoder invalidate];
 		self->_encoder = nil;

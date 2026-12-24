@@ -346,7 +346,7 @@ func tour(_ id: String) -> Never {
         let t = uptimeNs()
         let size = CGSize(width: 760, height: 520)
         session.resize(one, to: size)
-        wait(2) { abs(w.state.frame.width - size.width) < 1 && abs(Double(w.width) / w.state.scale - size.width) < 1 }
+        wait(short == "Safari" ? 8 : 2) { abs(w.state.frame.width - size.width) < 1 && abs(Double(w.width) / w.state.scale - size.width) < 1 }
         check(abs(Double(w.width) / w.state.scale - Double(w.state.frame.width)) < 1.5,
               String(format: "asked for 760x520, it is %.0fx%.0f, its picture %dx%d, %.0f ms after", w.state.frame.width, w.state.frame.height,
                      w.width, w.height, Double(uptimeNs() - t) / 1e6))

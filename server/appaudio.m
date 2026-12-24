@@ -2,13 +2,13 @@
 
 #import "appaudio.h"
 
+#import <AppKit/AppKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
 #include <math.h>
 
 #include "log.h"
-#import "windowstream.h"
 
 #define RATE 48000
 #define SILENCE_FRAMES (RATE / 2)
@@ -23,6 +23,7 @@
 	dispatch_queue_t _queue;
 	SCStream* _stream;
 	BOOL _stopped;
+	id _launches;
 	int _tries;
 	size_t _silent;
 	NSMutableData* _samples;
@@ -64,9 +65,7 @@
 	SCDisplay* display = content.displays.firstObject;
 	if (!app || !display)
 		return [self again:error];
-	SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:display
-	                                             includingApplications:@[ app ]
-	                                                  exceptingWindows:@[]];
+	SCContentFilter* filter = [self filterOf:content];
 	SCStreamConfiguration* c = [SCStreamConfiguration new];
 	c.capturesAudio = YES;
 	c.sampleRate = RATE;
@@ -80,8 +79,18 @@
 	NSError* failed = nil;
 	if (![stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:_queue error:&failed])
 		return [self again:failed];
-	mrdp_stream_without_badge(stream);
 	_stream = stream;
+	if (!_launches)
+	{
+		__weak MRDPAppAudio* weak = self;
+		_launches = [NSWorkspace.sharedWorkspace.notificationCenter
+		    addObserverForName:NSWorkspaceDidLaunchApplicationNotification
+		                object:nil
+		                 queue:nil
+		            usingBlock:^(NSNotification* n) {
+			            [weak othersChanged];
+		            }];
+	}
 	[stream startCaptureWithCompletionHandler:^(NSError* e) {
 		if (e)
 			dispatch_async(self->_queue, ^{
@@ -89,6 +98,34 @@
 				[self again:e];
 			});
 	}];
+}
+
+// Everything but the other apps. A stream of just the one would make macOS
+// put its sharing badge on all of the app's windows.
+- (SCContentFilter*)filterOf:(SCShareableContent*)content
+{
+	NSMutableArray* others = [NSMutableArray array];
+	for (SCRunningApplication* a in content.applications)
+		if (a.processID != _pid)
+			[others addObject:a];
+	return [[SCContentFilter alloc] initWithDisplay:content.displays.firstObject
+	                          excludingApplications:others
+	                               exceptingWindows:@[]];
+}
+
+// Any thread: another app opened.
+- (void)othersChanged
+{
+	[SCShareableContent getShareableContentExcludingDesktopWindows:NO
+	                                           onScreenWindowsOnly:NO
+	                                             completionHandler:^(SCShareableContent* content, NSError* error) {
+		                                             dispatch_async(self->_queue, ^{
+			                                             if (self->_stream && content.displays.count)
+				                                             [self->_stream updateContentFilter:[self filterOf:content]
+				                                                              completionHandler:^(NSError* e){
+				                                                              }];
+		                                             });
+	                                             }];
 }
 
 // Queue.
@@ -165,7 +202,11 @@
 {
 	dispatch_async(_queue, ^{
 		self->_stopped = YES;
-		[self->_stream stopCaptureWithCompletionHandler:nil];
+		if (self->_launches)
+			[NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self->_launches];
+		self->_launches = nil;
+		[self->_stream stopCaptureWithCompletionHandler:^(NSError* e){
+		                                         }];
 		self->_stream = nil;
 	});
 }
