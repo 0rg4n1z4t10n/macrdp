@@ -26,7 +26,15 @@ if [ -x "$gui" ]; then
 	defaults write $id host 127.0.0.1
 	defaults write $id port -int 3403
 	defaults write $id user runner
-	security add-generic-password -U -A -s $id -a "127.0.0.1|runner" -w "$MACRDP_PASSWORD"
+	# In a keychain whose password is known, so that macOS doesn't ask about the viewer.
+	keys=$(mktemp -d)/test.keychain-db
+	security create-keychain -p test "$keys"
+	security default-keychain -s "$keys"
+	security list-keychains -s "$keys"
+	security unlock-keychain -p test "$keys"
+	security add-generic-password -A -s $id -a "127.0.0.1|runner" -w "$MACRDP_PASSWORD" "$keys"
+	hash=$(codesign -dvvv "dist/macrdp Viewer.app" 2>&1 | sed -n 's/^CDHash=//p')
+	security set-generic-password-partition-list -S "apple-tool:,apple:,unsigned:,cdhash:$hash" -s $id -k test "$keys" > /dev/null
 	kill $pid
 	sleep 1
 	build/viewerhost 3403 "$out/cert.pem" "$out/key.pem" > "$out/viewer.log" 2>&1 &
