@@ -332,7 +332,8 @@ static uint32_t top_window(pid_t pid)
 	NSMutableDictionary<NSNumber*, NSNumber*>* _attached; // to which window
 	NSMutableSet<NSNumber*>* _menus;
 	NSMutableDictionary<NSNumber*, MRDPWindowStream*>* _streams;
-	uint32_t _key; // the app's key window
+	uint32_t _key;     // the app's key window, or the last one
+	uint32_t _focused; // the one it says has the keys now, or 0
 
 	dispatch_queue_t _inputQueue; // events, in order
 	mrdp_input* _input;
@@ -995,6 +996,7 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 	for (MRDPRemoteWindow* w in _windows.allValues)
 		if (w.ax)
 			_elements[@(w.number)] = w.ax;
+	_focused = front;
 	const BOOL lent = front && front == atomic_load(&_lentTo);
 	if (!lent)
 		_key = _windows[@(front)] ? front : _lastMain;
@@ -1399,7 +1401,7 @@ static NSCursor* cursor_over(AXUIElementRef app, CGPoint p)
 	{
 		// AppKit only takes another key window with a new start, and some apps
 		// miss one that comes at once.
-		mrdp_direct_set_active(_pid, key, false);
+		mrdp_direct_set_active(_pid, key ?: number, false);
 		usleep(40000);
 		mrdp_direct_set_active(_pid, number, true);
 	}
@@ -1423,7 +1425,7 @@ static NSCursor* cursor_over(AXUIElementRef app, CGPoint p)
 	if (_toldKey && mrdp_now_ns() - _toldNs < 300 * NSEC_PER_MSEC)
 		return _toldKey;
 	os_unfair_lock_lock(&_frameLock);
-	const uint32_t key = _key;
+	const uint32_t key = _focused;
 	os_unfair_lock_unlock(&_frameLock);
 	return key;
 }
@@ -1682,7 +1684,10 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 {
 	if (_direct)
 	{
-		[self wake:[self keyWindow]];
+		os_unfair_lock_lock(&_frameLock);
+		const uint32_t window = _focused ?: _key;
+		os_unfair_lock_unlock(&_frameLock);
+		[self wake:_toldKey && [self keyWindow] == _toldKey ? _toldKey : window];
 		return;
 	}
 	if (atomic_load(&_lentTo))
@@ -1798,14 +1803,15 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		if (!self->_borrowed || self->_errand != errand || self->_buttonDown)
 			return;
 		self->_borrowed = NO;
-		CGWarpMouseCursorPosition(self->_home);
-		CGAssociateMouseAndMouseCursorPosition(true);
+		// By an event, so that it comes after those of the drag.
+		const CGRect all = desktop();
+		mrdp_input_move_to(self->_input, self->_home.x - all.origin.x, self->_home.y - all.origin.y);
 		if (self->_homeFront && self->_homeFront != self->_pid)
 		{
 			bring_front(self->_homeFront, self->_homeWindow);
 			self->_told = NO;
 			self->_toldKey = 0;
-			[self wake:[self keyWindow]];
+			[self hold];
 		}
 	});
 }
