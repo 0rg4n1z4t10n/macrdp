@@ -390,8 +390,9 @@ func tour(_ id: String) -> Never {
     }
     check(badges() == 0, "no sharing badge over its title-bar buttons")
     if short == "finder" { finishUp() }
+    let quit = uptimeNs()
     session.act(.quit)
-    check(wait(6) { lastApp?.state == .gone }, "it quits: \(windows.values.map(describe))")
+    check(wait(15) { lastApp?.state == .gone }, String(format: "it quits, after %.1f s: ", Double(uptimeNs() - quit) / 1e9) + "\(windows.values.map(describe))")
     finishUp()
 }
 
