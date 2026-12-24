@@ -88,7 +88,8 @@ enum
 #define CLIPBOARD_MAX (12u << 20)
 #define TITLE_ZONE 90.0
 #define DOUBLE_CLICK_NS 500000000ull
-#define MOST_REGIONS 1500
+#define MOST_REGIONS 8000
+#define FEW_REGIONS 400
 
 // ---- Accessibility ----
 
@@ -280,6 +281,11 @@ static NSInteger drag_count(void)
 	return [NSPasteboard pasteboardWithName:NSPasteboardNameDrag].changeCount;
 }
 
+static BOOL drags_take_events(void)
+{
+	return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){ 27, 0, 0 }];
+}
+
 static BOOL dragging_window(void)
 {
 	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
@@ -362,9 +368,7 @@ static uint32_t top_window(pid_t pid)
 	atomic_bool _active; // it says that it is
 	id _lit;             // the menu item that the pointer is over
 	uint32_t _inside;    // the window told that the pointer is in it
-	uint64_t _insideRegions[MOST_REGIONS];
-	size_t _insideCount;
-	CGPoint _insideAt;
+	NSMutableDictionary<NSNumber*, NSValue*>* _entered; // and where this Mac's own pointer was then
 	NSInteger _dragCount; // of the drag pasteboard, at the press
 	BOOL _borrowed;       // this Mac's pointer is in use, for a drag and drop
 	uint64_t _errand;
@@ -410,6 +414,7 @@ static uint32_t top_window(pid_t pid)
 	_elements = [NSMutableDictionary dictionary];
 	_attached = [NSMutableDictionary dictionary];
 	_menus = [NSMutableSet set];
+	_entered = [NSMutableDictionary dictionary];
 	_streams = [NSMutableDictionary dictionary];
 	_wanted = [NSMutableDictionary dictionary];
 	_frameLock = OS_UNFAIR_LOCK_INIT;
@@ -662,8 +667,7 @@ static uint32_t top_window(pid_t pid)
 			c.activates = !self->_direct;
 			if (self->_direct)
 			{
-				mrdp_direct_count();
-				mrdp_direct_count_programs();
+				mrdp_direct_sample();
 			}
 			c.addsToRecentItems = NO;
 			[ws openApplicationAtURL:url
@@ -1020,13 +1024,6 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 	os_unfair_lock_unlock(&_frameLock);
 	if (opened.count)
 	{
-		if (_direct)
-		{
-			mrdp_direct_count();
-			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), _queue, ^{
-				mrdp_direct_count();
-			});
-		}
 		if (!_looked)
 			[self lookAtToolkit];
 		NSMutableArray* numbers = [NSMutableArray array];
@@ -1299,39 +1296,55 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 		mrdp_input_aim(_input, _pid, number, CGPointZero);
 }
 
-// The window's hovering begins, and that of the last one ends.
+static CGPoint own_pointer(void)
+{
+	CGEventRef now = CGEventCreate(NULL);
+	const CGPoint at = now ? CGEventGetLocation(now) : CGPointZero;
+	if (now)
+		CFRelease(now);
+	return at;
+}
+
+// The window's hovering begins, and that of the last one ends. An entered
+// window stays so until this Mac's own pointer passes over it.
 - (void)enter:(uint32_t)number at:(CGPoint)p
 {
-	if (_inside != number)
-	{
-		[self leave];
-		_insideCount = mrdp_direct_regions(_pid, number, _insideRegions, MOST_REGIONS);
-		_inside = number;
-		_insideAt = p;
-		[self cross:YES];
-	}
-	_insideAt = p;
-}
-
-- (void)leave
-{
-	if (_inside)
-		[self cross:NO];
-	_inside = 0;
-}
-
-- (void)cross:(BOOL)in
-{
+	if (_inside == number)
+		return;
+	[self leave];
+	CGPoint same;
+	[self point:&same in:number x:0 y:0]; // events are for this window again
+	_inside = number;
+	const CGPoint own = own_pointer();
+	NSValue* then = _entered[@(number)];
+	if (then && CGPointEqualToPoint(NSPointToCGPoint(then.pointValue), own))
+		return;
+	_entered[@(number)] = [NSValue valueWithPoint:NSPointFromCGPoint(own)];
 	os_unfair_lock_lock(&_frameLock);
-	NSValue* v = _frames[@(_inside)];
+	NSValue* v = _frames[@(number)];
 	os_unfair_lock_unlock(&_frameLock);
 	if (!v)
 		return;
 	const CGRect f = NSRectToCGRect(v.rectValue), all = desktop();
-	const CGPoint at = CGPointMake(_insideAt.x + all.origin.x, _insideAt.y + all.origin.y);
-	for (size_t i = 0; i < _insideCount; i++)
-		mrdp_direct_cross(_pid, _inside, _insideRegions[i], in, at, CGPointMake(at.x - f.origin.x, at.y - f.origin.y),
-		                  f.size.height);
+	const CGPoint at = CGPointMake(p.x + all.origin.x, p.y + all.origin.y);
+	const pid_t pid = _pid;
+	NSMutableData* regions = [NSMutableData dataWithLength:MOST_REGIONS * sizeof(uint64_t)];
+	const size_t n = mrdp_direct_regions(pid, number, regions.mutableBytes, MOST_REGIONS);
+	void (^tell)(void) = ^{
+		mrdp_direct_enter(pid, number, regions.bytes, n, at, CGPointMake(at.x - f.origin.x, at.y - f.origin.y), f.size.height);
+	};
+	if (n > FEW_REGIONS)
+		dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), tell);
+	else
+		tell();
+}
+
+- (void)leave
+{
+	CGPoint out;
+	if (_inside && !_buttonDown && [self point:&out in:_inside x:-20 y:-20])
+		mrdp_input_move_to(_input, out.x, out.y);
+	_inside = 0;
 }
 
 // ---- The pointer's shape ----
@@ -1758,7 +1771,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 			[self enter:number at:p];
 			[self shapeAt:p];
 		}
-		else if (_pressButton == 0 && drag_count() != _dragCount)
+		else if (_pressButton == 0 && !drags_take_events() && drag_count() != _dragCount)
 		{
 			[self borrow:number at:p];
 			return;
@@ -1775,7 +1788,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 
 // ---- Drag and drop ----
 
-// macOS runs a drag and drop session by its own pointer and button, so one
+// Before 27, macOS runs a drag and drop session by its own pointer and button, so one
 // that begins in an app ends at once when only the app was told of the press.
 // It is then made again with the pointer, which goes back afterwards.
 
@@ -1784,9 +1797,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	mrdp_input_button_at(_input, 0, false, p.x, p.y);
 	for (int i = 0; i < 40 && dragging_window(); i++)
 		usleep(10000);
-	CGEventRef now = CGEventCreate(NULL);
-	_home = CGEventGetLocation(now);
-	CFRelease(now);
+	_home = own_pointer();
 	_homeFront = 0;
 	front_process(&_homeFront);
 	_homeWindow = top_window(_homeFront);

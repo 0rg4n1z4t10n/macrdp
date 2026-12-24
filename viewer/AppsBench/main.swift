@@ -556,6 +556,9 @@ mark()
 session.move(one, to: CGPoint(x: pad1.x - 20, y: pad1.y))
 session.move(one, to: pad1)
 expect("move w1 pad 170,60", "hovering")
+mark()
+session.leave(one)
+expect("exited w1 pad", "hovering ends outside the window")
 undisturbed("hovering")
 
 drags = []

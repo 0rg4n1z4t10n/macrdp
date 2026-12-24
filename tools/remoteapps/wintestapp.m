@@ -102,6 +102,10 @@ static void say(const char* fmt, ...)
 {
 	[self report:e as:"drag"];
 }
+- (void)mouseExited:(NSEvent*)e
+{
+	say("exited w%d pad", _number);
+}
 - (void)mouseMoved:(NSEvent*)e
 {
 	[self report:e as:"move"];

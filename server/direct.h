@@ -24,19 +24,15 @@ void mrdp_direct_post_mouse(CGEventRef event, pid_t pid, uint32_t window, CGPoin
 void mrdp_direct_post_key(CGEventRef event, pid_t pid);
 
 // AppKit passes a window's mouse moves on (to what lights up, changes the
-// pointer or shows a tooltip) only between the window server's words that the
-// pointer has entered the window and that it has left. region: the window
-// server's number for the window's area. AppKit ignores any other number.
-void mrdp_direct_cross(pid_t pid, uint32_t window, uint64_t region, bool in, CGPoint at, CGPoint local, double height);
+// pointer or shows a tooltip) only after the window server's word that the
+// pointer has entered the window. regions: what the window server's number for
+// the window's area can be. AppKit ignores all but the right one.
+void mrdp_direct_enter(pid_t pid, uint32_t window, const uint64_t* regions, size_t n, CGPoint at, CGPoint local, double height);
 
-// What that number can be, for a window that opened after the first call of
-// mrdp_direct_count. Fewer than max; 0 when it isn't known.
+// What that number can be: fewer the closer to the app's start samples were
+// taken. None if it isn't known.
 size_t mrdp_direct_regions(pid_t pid, uint32_t window, uint64_t* out, size_t max);
-// Notes how far the window server has counted. The more often around a new
-// window, the fewer numbers its region can have.
-void mrdp_direct_count(void);
-// The same of programs, around the start of an app.
-void mrdp_direct_count_programs(void);
+void mrdp_direct_sample(void);
 
 // Tells the app, and only the app, that it is active or no longer is.
 void mrdp_direct_set_active(pid_t pid, uint32_t window, bool active);

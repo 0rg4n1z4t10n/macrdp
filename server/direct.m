@@ -13,10 +13,8 @@
 
 #include <dlfcn.h>
 #include <libproc.h>
-#include <math.h>
 #include <os/lock.h>
 #include <sys/time.h>
-#include <time.h>
 
 #include "log.h"
 #import "windowstream.h"
@@ -115,211 +113,151 @@ void mrdp_direct_post_key(CGEventRef event, pid_t pid)
 		g_post(pid, event);
 }
 
-void mrdp_direct_cross(pid_t pid, uint32_t window, uint64_t region, bool in, CGPoint at, CGPoint local, double height)
+void mrdp_direct_enter(pid_t pid, uint32_t window, const uint64_t* regions, size_t n, CGPoint at, CGPoint local, double height)
 {
-	@autoreleasepool
-	{
-		NSEvent* crossing = [NSEvent enterExitEventWithType:in ? NSEventTypeMouseEntered : NSEventTypeMouseExited
-		                                           location:NSMakePoint(local.x, height - local.y)
-		                                      modifierFlags:0
-		                                          timestamp:NSProcessInfo.processInfo.systemUptime
-		                                       windowNumber:window
-		                                            context:nil
-		                                        eventNumber:0
-		                                     trackingNumber:(NSInteger)region
-		                                           userData:NULL];
-		CGEventRef event = CGEventCreateCopy(crossing.CGEvent);
-		if (!event)
-			return;
-		CGEventSetLocation(event, at);
-		mrdp_direct_post_mouse(event, pid, window, local);
-		CFRelease(event);
-	}
+	for (size_t i = 0; i < n; i++)
+		@autoreleasepool
+		{
+			NSEvent* entered = [NSEvent enterExitEventWithType:NSEventTypeMouseEntered
+			                                          location:NSMakePoint(local.x, height - local.y)
+			                                     modifierFlags:0
+			                                         timestamp:NSProcessInfo.processInfo.systemUptime
+			                                      windowNumber:window
+			                                           context:nil
+			                                       eventNumber:0
+			                                    trackingNumber:(NSInteger)regions[i]
+			                                          userData:NULL];
+			CGEventRef event = CGEventCreateCopy(entered.CGEvent);
+			if (!event)
+				return;
+			CGEventSetLocation(event, at);
+			mrdp_direct_post_mouse(event, pid, window, local);
+			CFRelease(event);
+		}
 }
 
 // ---- The numbers of windows' regions ----
 
-// The window server numbers windows with one counter for the whole Mac, and
-// the regions in them that it watches the pointer for with another. To a
-// region's it adds 1000 for each program that connected to it before the
-// region's own did. So the number of a region of another program is one that a
-// region of ours would have had at that time, and a multiple of 1000: as many
-// as programs that connected between that one and us. A window's region is made
-// with it.
+// The window server numbers the regions that it watches the pointer for with
+// one counter for the whole Mac. A program that connects to it gets the next
+// 1000 numbers for its own, in order, one for each window that it makes; now
+// and then a number is given out alone. So the numbers that an app got are
+// known from those that we get just before and after it starts.
 
-#define FOR_A_PROGRAM 1000
-#define SHORTLY_NS 400000000ull
-#define TO_CONNECT_NS (3 * NSEC_PER_SEC)
+#define BLOCK 1000
+#define TO_CONNECT 3.0 // seconds
 
 typedef struct
 {
+	uint64_t block; // where the numbers of a program that connects now begin
 	uint32_t window;
-	uint64_t region;
-	uint64_t ns;
-} count;
+	double time;
+} sample;
 
-typedef struct
+static os_unfair_lock g_samplesLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableData* g_samples;
+
+static double now_wall(void)
 {
-	int64_t after; // how many connected after us
-	uint64_t ns;
-} program;
+	struct timeval t;
+	gettimeofday(&t, NULL);
+	return (double)t.tv_sec + (double)t.tv_usec / 1e6;
+}
 
-static os_unfair_lock g_countLock = OS_UNFAIR_LOCK_INIT;
-static NSMutableData* g_counts;
-static NSMutableData* g_programs;
-
-static bool count_now(int connection, count* out)
+static bool take_sample(sample* out)
 {
+	typedef CGError (*connect_fn)(int, int*);
+	typedef CGError (*disconnect_fn)(int);
 	typedef CGError (*make_fn)(int, int, float, float, CFTypeRef, uint32_t*);
-	typedef CGError (*release_fn)(int, uint32_t);
 	typedef uint64_t (*add_fn)(int, uint32_t, int, CFTypeRef);
-	typedef CGError (*remove_fn)(int, uint64_t);
+	typedef CGError (*release_fn)(int, uint32_t);
 	typedef CGError (*rect_fn)(const CGRect*, CFTypeRef*);
+	static connect_fn connect;
+	static disconnect_fn disconnect;
 	static make_fn make;
-	static release_fn release;
 	static add_fn add;
-	static remove_fn drop;
+	static release_fn release;
 	static rect_fn area;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		make = mrdp_skylight("SLSNewWindow");
-		release = mrdp_skylight("SLSReleaseWindow");
-		add = mrdp_skylight("SLSAddTrackingRegion");
-		drop = mrdp_skylight("SLSRemoveStructuralRegion");
-		area = mrdp_skylight("CGSNewRegionWithRect") ?: dlsym(RTLD_DEFAULT, "CGSNewRegionWithRect");
-	});
-	*out = (count){ .ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) };
-	const int buffered = 2;
-	const CGRect dot = CGRectMake(0, 0, 1, 1);
-	CFTypeRef shape = NULL;
-	if (!make || !release || !add || !drop || !area || area(&dot, &shape) != kCGErrorSuccess || !shape)
-		return false;
-	if (make(connection, buffered, 0, 0, shape, &out->window) == kCGErrorSuccess && out->window)
-	{
-		out->region = add(connection, out->window, 0, shape);
-		if (out->region)
-			drop(connection, out->region);
-		release(connection, out->window);
-	}
-	CFRelease(shape);
-	return out->window && out->region;
-}
-
-void mrdp_direct_count(void)
-{
-	os_unfair_lock_lock(&g_countLock);
-	count now;
-	if (count_now(mrdp_skylight_connection(), &now))
-	{
-		if (!g_counts)
-			g_counts = [NSMutableData data];
-		count* all = g_counts.mutableBytes;
-		const size_t n = g_counts.length / sizeof(count);
-		// Nothing but this has happened since the last one.
-		if (n > 1 && all[n - 1].window + 1 == now.window && all[n - 1].region + 1 == now.region)
-			all[n - 1] = now;
-		else
-			[g_counts appendBytes:&now length:sizeof(now)];
-	}
-	os_unfair_lock_unlock(&g_countLock);
-}
-
-void mrdp_direct_count_programs(void)
-{
-	typedef CGError (*new_fn)(int, int*);
-	typedef CGError (*drop_fn)(int);
-	static new_fn connect;
-	static drop_fn disconnect;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
 		connect = mrdp_skylight("SLSNewConnection");
 		disconnect = mrdp_skylight("SLSReleaseConnection");
+		make = mrdp_skylight("SLSNewWindow");
+		add = mrdp_skylight("SLSAddTrackingRegion");
+		release = mrdp_skylight("SLSReleaseWindow");
+		area = mrdp_skylight("CGSNewRegionWithRect") ?: dlsym(RTLD_DEFAULT, "CGSNewRegionWithRect");
 	});
+	const int buffered = 2;
+	const CGRect dot = CGRectMake(0, 0, 1, 1);
+	CFTypeRef shape = NULL;
 	int connection = 0;
-	os_unfair_lock_lock(&g_countLock);
-	count ours, newest;
-	if (connect && disconnect && connect(0, &connection) == kCGErrorSuccess && connection)
+	*out = (sample){ .time = now_wall() };
+	if (!connect || !disconnect || !make || !add || !release || !area || area(&dot, &shape) != kCGErrorSuccess || !shape)
+		return false;
+	if (connect(0, &connection) == kCGErrorSuccess && connection)
 	{
-		if (count_now(mrdp_skylight_connection(), &ours) && count_now(connection, &newest))
+		if (make(connection, buffered, 0, 0, shape, &out->window) == kCGErrorSuccess && out->window)
 		{
-			const program now = { ((int64_t)newest.region - (int64_t)ours.region) / FOR_A_PROGRAM, newest.ns };
-			if (!g_programs)
-				g_programs = [NSMutableData data];
-			[g_programs appendBytes:&now length:sizeof(now)];
+			out->block = add(connection, out->window, 0, shape);
+			release(connection, out->window);
 		}
 		disconnect(connection);
 	}
-	os_unfair_lock_unlock(&g_countLock);
+	CFRelease(shape);
+	return out->block > 0;
 }
 
-// On the clock that counts are timed by. 0: not known.
-static uint64_t start_of(pid_t pid)
+void mrdp_direct_sample(void)
+{
+	os_unfair_lock_lock(&g_samplesLock);
+	sample now;
+	if (take_sample(&now))
+	{
+		if (!g_samples)
+			g_samples = [NSMutableData data];
+		[g_samples appendBytes:&now length:sizeof(now)];
+	}
+	os_unfair_lock_unlock(&g_samplesLock);
+}
+
+static double start_of(pid_t pid)
 {
 	struct proc_bsdinfo info;
-	struct timeval now;
-	if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) < (int)sizeof(info) || gettimeofday(&now, NULL) != 0)
+	if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) < (int)sizeof(info))
 		return 0;
-	const double ago = (double)now.tv_sec - (double)info.pbi_start_tvsec + ((double)now.tv_usec - (double)info.pbi_start_tvusec) / 1e6;
-	const uint64_t uptime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), before = (uint64_t)(fmax(ago, 0) * 1e9);
-	return before < uptime ? uptime - before : 1;
+	return (double)info.pbi_start_tvsec + (double)info.pbi_start_tvusec / 1e6;
 }
 
 size_t mrdp_direct_regions(pid_t pid, uint32_t window, uint64_t* out, size_t max)
 {
-	mrdp_direct_count();
-	mrdp_direct_count_programs();
-	const uint64_t start = start_of(pid);
-	count before = { 0 }, after = { 0 };
-	int64_t first = 0, last = 0;
-	os_unfair_lock_lock(&g_countLock);
-	const count* all = g_counts.bytes;
-	const size_t n = g_counts.length / sizeof(count);
-	uint64_t seen = 0;
-	for (size_t i = 0; i < n; i++)
+	const double start = start_of(pid);
+	sample before = { 0 }, after = { 0 };
+	for (int tries = 0; tries < 2 && after.time < start + TO_CONNECT; tries++)
 	{
-		if (all[i].window < window)
-		{
-			before = all[i];
-			continue;
-		}
-		seen = seen ?: all[i].ns;
-		after = all[i];
-		if (after.ns >= seen + SHORTLY_NS)
-			break;
+		if (tries > 0)
+			mrdp_direct_sample();
+		os_unfair_lock_lock(&g_samplesLock);
+		const sample* all = g_samples.bytes;
+		const size_t n = g_samples.length / sizeof(sample);
+		for (size_t i = 0; i < n && after.time < start + TO_CONNECT; i++)
+			if (all[i].time < start)
+				before = all[i];
+			else
+				after = all[i];
+		os_unfair_lock_unlock(&g_samplesLock);
 	}
-	const program* programs = g_programs.bytes;
-	const size_t m = g_programs.length / sizeof(program);
-	BOOL older = YES;
-	for (size_t i = 0; i < m; i++)
-	{
-		if (programs[i].ns < start)
-		{
-			first = programs[i].after + 1;
-			older = NO;
-			continue;
-		}
-		last = programs[i].after - 1;
-		if (programs[i].ns >= start + TO_CONNECT_NS)
-			break;
-	}
-	os_unfair_lock_unlock(&g_countLock);
-	if (older)
-		first = -(int64_t)(before.region / FOR_A_PROGRAM);
-	MRDP_DBG("window %u: its region is between %llu and %llu, and %lld to %lld programs after us", window, (unsigned long long)before.region,
-	         (unsigned long long)after.region, (long long)first, (long long)last);
-	if (!before.window || !after.window || !start || !m || after.region <= before.region || last < first)
+	if (start <= 0 || !after.block)
 		return 0;
-	const uint64_t regions = after.region - before.region - 1;
-	if (regions * (uint64_t)(last - first + 1) > max)
-		return 0;
+	// An app older than us can have got any that were given out before.
+	const uint64_t apart = after.block - before.block, blocks = apart / BLOCK, alone = apart % BLOCK;
+	const uint64_t made = window > before.window ? window - before.window : 0;
+	const uint64_t most = alone + MIN(made, before.block ? 300ull : 40ull);
+	MRDP_DBG("window %u: its region is one of %llu, in %lld blocks from %llu", window, (unsigned long long)most + 1, (long long)blocks - 1,
+	         (unsigned long long)before.block);
 	size_t found = 0;
-	for (int64_t p = first; p <= last; p++)
-		for (uint64_t r = 1; r <= regions; r++)
-		{
-			const int64_t region = (int64_t)(before.region + r) + p * FOR_A_PROGRAM;
-			if (region > 0)
-				out[found++] = (uint64_t)region;
-		}
+	for (uint64_t i = 0; i <= most; i++)
+		for (uint64_t b = 1; b < blocks && found < max; b++)
+			out[found++] = before.block + b * BLOCK + i;
 	return found;
 }
 

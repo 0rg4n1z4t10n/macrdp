@@ -8,6 +8,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #include <dlfcn.h>
+#include <libproc.h>
 #include <math.h>
 #include <objc/runtime.h>
 
@@ -747,67 +748,6 @@ static void raising(void) {
 	record(t, t.window, 0x0d, 2);
 }
 
-// How the window server numbers regions: ours, those of new connections and
-// those of a process started in between.
-static uint64_t new_region(int connection) {
-	CGError (*make)(int, int, float, float, CFTypeRef, uint32_t *) = sky("SLSNewWindow");
-	uint64_t (*add)(int, uint32_t, int, CFTypeRef) = sky("SLSAddTrackingRegion");
-	CGError (*release)(int, uint32_t) = sky("SLSReleaseWindow");
-	CGError (*area)(const CGRect *, CFTypeRef *) = sky("CGSNewRegionWithRect");
-	const CGRect dot = CGRectMake(0, 0, 1, 1);
-	CFTypeRef shape = NULL;
-	uint32_t window = 0;
-	area(&dot, &shape);
-	const CGError e = make(connection, 2, 0, 0, shape, &window);
-	const uint64_t id = window ? add(connection, window, 0, shape) : 0;
-	if (e) printf("(window: %d) ", e);
-	if (window) release(connection, window);
-	CFRelease(shape);
-	return id;
-}
-
-static void sample(const char *when) {
-	const int own = ((int (*)(void))sky("SLSMainConnectionID"))();
-	CGError (*new)(int, int *) = sky("SLSNewConnection");
-	CGError (*drop)(int) = sky("SLSReleaseConnection");
-	int c = 0;
-	const CGError e = new ? new(0, &c) : -1;
-	const uint64_t mine = new_region(own), others = c ? new_region(c) : 0;
-	printf("%s: ours %llu, a new connection's (%#x, %d) %llu\n", when, mine, c, e, others);
-	if (c && drop) drop(c);
-}
-
-static void numbers(void) {
-	[NSApplication sharedApplication];
-	sample("first");
-	sample("again");
-	spin(5.5);
-	sample("5 s later");
-	hid(^{
-		move(g_target, CGPointMake(300, 20));
-		move(g_target, CGPointMake(305, 20));
-	});
-	result("the target's", NO);
-	sample("before a new process");
-	NSTask *third = [NSTask new];
-	third.executableURL = [NSURL fileURLWithPath:@"build/target"];
-	third.arguments = @[ [g_dir stringByAppendingPathComponent:@"third.log"], [g_dir stringByAppendingPathComponent:@"third.json"], @"100", @"560" ];
-	[third launchAndReturnError:nil];
-	spin(3);
-	sample("after it opened a window");
-	App *a = load(@"third");
-	hid(^{
-		move(a, CGPointMake(300, 10));
-		move(a, CGPointMake(305, 10));
-	});
-	usleep(300000);
-	printf("the new process's: %s\n", brief(fresh(a, NO), YES).UTF8String);
-	[third terminate];
-	const int own = ((int (*)(void))sky("SLSMainConnectionID"))();
-	for (int i = 0; i < 1100; i++) new_region(own);
-	sample("after 1100 more regions");
-}
-
 static id ax_find(id el, NSString *role, NSString *title, int depth) {
 	if ([ax_get(el, @"AXRole") isEqual:role] && (!title || [ax_get(el, @"AXTitle") isEqual:title])) return el;
 	if (depth == 0) return nil;
@@ -821,7 +761,6 @@ static id ax_find(id el, NSString *role, NSString *title, int depth) {
 // Open and save panels, whose contents another process draws.
 static void panels(void) {
 	App *t = g_target;
-	pid_t (*responsible)(pid_t) = sky("responsibility_get_pid_responsible_for_pid");
 	id app = CFBridgingRelease(AXUIElementCreateApplication(t.pid));
 	for (int kind = 0; kind < 2; kind++) {
 		__block App *service = nil, *host = nil;
@@ -843,7 +782,9 @@ static void panels(void) {
 				CGRect r;
 				CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)o[(__bridge NSString *)kCGWindowBounds], &r);
 				const pid_t p = [o[(__bridge NSString *)kCGWindowOwnerPID] intValue];
-				if (p == t.pid || (responsible && responsible(p) != t.pid)) continue;
+				char path[4096] = { 0 };
+				proc_pidpath(p, path, sizeof(path));
+				if (!strstr(path, "openAndSavePanelService")) continue;
 				printf("    window %s of %s (%d), %.0fx%.0f at %.0f,%.0f layer %s%s\n", [o[(__bridge NSString *)kCGWindowNumber] description].UTF8String,
 				       [o[(__bridge NSString *)kCGWindowOwnerName] description].UTF8String, p, r.size.width, r.size.height, r.origin.x, r.origin.y,
 				       [o[(__bridge NSString *)kCGWindowLayer] description].UTF8String, CGRectEqualToRect(r, f) ? ", just over it" : "");
@@ -855,6 +796,8 @@ static void panels(void) {
 			id focus = ax_get(app, @"AXFocusedUIElement");
 			pid_t owner = 0;
 			if (focus) AXUIElementGetPid((__bridge AXUIElementRef)focus, &owner);
+			printf("    its window: %s, identifier %s; keys go to %d\n", [ax_get(w, @"AXSubrole") description].UTF8String,
+			       [ax_get(w, @"AXIdentifier") description].UTF8String, key_pid());
 			printf("%s panel: window %u, %.0fx%.0f; focused %s '%s' of process %d\n", kind ? "open" : "save", n, f.size.width, f.size.height,
 			       [ax_get(focus, @"AXRole") description].UTF8String, [ax_get(focus, @"AXValue") description].UTF8String, owner);
 			result("  opened", NO);
@@ -1227,7 +1170,6 @@ int main(int argc, char **argv) {
 		else if ([mode isEqual:@"held"]) held();
 		else if ([mode isEqual:@"switching"]) switching();
 		else if ([mode isEqual:@"raising"]) raising();
-		else if ([mode isEqual:@"numbers"]) numbers();
 		else if ([mode isEqual:@"panels"]) panels();
 		else if ([mode isEqual:@"latency"]) latency();
 		else if ([mode isEqual:@"browser"]) browser(@(argv[2]));

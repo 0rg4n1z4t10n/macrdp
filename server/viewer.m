@@ -1028,29 +1028,23 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
 		MRDP_INFO("viewer: announced on Bonjour as '%s'", name);
 }
 
-// Remote apps' hovering needs to know about when each window was made and each app started.
-static void keep_count(void)
+// Remote apps' hovering needs to know about when each app started.
+static void watch_starts(void)
 {
-	mrdp_direct_count_programs();
-	[NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceDidLaunchApplicationNotification
-	                                                            object:nil
-	                                                             queue:nil
-	                                                        usingBlock:^(NSNotification* n) {
-		                                                        mrdp_direct_count_programs();
-	                                                        }];
-	static dispatch_source_t timer;
-	timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-	dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC, 2 * NSEC_PER_SEC);
-	dispatch_source_set_event_handler(timer, ^{
-		mrdp_direct_count();
-	});
-	dispatch_resume(timer);
+	mrdp_direct_sample();
+	for (NSString* name in @[ NSWorkspaceWillLaunchApplicationNotification, NSWorkspaceDidLaunchApplicationNotification ])
+		[NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:name
+		                                                            object:nil
+		                                                             queue:nil
+		                                                        usingBlock:^(NSNotification* n) {
+			                                                        mrdp_direct_sample();
+		                                                        }];
 }
 
 bool mrdp_viewer_listen(const mrdp_config* config, const char* address, long port)
 {
 	if (!config->appsPointer)
-		keep_count();
+		watch_starts();
 	if (port <= 0)
 		return true;
 	SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());

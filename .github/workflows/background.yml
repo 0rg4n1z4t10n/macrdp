@@ -9,7 +9,7 @@ on:
         default: '["macos-15", "macos-26", "xcode-27"]'
       modes:
         description: Parts of the probe
-        default: raising numbers panels switching held ways states hover menus parts keys latency
+        default: raising panels switching held ways states hover menus parts keys latency
   push:
     branches: [claude/project-thread-svq31p]
     paths:
@@ -28,6 +28,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Probe
         env:
-          MODES: ${{ inputs.modes || 'raising numbers panels held' }}
+          MODES: ${{ inputs.modes || 'panels' }}
           NO_PAGES: ${{ github.event_name == 'push' && '1' || '' }}
         run: tools/background/probe.sh out/background
