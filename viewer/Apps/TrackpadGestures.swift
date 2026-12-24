@@ -110,6 +110,8 @@ final class SwipeTap {
         source = nil
     }
 
+    deinit { stop() }
+
     static var allowed: Bool { AXIsProcessTrusted() }
 
     static func ask() {
