@@ -76,6 +76,16 @@ static int decode(void) {
 			}
 		}
 	}
+	printf("press behaviours by field 144:");
+	for (int b = 0; b < 10; b++) {
+		CGEventRef e = CGEventCreate(NULL);
+		CGEventSetType(e, 29);
+		CGEventSetIntegerValueField(e, 110, 32);
+		CGEventSetIntegerValueField(e, 144, b);
+		printf(" %d=%ld", b, (long)[NSEvent eventWithCGEvent:e].pressureBehavior);
+		CFRelease(e);
+	}
+	printf("\n");
 	CFTypeRef (*copyHID)(CGEventRef) = sky("SLEventCopyIOHIDEvent");
 	printf("SLEventSetIOHIDEvent %d, SLEventCopyIOHIDEvent %d\n", sky("SLEventSetIOHIDEvent") != NULL, copyHID != NULL);
 	for (int kind = 1; kind <= 18; kind++) {

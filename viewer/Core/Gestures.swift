@@ -8,6 +8,7 @@ public struct RemoteGesture: Equatable, Sendable {
     public static let rotate: UInt8 = 2
     public static let smartMagnify: UInt8 = 3
     public static let pageSwipe: UInt8 = 4
+    /// How hard a click is pressed: x is the stage (2: a force click), y how near the next one is.
     public static let pressure: UInt8 = 5
     public static let lookUp: UInt8 = 6
     /// The Dock's: this plus a motion, less one (sideways, up and down, pinch...).

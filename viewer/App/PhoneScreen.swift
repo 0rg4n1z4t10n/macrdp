@@ -330,8 +330,8 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         let whole = Double(sideways ? bounds.width : bounds.height) / 2
         guard whole > 0 else { return }
         let done = g.state == .ended || g.state == .cancelled
-        model.session?.gesture(RemoteGesture(swipeKind, phase: Self.phase(g.state), value: Double(sideways ? t.x : -t.y) / whole,
-                                             x: done && sideways ? Double(v.x) / whole : 0, y: done && !sideways ? Double(-v.y) / whole : 0))
+        model.session?.gesture(RemoteGesture(swipeKind, phase: Self.phase(g.state), value: Double(sideways ? -t.x : -t.y) / whole,
+                                             x: done && sideways ? Double(-v.x) / whole : 0, y: done && !sideways ? Double(-v.y) / whole : 0))
     }
 
     // A fling keeps scrolling and slows down, as the Mac's own momentum does.

@@ -23,6 +23,7 @@
 
 enum
 {
+	KEY_D = 0x02,
 	MAC_VK_COMMAND = 0x37,
 	MAC_VK_SHIFT = 0x38,
 	MAC_VK_CAPSLOCK = 0x39,
@@ -458,6 +459,16 @@ void mrdp_input_gesture(mrdp_input* in, const mrdp_gesture* g)
 {
 	if (g->kind > 31)
 		return;
+	if (g->kind == MRDP_GESTURE_LOOK_UP)
+	{
+		// Look Up has a shortcut, Control-Command-D, and no event of its own.
+		const CGEventFlags held = in->modifiers;
+		in->modifiers = kCGEventFlagMaskControl | kCGEventFlagMaskCommand;
+		key_event(in, KEY_D, true);
+		key_event(in, KEY_D, false);
+		in->modifiers = held;
+		return;
+	}
 	const uint32_t bit = 1u << g->kind;
 	if (g->phase == 1 || g->phase == 2)
 		in->gestures |= bit;

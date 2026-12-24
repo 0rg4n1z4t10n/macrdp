@@ -49,6 +49,8 @@ enum
 	HID_FORCE = 32
 };
 
+#define BEHAVIOR_DEEP_CLICK 5
+
 typedef CFTypeRef hid_event;
 
 static struct
@@ -171,9 +173,9 @@ CGEventRef mrdp_gesture_event(CGEventSourceRef source, const mrdp_gesture* g, in
 		else if (type == HID_FORCE)
 		{
 			CGEventSetDoubleValueField(e, FIELD_PRESSURE, g->value);
-			CGEventSetDoubleValueField(e, FIELD_TRANSITION, g->value);
 			CGEventSetIntegerValueField(e, FIELD_STAGE, (int64_t)g->vx);
-			CGEventSetIntegerValueField(e, FIELD_BEHAVIOR, (int64_t)g->vy);
+			CGEventSetDoubleValueField(e, FIELD_TRANSITION, g->vy);
+			CGEventSetIntegerValueField(e, FIELD_BEHAVIOR, BEHAVIOR_DEEP_CLICK);
 		}
 		else if (dock)
 		{

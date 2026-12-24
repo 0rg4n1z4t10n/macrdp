@@ -452,13 +452,20 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 			if (!r->bad && g.kind < MRDP_GESTURE_DOCK_SIDEWAYS)
 				dispatch_async(_inputQueue, ^{
 					CGPoint p;
-					if ([self point:&p in:n x:x y:y])
+					if (self->_swallow || ![self point:&p in:n x:x y:y])
+						return;
+					if (g.kind == MRDP_GESTURE_PRESSURE)
 					{
-						[self uncover:n at:p];
-						mrdp_input_move_to(self->_input, p.x, p.y);
 						mrdp_input_gesture(self->_input, &g);
-						[self giveBackSoon];
+						return;
 					}
+					if (g.kind == MRDP_GESTURE_LOOK_UP)
+						[self hold];
+					else
+						[self uncover:n at:p];
+					mrdp_input_move_to(self->_input, p.x, p.y);
+					mrdp_input_gesture(self->_input, &g);
+					[self giveBackSoon];
 				});
 			return YES;
 		}

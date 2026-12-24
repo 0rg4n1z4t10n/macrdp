@@ -144,8 +144,71 @@ if let page = arg("--page") {
     let smart = wait(5) { number("zoom") > 1.05 }
     print("          smart zoom: \(smart) \(title())")
     session.gesture(RemoteGesture(RemoteGesture.smartMagnify))
-    pump(1.5)
-    run("/usr/bin/open", ["-a", "Safari", page])
+    wait(3) { number("zoom") < 1.05 }
+    pump(1)
+
+    // The first paragraph, by accessibility.
+    func text(_ e: AXUIElement, _ depth: Int) -> AXUIElement? {
+        if attribute(e, "AXRole") as? String == "AXStaticText", (attribute(e, "AXValue") as? String ?? "").contains("paragraph") { return e }
+        guard depth > 0 else { return nil }
+        for c in attribute(e, "AXChildren") as? [AXUIElement] ?? [] { if let f = text(c, depth - 1) { return f } }
+        return nil
+    }
+    var frame = CGRect.zero
+    if let s = safari, let t = text(s, 14), let v = attribute(t, "AXFrame") { AXValueGetValue(v as! AXValue, .cgRect, &frame) }
+    let word = frame.isEmpty ? middle : CGPoint(x: frame.minX + 40, y: frame.minY + 10)
+    print("          a word at \(word)")
+    func owners() -> [String: Int] {
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.reduce(into: [:]) { $0["\($1["kCGWindowOwnerName"] ?? "?")", default: 0] += 1 }
+    }
+    func popup(_ title: String, _ act: () -> Void) {
+        move(word)
+        pump(0.5)
+        let before = owners()
+        act()
+        var new: [String] = []
+        let ok = wait(6) { new = owners().filter { $0.value > before[$0.key] ?? 0 }.map(\.key); return !new.isEmpty }
+        check(ok, "\(title): new windows of \(new)")
+        session.key(0x35, down: true); session.key(0x35, down: false)
+        pump(1)
+    }
+    popup("a tap of three fingers looks a word up") { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
+    popup("a force click does") {
+        let p = pixel(word)
+        session.button(0, down: true, x: p.x, y: p.y)
+        session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 1, value: 0.3, x: 1, y: 0.1))
+        for i in 1...12 {
+            pump(0.016)
+            session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 2, value: Double(i) / 12, x: 1, y: Double(i) / 12))
+        }
+        for i in 1...12 {
+            pump(0.016)
+            session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 2, value: Double(i) / 12, x: 2, y: 0))
+        }
+        pump(0.1)
+        session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 3))
+        session.button(0, down: false, x: p.x, y: p.y)
+    }
+
+    func other() { run("/usr/bin/osascript", ["-e", "tell application \"Safari\" to set URL of front document to \"\(page)?2\""]) }
+    other()
+    if wait(8, { title().contains("page 2") }) {
+        move(middle)
+        pump(1)
+        // Two fingers to the right: the previous page, on macOS's own terms.
+        session.scroll(dx: 0, dy: 0, phase: 5)
+        session.scroll(dx: 4, dy: 0, phase: 1)
+        for _ in 0..<30 { pump(0.008); session.scroll(dx: 25, dy: 0, phase: 2) }
+        session.scroll(dx: 0, dy: 0, phase: 3)
+        check(wait(5) { title().contains("page 1") }, "two fingers to the side go back a page: \(title())")
+        if title().contains("page 1") { other(); wait(8) { title().contains("page 2") } }
+        pump(1)
+        session.gesture(RemoteGesture(RemoteGesture.pageSwipe, x: 1))
+        check(wait(5) { title().contains("page 1") }, "three fingers do: \(title())")
+    } else {
+        print("          no second page: \(title())")
+    }
 }
 
 // MARK: The Dock
@@ -184,5 +247,62 @@ check(wait(4) { missionControl() && spacesBar() }, "a swipe up opens Mission Con
 pump(1)
 gesture(RemoteGesture.dock + 1, -0.6, velocity: -2)
 check(wait(4) { !missionControl() }, "a swipe down closes it")
+pump(1)
+
+func appExpose() -> Bool { find(dock(), "appexpose", 1) != nil }
+gesture(RemoteGesture.dock + 1, -0.6, velocity: -2)
+check(wait(4, appExpose), "a swipe down opens App Expose")
+pump(1)
+gesture(RemoteGesture.dock + 1, 0.6, velocity: 2)
+check(wait(4) { !appExpose() }, "a swipe up closes it")
+pump(1)
+
+func places() -> [Int: CGFloat] {
+    let all = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+    return all.reduce(into: [:]) {
+        guard $1["kCGWindowOwnerName"] as? String == "Safari", $1["kCGWindowLayer"] as? Int == 0, let b = $1["kCGWindowBounds"] as? [String: CGFloat],
+              (b["Height"] ?? 0) > 200, let n = $1["kCGWindowNumber"] as? Int else { return }
+        $0[n] = b["Y"]
+    }
+}
+let still = places()
+gesture(RemoteGesture.dock + 2, 0.6, velocity: 2)
+check(wait(4) { places() != still }, "spreading the fingers shows the desktop: \(still) to \(places())")
+pump(1)
+gesture(RemoteGesture.dock + 2, -0.6, velocity: -2)
+check(wait(4) { places() == still }, "and back")
+pump(1)
+
+func launcher() -> String {
+    let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    return all.map { "\($0["kCGWindowOwnerName"] ?? ""):\($0["kCGWindowName"] ?? ""):\($0["kCGWindowLayer"] ?? "")" }.sorted().joined(separator: " ")
+}
+let closedLauncher = launcher()
+gesture(RemoteGesture.dock + 2, -0.6, velocity: -2)
+check(wait(4) { launcher() != closedLauncher }, "closing the fingers opens the apps: \(closedLauncher) / \(launcher())")
+pump(1)
+gesture(RemoteGesture.dock + 2, 0.6, velocity: 2)
+check(wait(4) { launcher() == closedLauncher }, "and back")
+pump(1)
+
+if let probe = arg("--tap") {
+    var taken: [RemoteGesture] = []
+    let tap = SwipeTap(wanted: { true }, send: { taken.append($0) })
+    check(tap != nil, "an event tap for swipes")
+    let from = space()
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: probe)
+    p.arguments = ["send", "sideways", "0.6", "\(Int(w.displayWidth / 2))", "\(Int(w.displayHeight / 2))"]
+    try? p.run()
+    wait(3) { taken.last?.phase == 3 }
+    pump(1.5)
+    check(taken.first?.phase == 1 && taken.last?.phase == 3 && abs(abs(taken.last?.value ?? 0) - 0.6) < 0.01 && abs(abs(taken.last?.x ?? 0) - 2) < 0.01,
+          "it takes a swipe whole: \(taken.count) steps, last \(taken.last.map { "\($0)" } ?? "none")")
+    check(space() == from, "which does nothing on this Mac")
+    tap?.stop()
+    pump(0.3)
+    run(probe, p.arguments!)
+    check(wait(4) { space() != from }, "and once it stops, the next one moves this Mac's space")
+}
 
 exit(failures == 0 ? 0 : 1)

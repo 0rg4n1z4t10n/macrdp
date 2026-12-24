@@ -9,6 +9,9 @@ mkdir -p "$out"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=test -keyout "$out/key.pem" -out "$out/cert.pem" 2> /dev/null
 build/viewerhost 3403 "$out/cert.pem" "$out/key.pem" > "$out/server.log" 2>&1 &
 pid=$!
+# Off by default in macOS: a swipe down for App Expose.
+defaults write com.apple.dock showAppExposeGestureEnabled -bool true
+killall Dock
 (cd tools/gestures && exec python3 -m http.server 8123 --bind 127.0.0.1 > /dev/null 2>&1) &
 web=$!
 sleep 2

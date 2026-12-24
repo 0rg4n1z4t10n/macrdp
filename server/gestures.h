@@ -32,7 +32,7 @@ typedef struct
 	uint8_t kind;
 	uint8_t phase; // 0 none, 1 began, 2 changed, 3 ended, 4 cancelled, 5 may begin
 	double value;
-	double vx, vy;
+	double vx, vy; // of a press: its stage, and how near it is to the next
 } mrdp_gesture;
 
 void mrdp_gesture_post(CGEventSourceRef source, const mrdp_gesture* g, CGPoint at, CGEventFlags flags);

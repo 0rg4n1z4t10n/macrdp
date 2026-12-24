@@ -37,6 +37,8 @@ extension RemoteGesture {
             self.init(Self.pageSwipe, x: Double(e.deltaX), y: Double(e.deltaY))
         case .quickLook:
             self.init(Self.lookUp)
+        case .pressure:
+            self.init(Self.pressure, phase: e.phase.sent, value: Double(e.pressure), x: Double(e.stage), y: Double(e.stageTransition))
         default:
             return nil
         }
@@ -100,15 +102,16 @@ final class SwipeTap {
             return false
         }
         guard let g = DockSwipe.read(event) else { return false }
-        if g.phase == 1 || g.phase == 5 { taking = wanted() }
+        if g.phase != 2, g.phase != 3, g.phase != 4 { taking = wanted() }
         guard taking else { return false }
-        if g.phase == 3 || g.phase == 4 { taking = false }
         send(g)
-        return true
+        guard g.phase == 3 || g.phase == 4 else { return true }
+        taking = false
+        return !DockSwipe.empty(event)
     }
 }
 
-/// A Dock swipe's event, by what is attached to it or else by its own fields.
+/// A Dock swipe's event, by its fields or else by the HID event attached to it.
 enum DockSwipe {
     private static let hid = 23
 
@@ -118,12 +121,20 @@ enum DockSwipe {
     private typealias Double_ = @convention(c) (CFTypeRef, UInt32) -> Double
     private typealias Child = @convention(c) (CFTypeRef, UInt32) -> Unmanaged<CFTypeRef>?
 
+    private typealias Create = @convention(c) (CFAllocator?, UInt32, UInt64, UInt32) -> Unmanaged<CFTypeRef>?
+    private typealias SetInteger = @convention(c) (CFTypeRef, UInt32, CFIndex) -> Void
+    private typealias Attach = @convention(c) (CGEvent, CFTypeRef) -> Void
+
     private static func symbol<T>(_ library: String, _ name: String, _ type: T.Type) -> T? {
         guard let l = dlopen(library, RTLD_LAZY), let s = dlsym(l, name) else { return nil }
         return unsafeBitCast(s, to: type)
     }
     private static let iokit = "/System/Library/Frameworks/IOKit.framework/IOKit"
-    private static let copy = symbol("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", "SLEventCopyIOHIDEvent", Copy.self)
+    private static let skylight = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
+    private static let copy = symbol(skylight, "SLEventCopyIOHIDEvent", Copy.self)
+    private static let attach = symbol(skylight, "SLEventSetIOHIDEvent", Attach.self)
+    private static let create = symbol(iokit, "IOHIDEventCreate", Create.self)
+    private static let setInteger = symbol(iokit, "IOHIDEventSetIntegerValue", SetInteger.self)
     private static let kind = symbol(iokit, "IOHIDEventGetType", Kind.self)
     private static let integer = symbol(iokit, "IOHIDEventGetIntegerValue", Integer.self)
     private static let float = symbol(iokit, "IOHIDEventGetFloatValue", Double_.self)
@@ -141,24 +152,47 @@ enum DockSwipe {
         }
     }
 
-    static func read(_ e: CGEvent) -> RemoteGesture? {
-        if let copy, let kind, let integer, let float, let options, let child, let h = copy(e)?.takeRetainedValue() {
-            guard kind(h) == UInt32(hid) else { return nil }
-            let base = UInt32(hid) << 16
-            let motion = integer(h, base | 1)
-            guard (1...RemoteGesture.dockMotions).contains(motion) else { return nil }
-            var g = RemoteGesture(RemoteGesture.dock + UInt8(motion - 1), phase: phase(Int(options(h) >> 24 & 0xff)), value: float(h, base | 2))
-            if let v = child(h, 9)?.takeUnretainedValue() {
-                (g.x, g.y) = (float(v, 9 << 16), float(v, 9 << 16 | 1))
-            }
-            return g
-        }
-        guard e.getIntegerValueField(CGEventField(rawValue: 110)!) == hid else { return nil }
+    private static let fromMacOS27 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+    /// A swipe to the next space counts up on macOS 26, and down before and after it.
+    private static let sideways: Double = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26 ? 1 : -1
+
+    /// macOS 27 wants to see the end of a swipe that was taken: one that went nowhere.
+    static func empty(_ e: CGEvent) -> Bool {
+        guard fromMacOS27, let create, let attach, let setInteger,
+              let h = create(nil, UInt32(hid), clock_gettime_nsec_np(CLOCK_UPTIME_RAW), 8 << 24)?.takeRetainedValue() else { return false }
         let motion = e.getIntegerValueField(CGEventField(rawValue: 123)!)
-        guard (1...Int64(RemoteGesture.dockMotions)).contains(motion) else { return nil }
-        return RemoteGesture(RemoteGesture.dock + UInt8(motion - 1), phase: phase(Int(e.getIntegerValueField(CGEventField(rawValue: 132)!))),
-                             value: e.getDoubleValueField(CGEventField(rawValue: 124)!), x: e.getDoubleValueField(CGEventField(rawValue: 129)!),
-                             y: e.getDoubleValueField(CGEventField(rawValue: 130)!))
+        setInteger(h, UInt32(hid) << 16 | 1, CFIndex(motion == 0 ? 1 : motion))
+        setInteger(h, UInt32(hid) << 16 | 5, 3)
+        attach(e, h)
+        for f: UInt32 in [124, 129, 130] { e.setDoubleValueField(CGEventField(rawValue: f)!, value: 0) }
+        e.setIntegerValueField(CGEventField(rawValue: 132)!, value: 8)
+        return true
+    }
+
+    static func read(_ e: CGEvent) -> RemoteGesture? {
+        guard var g = raw(e) else { return nil }
+        if g.kind == RemoteGesture.dock { (g.value, g.x) = (g.value * sideways, g.x * sideways) }
+        return g
+    }
+
+    private static func raw(_ e: CGEvent) -> RemoteGesture? {
+        if e.getIntegerValueField(CGEventField(rawValue: 110)!) == hid {
+            let motion = e.getIntegerValueField(CGEventField(rawValue: 123)!)
+            guard (1...Int64(RemoteGesture.dockMotions)).contains(motion) else { return nil }
+            return RemoteGesture(RemoteGesture.dock + UInt8(motion - 1), phase: phase(Int(e.getIntegerValueField(CGEventField(rawValue: 132)!))),
+                                 value: e.getDoubleValueField(CGEventField(rawValue: 124)!), x: e.getDoubleValueField(CGEventField(rawValue: 129)!),
+                                 y: e.getDoubleValueField(CGEventField(rawValue: 130)!))
+        }
+        guard let copy, let kind, let integer, let float, let options, let child, let h = copy(e)?.takeRetainedValue(),
+              kind(h) == UInt32(hid) else { return nil }
+        let base = UInt32(hid) << 16
+        let motion = integer(h, base | 1)
+        guard (1...RemoteGesture.dockMotions).contains(motion) else { return nil }
+        var g = RemoteGesture(RemoteGesture.dock + UInt8(motion - 1), phase: phase(Int(options(h) >> 24 & 0xff)), value: float(h, base | 2))
+        if let v = child(h, 9)?.takeUnretainedValue() {
+            (g.x, g.y) = (float(v, 9 << 16), float(v, 9 << 16 | 1))
+        }
+        return g
     }
 }
 #endif

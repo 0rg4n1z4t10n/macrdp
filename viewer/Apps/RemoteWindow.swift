@@ -135,6 +135,7 @@ final class RemotePictureView: NSView {
     override func smartMagnify(with event: NSEvent) { remote.map { events?.gesture($0, event) } }
     override func swipe(with event: NSEvent) { remote.map { events?.gesture($0, event) } }
     override func quickLook(with event: NSEvent) { remote.map { events?.gesture($0, event) } }
+    override func pressureChange(with event: NSEvent) { remote.map { events?.gesture($0, event) } }
     override func keyDown(with event: NSEvent) { remote.map { events?.key($0, event, down: true) } }
     override func keyUp(with event: NSEvent) { remote.map { events?.key($0, event, down: false) } }
     override func flagsChanged(with event: NSEvent) { remote.map { events?.flags($0, event) } }

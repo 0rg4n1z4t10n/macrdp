@@ -170,6 +170,7 @@ final class MacScreenView: NSView {
     override func smartMagnify(with event: NSEvent) { gesture(event) }
     override func swipe(with event: NSEvent) { gesture(event) }
     override func quickLook(with event: NSEvent) { gesture(event) }
+    override func pressureChange(with event: NSEvent) { gesture(event) }
 
     private func gesture(_ event: NSEvent) {
         if let g = RemoteGesture(event) { model.session?.gesture(g) }

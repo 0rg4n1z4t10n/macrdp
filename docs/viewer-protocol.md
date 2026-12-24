@@ -48,6 +48,7 @@ happen where the pointer is. The phase is as a scroll's.
 | 2 | turn | degrees anticlockwise since the last one | |
 | 3 | smart zoom: a double tap of two fingers | | |
 | 4 | swipe between pages, not in steps | | 1 left or up, -1 right or down |
+| 5 | how hard the button is pressed | 0 to 1 | x: the stage (1 a click, 2 a force click), y: how near the next stage is |
 | 6 | look up: a tap of three fingers | | |
 | 16 | swipe between spaces | how far since it began: 1 is a space, positive to the next one | x: how fast at the end, spaces a second |
 | 17 | swipe up for Mission Control, down for App Exposé | how far since it began, positive up | y: how fast at the end |
