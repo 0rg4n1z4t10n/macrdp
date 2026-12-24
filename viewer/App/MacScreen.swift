@@ -173,7 +173,7 @@ final class MacScreenView: NSView {
     override func pressureChange(with event: NSEvent) { gesture(event) }
 
     private func gesture(_ event: NSEvent) {
-        if let g = RemoteGesture(event) { model.session?.gesture(g) }
+        for g in RemoteGesture.from(event) { model.session?.gesture(g) }
     }
 
     /// Spaces and Mission Control: the remote Mac's, when this window is in use and it is to have them.

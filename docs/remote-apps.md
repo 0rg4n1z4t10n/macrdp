@@ -51,9 +51,9 @@ cover it on the remote Mac, and it is where you put it on yours.
 - **The clipboard,** both ways: text, styled text, pictures and whatever else
   apps copy, up to 12 MB. Not files.
 - **Keyboard, mouse and trackpad:** shortcuts go to the app, scrolling is
-  smooth and works over windows that aren't in front, and so do pinches,
-  turns, smart zoom, page swipes, force clicks and Look Up. Swipes for Spaces
-  and Mission Control stay your own Mac's.
+  smooth and works over windows that aren't in front. Pinches, turns, smart
+  zoom, page swipes and Look Up go to the app in use, as on any Mac. Swipes
+  for Spaces and Mission Control stay your own Mac's.
 
 ## What gives it away, or doesn't work
 

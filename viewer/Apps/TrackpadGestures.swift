@@ -43,6 +43,26 @@ extension RemoteGesture {
             return nil
         }
     }
+
+    private static var pressedTo = 0
+    private static var lookedUp: TimeInterval = 0
+
+    /// What to send for an event. Apps on the remote Mac see only a click in a
+    /// posted force click, so it is sent as Look Up too.
+    static func from(_ e: NSEvent) -> [RemoteGesture] {
+        guard let g = RemoteGesture(e) else { return [] }
+        let again = e.timestamp - lookedUp < 1
+        if e.type == .quickLook {
+            lookedUp = e.timestamp
+            return again ? [] : [g]
+        }
+        guard e.type == .pressure else { return [g] }
+        let forced = e.stage >= 2 && pressedTo < 2
+        pressedTo = e.stage
+        guard forced, !again, UserDefaults.standard.object(forKey: "com.apple.trackpad.forceClick") as? Bool ?? true else { return [g] }
+        lookedUp = e.timestamp
+        return [g, RemoteGesture(lookUp)]
+    }
 }
 
 enum SwipesFor: Int, CaseIterable, Identifiable {

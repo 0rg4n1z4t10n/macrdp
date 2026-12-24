@@ -377,7 +377,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     }
 
     func gesture(_ w: RemoteWindow, _ event: NSEvent) {
-        if let g = RemoteGesture(event) { session.gesture(g, w.state.id, at: remotePoint(w, event)) }
+        for g in RemoteGesture.from(event) { session.gesture(g, w.state.id, at: remotePoint(w, event)) }
     }
 
     private static let modifierKeys: [(NSEvent.ModifierFlags, UInt16)] = [

@@ -173,6 +173,7 @@ if let page = arg("--page") {
         for i in 1...12 {
             pump(0.016)
             session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 2, value: Double(i) / 12, x: 2, y: 0))
+            if i == 1 { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
         }
         pump(0.1)
         session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 3))
