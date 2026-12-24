@@ -435,9 +435,11 @@ let cover = NSWindow(contentRect: NSScreen.main!.frame, styleMask: .borderless, 
 cover.backgroundColor = .orange
 cover.isReleasedWhenClosed = false
 cover.level = .normal
+mark()
 cover.orderFrontRegardless()
-pump(0.5)
+pump(1.5)
 measure("covered by another app", [one])
+print("          the app logged [\(newLog())]")
 let k = first.state.scale
 let pad1 = layout(1, "pad")
 let padColour = pixel(first.last!, Int(pad1.x * k), Int(pad1.y * k))

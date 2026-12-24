@@ -487,19 +487,15 @@ int main(int argc, char* argv[])
 			mrdp_app_run(&g_config, port, true);
 			return 0;
 		}
+		// A real run loop on the main thread, not dispatch_main(): CoreGraphics
+		// needs the main thread alive for virtual displays, and the run loop
+		// still runs everything queued on the main queue. AppKit's own, for the
+		// clock's window and so that macrdp can take an app's place in front.
+		[NSApplication sharedApplication];
+		[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 		if (latencyClock)
-		{
-			// Windows need AppKit's own run loop.
-			[NSApplication sharedApplication];
-			[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 			mrdp_latency_clock_show(true, g_config.display);
-			[NSApp run];
-			return 0;
-		}
+		[NSApp run];
 	}
-	// A real run loop on the main thread, not dispatch_main(): CoreGraphics
-	// needs the main thread alive for virtual displays, and the run loop
-	// still runs everything queued on the main queue.
-	CFRunLoopRun();
 	return 0;
 }

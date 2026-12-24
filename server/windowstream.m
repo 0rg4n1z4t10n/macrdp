@@ -135,6 +135,7 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	double _scale;
 	BOOL _live; // ScreenCaptureKit has delivered a picture
 	BOOL _sentStill;
+	uint64_t _resizes;
 
 	MRDPViewerEncoder* _encoder;
 	CVPixelBufferPoolRef _pool;
@@ -223,9 +224,10 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 		// ScreenCaptureKit sometimes has no picture of a window that was
 		// resized until it next draws.
 		__weak MRDPWindowStream* weak = self;
-		for (int ms = 200; self->_lastShot && ms <= 800; ms += 600)
+		const uint64_t resize = ++self->_resizes;
+		for (int ms = 150; self->_lastShot && ms <= 750; ms += 600)
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * (int64_t)NSEC_PER_MSEC), self->_queue, ^{
-				[weak catchUp];
+				[weak catchUp:resize];
 			});
 		int cw = (int)self->_streamWidth, ch = (int)self->_streamHeight;
 		choose_canvas(w, h, &cw, &ch);
@@ -245,8 +247,10 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 }
 
 // Queue.
-- (void)catchUp
+- (void)catchUp:(uint64_t)resize
 {
+	if (resize != _resizes)
+		return;
 	const int w = _pendingShot ? _pendingShot.width : _lastShot.width, h = _pendingShot ? _pendingShot.height : _lastShot.height;
 	if (w && abs(w - _width) <= 1 && abs(h - _height) <= 1)
 		return;

@@ -270,6 +270,73 @@ static void dump(void)
 	}
 }
 
+static NSString* log_from(NSUInteger mark)
+{
+	NSData* d = [NSData dataWithContentsOfFile:@"/tmp/badge.log"];
+	if (d.length <= mark)
+		return @"";
+	NSString* s = [[NSString alloc] initWithData:[d subdataWithRange:NSMakeRange(mark, d.length - mark)] encoding:NSUTF8StringEncoding];
+	NSMutableArray* o = [NSMutableArray array];
+	for (NSString* l in [s componentsSeparatedByString:@"\n"])
+		if ([l containsString:@"occlusion"])
+			[o addObject:[l substringFromIndex:[l rangeOfString:@"occlusion"].location]];
+	return [o componentsJoinedByString:@", "];
+}
+
+static void occlusion(void)
+{
+	SCWindow* w = nil;
+	for (SCWindow* x in content().windows)
+		if (x.windowID == wid(1))
+			w = x;
+	SCStreamConfiguration* c = [SCStreamConfiguration new];
+	c.width = 460;
+	c.height = 332;
+	c.scalesToFit = NO;
+	c.minimumFrameInterval = CMTimeMake(1, 60);
+	Sink* s = [Sink new];
+	s.stream = [[SCStream alloc] initWithFilter:[[SCContentFilter alloc] initWithDesktopIndependentWindow:w] configuration:c delegate:s];
+	[s.stream addStreamOutput:s type:SCStreamOutputTypeScreen sampleHandlerQueue:dispatch_queue_create("s", 0) error:nil];
+	((void (*)(id, SEL, long))objc_msgSend)(s.stream, NSSelectorFromString(@"setClientOutputType:"), 0);
+	[s.stream startCaptureWithCompletionHandler:^(NSError* e){
+	}];
+	run_for(0.7);
+	const CGRect screen = CGDisplayBounds(CGMainDisplayID());
+	NSWindow* cover = [[NSWindow alloc] initWithContentRect:NSScreen.mainScreen.frame
+	                                              styleMask:NSWindowStyleMaskBorderless
+	                                                backing:NSBackingStoreBuffered
+	                                                  defer:NO];
+	cover.backgroundColor = NSColor.orangeColor;
+	cover.releasedWhenClosed = NO;
+	void (^watch)(const char*, NSUInteger) = ^(const char* name, NSUInteger mark) {
+		s.frames = 0;
+		run_for(1.5);
+		const int first = s.frames;
+		run_for(2);
+		printf("occlusion %s: %d frames in 1.5 s, then %d in 2 s; %s\n", name, first, s.frames - first, log_from(mark).UTF8String);
+	};
+	watch("in front", 0);
+	for (int hang = 0; hang <= 4; hang += 4)
+	{
+		tell([NSString stringWithFormat:@"move 1 100 %d", hang ? (int)screen.size.height - 328 + hang : 100]);
+		run_for(0.5);
+		NSUInteger mark = [NSData dataWithContentsOfFile:@"/tmp/badge.log"].length;
+		[cover orderFrontRegardless];
+		watch(hang ? "covered but for its edge below the screen" : "covered", mark);
+		if (!hang)
+		{
+			mark = [NSData dataWithContentsOfFile:@"/tmp/badge.log"].length;
+			tell([NSString stringWithFormat:@"move 1 100 %d", (int)screen.size.height - 324]);
+			watch("covered, then moved to the edge", mark);
+		}
+		[cover orderOut:nil];
+		run_for(0.5);
+	}
+	[s.stream stopCaptureWithCompletionHandler:^(NSError* e){
+	}];
+	run_for(0.3);
+}
+
 @interface Ear : NSObject <SCStreamOutput>
 @property(nonatomic) int buffers;
 @property(nonatomic) double loudest;
@@ -604,6 +671,8 @@ int main(int argc, char** argv)
 		run_for(0.5);
 		if (!strcmp(section, "streams"))
 			streams();
+		else if (!strcmp(section, "occlusion"))
+			occlusion();
 		else if (!strcmp(section, "sound"))
 			sound();
 		else if (!strcmp(section, "client"))
