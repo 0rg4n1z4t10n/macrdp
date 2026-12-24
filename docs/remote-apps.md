@@ -91,8 +91,8 @@ refresh.
 | an edge dragged here | the contents at that size | 45 to 99 ms | 56 to 93 ms |
 
 Those are medians, over several runs. With six windows all moving at once these
-virtual machines take about 0.1 second; a real Mac's video encoder has more to
-give.
+virtual machines take 0.07 to 0.2 seconds; real Macs should be quicker, but
+that isn't measured yet.
 
 ## Why not RDP's RemoteApp
 
