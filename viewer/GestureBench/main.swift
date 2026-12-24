@@ -147,23 +147,12 @@ if let page = arg("--page") {
     wait(3) { number("zoom") < 1.05 }
     pump(1)
 
-    // The first paragraph, by accessibility.
-    func text(_ e: AXUIElement, _ depth: Int) -> AXUIElement? {
-        if attribute(e, "AXRole") as? String == "AXStaticText", (attribute(e, "AXValue") as? String ?? "").contains("paragraph") { return e }
-        guard depth > 0 else { return nil }
-        for c in attribute(e, "AXChildren") as? [AXUIElement] ?? [] { if let f = text(c, depth - 1) { return f } }
-        return nil
-    }
-    var frame = CGRect.zero
-    if let s = safari, let t = text(s, 14), let v = attribute(t, "AXFrame") { AXValueGetValue(v as! AXValue, .cgRect, &frame) }
-    let word = frame.isEmpty ? middle : CGPoint(x: frame.minX + 40, y: frame.minY + 10)
-    print("          a word at \(word)")
     func owners() -> [String: Int] {
         let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         return all.reduce(into: [:]) { $0["\($1["kCGWindowOwnerName"] ?? "?")", default: 0] += 1 }
     }
     func popup(_ title: String, _ act: () -> Void) {
-        move(word)
+        move(middle)
         pump(0.5)
         let before = owners()
         act()
@@ -175,7 +164,7 @@ if let page = arg("--page") {
     }
     popup("a tap of three fingers looks a word up") { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
     popup("a force click does") {
-        let p = pixel(word)
+        let p = pixel(middle)
         session.button(0, down: true, x: p.x, y: p.y)
         session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 1, value: 0.3, x: 1, y: 0.1))
         for i in 1...12 {
@@ -191,7 +180,10 @@ if let page = arg("--page") {
         session.button(0, down: false, x: p.x, y: p.y)
     }
 
-    func other() { run("/usr/bin/osascript", ["-e", "tell application \"Safari\" to set URL of front document to \"\(page)?2\""]) }
+    func other() {
+        session.key(0x2D, down: true)
+        session.key(0x2D, down: false)
+    }
     other()
     if wait(8, { title().contains("page 2") }) {
         move(middle)

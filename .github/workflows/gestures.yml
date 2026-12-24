@@ -36,6 +36,9 @@ jobs:
       - name: In a window
         if: always()
         run: perl -e 'alarm 90; exec @ARGV' build/gestureprobe app
+      - name: In a window behind
+        if: always()
+        run: perl -e 'alarm 60; exec @ARGV' build/gestureprobe behind
       - name: The Dock's
         if: always()
         run: perl -e 'alarm 120; exec @ARGV' build/gestureprobe system
@@ -54,11 +57,6 @@ jobs:
           tools/remoteapps/build-viewerhost.sh build/viewerhost; host=$?
           wait $viewer && [ $host = 0 ]
           mkdir -p build/viewer && cp dist/macrdp-apps-bench dist/macrdp-gesture-bench build/viewer/
-      - name: Through macrdp, in Safari and the Dock
-        if: always()
-        env:
-          MACRDP_PASSWORD: ci-secret
-        run: tools/gestures/ci.sh out/gestures
       - name: Through macrdp, in an app's windows
         if: always()
         env:
@@ -66,3 +64,8 @@ jobs:
           GESTUREPROBE: build/gestureprobe
           TOUR: 0
         run: tools/remoteapps/ci.sh out/apps
+      - name: Through macrdp, in Safari and the Dock
+        if: always()
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: tools/gestures/ci.sh out/gestures

@@ -2,6 +2,7 @@
 //
 //   gestureprobe decode    which event fields AppKit reads (nothing is posted)
 //   gestureprobe app       which gestures reach an app's window
+//   gestureprobe behind    the same while another app is in front
 //   gestureprobe system    Spaces, Mission Control, App Expose, Show Desktop, apps
 //   gestureprobe tap       can a program take a gesture before the Dock does
 //   gestureprobe trackpad  does a virtual Magic Trackpad get Apple's driver
@@ -143,11 +144,15 @@ static NSWindow *window(void) {
 	[w makeKeyAndOrderFront:nil];
 	[w makeFirstResponder:w.contentView];
 	[NSApp activateIgnoringOtherApps:YES];
+	static NSWindow *kept;
+	kept = w;
 	const NSRect f = w.frame;
 	g_at = CGPointMake(NSMidX(f), NSMaxY(NSScreen.screens[0].frame) - NSMidY(f));
 	CGWarpMouseCursorPosition(g_at);
 	return w;
 }
+
+static void run(NSString *path, NSArray *args);
 
 static void take(const char *label) {
 	usleep(400000);
@@ -185,6 +190,34 @@ static void app(void) {
 			post(MRDP_GESTURE_PRESSURE, 3, 0, 0, 1, how, tap);
 			take(label("pressure"));
 		}
+	}
+}
+
+static void behind(int window) {
+	run(@"/usr/bin/open", @[ @"-a", @"Calculator" ]);
+	sleep(4);
+	printf("in front: %s, this app active: %d\n", NSWorkspace.sharedWorkspace.frontmostApplication.localizedName.UTF8String, NSApp.active);
+	const char *ways[] = { "as it is", "after a move there", "field 51", "fields 91 and 92", "51, 91 and 92", "to the process", "to the process, with 51, 91 and 92" };
+	for (int way = 0; way < 7; way++) {
+		if (way == 1) {
+			deliver(CGEventCreateMouseEvent(g_source, kCGEventMouseMoved, g_at, kCGMouseButtonLeft), kCGHIDEventTap);
+			usleep(200000);
+		}
+		for (int i = 0; i < 3; i++) {
+			mrdp_gesture g = { MRDP_GESTURE_MAGNIFY, (uint8_t)(i + 1), i == 1 ? 0.1 : 0, 0, 0 };
+			CGEventRef e = mrdp_gesture_event(g_source, &g, 3);
+			CGEventSetLocation(e, g_at);
+			if (way == 2 || way == 4 || way == 6) CGEventSetIntegerValueField(e, 51, window);
+			if (way == 3 || way == 4 || way == 6) {
+				CGEventSetIntegerValueField(e, 91, window);
+				CGEventSetIntegerValueField(e, 92, window);
+			}
+			if (way < 5) CGEventPost(kCGHIDEventTap, e);
+			else CGEventPostToPid(getpid(), e);
+			CFRelease(e);
+			usleep(20000);
+		}
+		take([NSString stringWithFormat:@"%s:", ways[way]].UTF8String);
 	}
 }
 
@@ -456,6 +489,13 @@ static id button(id e, NSString *title, int depth) {
 	return nil;
 }
 
+static void outline(id e, int depth) {
+	AXUIElementRef el = (__bridge AXUIElementRef)e;
+	printf("  %*s%s\n", depth, "", [NSString stringWithFormat:@"%@ title %@ description %@", ax(el, @"AXRole"), ax(el, @"AXTitle"), ax(el, @"AXDescription")].UTF8String);
+	if (depth < 12 && ![ax(el, @"AXRole") isEqual:@"AXMenuBar"])
+		for (id c in ax(el, @"AXChildren")) outline(c, depth + 1);
+}
+
 static NSUInteger said(NSString *path, NSString *what) {
 	NSString *s = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
 	return [s componentsSeparatedByString:what].count - 1;
@@ -469,9 +509,15 @@ static int viewer(int argc, char **argv) {
 	NSString *log = @(argv[3]);
 	id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
 	id connect = nil;
-	for (int i = 0; i < 40 && !connect; i++) {
-		usleep(500000);
+	for (int i = 0; i < 10 && !connect; i++) {
+		sleep(1);
 		connect = button(app, @"Connect", 25);
+	}
+	if (!connect) {
+		for (NSDictionary *w in (NSArray *)CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)))
+			if ([w[(id)kCGWindowLayer] intValue] >= 0) printf("  on screen: %s\n", [NSString stringWithFormat:@"%@ '%@' layer %@", w[(id)kCGWindowOwnerName], w[(id)kCGWindowName], w[(id)kCGWindowLayer]].UTF8String);
+		outline(app, 0);
+		return 1;
 	}
 	printf("the viewer's Connect button: %d\n", connect ? AXUIElementPerformAction((__bridge AXUIElementRef)connect, kAXPressAction) : -1);
 	for (int i = 0; i < 40 && !said(log, @"streaming"); i++) usleep(500000);
@@ -556,13 +602,13 @@ int main(int argc, char **argv) {
 		if ([mode isEqual:@"viewer"]) return viewer(argc, argv);
 		printf("accessibility %d, post %d, listen %d, page swipes by scrolling %d\n", AXIsProcessTrusted(), CGPreflightPostEventAccess(),
 		       CGPreflightListenEventAccess(), NSEvent.isSwipeTrackingFromScrollEventsEnabled);
-		NSWindow *w = window();
+		const int number = (int)window().windowNumber;
 		[NSThread detachNewThreadWithBlock:^{
 			sleep(2);
 			if ([mode isEqual:@"app"]) app();
+			else if ([mode isEqual:@"behind"]) behind(number);
 			else if ([mode isEqual:@"system"]) system_gestures();
 			else if ([mode isEqual:@"tap"]) taps();
-			(void)w;
 			exit(0);
 		}];
 		[NSApp run];

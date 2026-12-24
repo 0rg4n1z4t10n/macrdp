@@ -32,9 +32,10 @@ if [ -x "$gui" ]; then
 	build/viewerhost 3403 "$out/cert.pem" "$out/key.pem" > "$out/viewer.log" 2>&1 &
 	pid=$!
 	sleep 1
-	"$gui" > /dev/null 2>&1 &
-	perl -e 'alarm 80; exec @ARGV' build/gestureprobe viewer $! "$out/viewer.log" || rc=1
-	kill $!
+	open "dist/macrdp Viewer.app"
+	sleep 3
+	perl -e 'alarm 80; exec @ARGV' build/gestureprobe viewer "$(pgrep -x macrdp-viewer)" "$out/viewer.log" || rc=1
+	pkill -x macrdp-viewer
 fi
 kill $pid $web
 echo "---- server log ----"
