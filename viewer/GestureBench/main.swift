@@ -150,22 +150,32 @@ if let page = arg("--page") {
         let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         return all.reduce(into: [:]) { $0["\($1["kCGWindowOwnerName"] ?? "?")", default: 0] += 1 }
     }
+    var line = 0
+    /// Each on another word. Whatever an earlier one opened is closed first, so that a new window counts.
     @discardableResult
-    func popup(_ title: String, _ act: () -> Void) -> Bool {
-        move(middle)
+    func popup(_ title: String, _ act: (CGPoint) -> Void) -> Bool {
+        let there = CGPoint(x: middle.x, y: middle.y - 120 + Double(line) * 60)
+        line += 1
+        move(there)
         pump(0.5)
         let before = owners()
-        act()
+        act(there)
         var new: [String] = []
-        let ok = wait(6) { new = owners().filter { $0.value > before[$0.key] ?? 0 }.map(\.key); return !new.isEmpty }
+        let ok = wait(4) { new = owners().filter { $0.value > before[$0.key] ?? 0 }.map(\.key); return !new.isEmpty }
         check(ok, "\(title): new windows of \(new)")
         session.key(0x35, down: true); session.key(0x35, down: false)
-        pump(1)
+        if ok, !wait(2, { owners() == before }) {
+            let away = pixel(CGPoint(x: 60, y: middle.y))
+            session.button(0, down: true, x: away.x, y: away.y)
+            session.button(0, down: false, x: away.x, y: away.y)
+            print("          closed by a click elsewhere: \(wait(2) { owners() == before })")
+        }
+        pump(0.5)
         return ok
     }
-    popup("a tap of three fingers looks a word up") { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
-    let forced = popup("a force click does") {
-        let p = pixel(middle)
+    popup("a tap of three fingers looks a word up") { _ in session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
+    let forced = popup("a force click does") { there in
+        let p = pixel(there)
         session.button(0, down: true, x: p.x, y: p.y)
         session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 1, value: 0.3, x: 1, y: 0.1))
         for i in 1...12 {
@@ -183,9 +193,9 @@ if let page = arg("--page") {
     }
 
     if !forced {
-        let p = pixel(middle)
         for (what, held, after) in [("right after a click", 0.0, 0.0), ("a moment after one", 0.05, 0.5), ("while the button is held", 0.5, -1)] {
-            popup("a look up \(what)") {
+            popup("a look up \(what)") { there in
+                let p = pixel(there)
                 session.button(0, down: true, x: p.x, y: p.y)
                 pump(held)
                 if after < 0 { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
