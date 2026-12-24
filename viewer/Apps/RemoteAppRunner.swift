@@ -58,6 +58,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     private var arrow = NSCursor.arrow
     private var modifiers = NSEvent.ModifierFlags()
     private var clipboardCount = 0
+    private var clipboardTries = 0
     private var clipboardTimer: Timer?
     private var hiddenByRemote = false
     private var ending = false
@@ -473,18 +474,24 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
 
     private func sendClipboard(always: Bool = false) {
         let pb = NSPasteboard.general
-        guard always || pb.changeCount != clipboardCount else { return }
-        clipboardCount = pb.changeCount
-        if let packed = Clipboard.pack(pb) { session.setClipboard(packed) }
+        if pb.changeCount != clipboardCount || always {
+            clipboardCount = pb.changeCount
+            clipboardTries = 8
+        }
+        // An app empties it first and fills it a moment later.
+        guard clipboardTries > 0 else { return }
+        let packed = Clipboard.pack(pb)
+        clipboardTries = packed == nil ? clipboardTries - 1 : 0
+        if let packed { session.setClipboard(packed) }
     }
 
     private func receiveClipboard(_ data: Data) {
         let items = Clipboard.unpack(data)
         guard !items.isEmpty else { return }
         let pb = NSPasteboard.general
-        pb.clearContents()
+        clipboardCount = pb.clearContents()
+        clipboardTries = 0
         pb.writeObjects(items)
-        clipboardCount = pb.changeCount
     }
 }
 #endif

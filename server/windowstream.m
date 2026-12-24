@@ -136,6 +136,7 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	double _scale;
 	BOOL _live; // ScreenCaptureKit has delivered a picture
 	BOOL _sentStill;
+	BOOL _grabbing;
 	uint64_t _resizes;
 
 	MRDPViewerEncoder* _encoder;
@@ -252,14 +253,24 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 {
 	if (resize != _resizes)
 		return;
-	const int w = _pendingShot ? _pendingShot.width : _lastShot.width, h = _pendingShot ? _pendingShot.height : _lastShot.height;
-	if (w && abs(w - _width) <= 1 && abs(h - _height) <= 1)
+	if (![self behind])
 		return;
 	const uint64_t from = mrdp_now_ns();
-	[self grab];
-	MRDPWindowShot* got = _pendingShot ?: _lastShot;
-	MRDP_DBG("window %u: %dx%d now, its last picture %dx%d, a new one %dx%d after %.0f ms", _window, _width, _height, w, h,
-	         got.width, got.height, (double)(mrdp_now_ns() - from) / 1e6);
+	const int w = _lastShot.width, h = _lastShot.height;
+	[self grabIf:^{
+		return (BOOL)(resize == self->_resizes && [self behind]);
+	} then:^{
+		MRDP_DBG("window %u: %dx%d now, its last picture %dx%d, a new one %dx%d after %.0f ms", self->_window, self->_width,
+		         self->_height, w, h, self->_pendingShot ? self->_pendingShot.width : self->_lastShot.width,
+		         self->_pendingShot ? self->_pendingShot.height : self->_lastShot.height, (double)(mrdp_now_ns() - from) / 1e6);
+	}];
+}
+
+// Queue. Whether its last picture has another size than it has.
+- (BOOL)behind
+{
+	MRDPWindowShot* shot = _pendingShot ?: _lastShot;
+	return shot && (abs(shot.width - _width) > 1 || abs(shot.height - _height) > 1);
 }
 
 - (void)start
@@ -275,17 +286,38 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 - (void)firstPicture
 {
 	if (!_live)
-		[self grab];
+		[self grabIf:^{
+			return (BOOL)!self->_live;
+		} then:nil];
+}
+
+// Queue. WindowServer can take its time over it, so ScreenCaptureKit's
+// pictures don't wait for it, and make it useless when they come first.
+- (void)grabIf:(BOOL (^)(void))wanted then:(void (^)(void))done
+{
+	if (_grabbing || atomic_load(&_stopped))
+		return;
+	_grabbing = YES;
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+		CGImageRef image = atomic_load(&self->_stopped) ? NULL : mrdp_window_image(self->_window);
+		dispatch_async(self->_queue, ^{
+			self->_grabbing = NO;
+			if (!image)
+				return;
+			if (!atomic_load(&self->_stopped) && wanted())
+			{
+				[self show:image];
+				if (done)
+					done();
+			}
+			CGImageRelease(image);
+		});
+	});
 }
 
 // Queue.
-- (void)grab
+- (void)show:(CGImageRef)image
 {
-	if (atomic_load(&_stopped))
-		return;
-	CGImageRef image = mrdp_window_image(_window);
-	if (!image)
-		return;
 	const int w = (int)CGImageGetWidth(image), h = (int)CGImageGetHeight(image);
 	if (w > 1 && h > 1 && w <= CANVAS_MAX && h <= CANVAS_MAX)
 	{
@@ -312,7 +344,6 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 			CVPixelBufferRelease(canvas);
 		}
 	}
-	CGImageRelease(image);
 }
 
 // Queue.

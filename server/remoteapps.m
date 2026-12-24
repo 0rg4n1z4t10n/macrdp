@@ -312,6 +312,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 
 	dispatch_source_t _clipboardTimer; // main queue
 	NSInteger _clipboardCount;
+	int _clipboardTries;
 }
 
 - (instancetype)initWithOptions:(mrdp_remoteapps_options)options
@@ -1664,9 +1665,9 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 			if (!items.count)
 				return;
 			NSPasteboard* pb = NSPasteboard.generalPasteboard;
-			[pb clearContents];
+			self->_clipboardCount = [pb clearContents];
+			self->_clipboardTries = 0;
 			[pb writeObjects:items];
-			self->_clipboardCount = pb.changeCount;
 		});
 	});
 }
@@ -1679,7 +1680,7 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 			return;
 		self->_clipboardCount = NSPasteboard.generalPasteboard.changeCount;
 		self->_clipboardTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-		dispatch_source_set_timer(self->_clipboardTimer, DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
+		dispatch_source_set_timer(self->_clipboardTimer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
 		dispatch_source_set_event_handler(self->_clipboardTimer, ^{
 			[weak clipboardTick];
 		});
@@ -1691,10 +1692,17 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 - (void)clipboardTick
 {
 	NSPasteboard* pb = NSPasteboard.generalPasteboard;
-	if (pb.changeCount == _clipboardCount)
+	// An app empties it first and fills it a moment later.
+	if (pb.changeCount != _clipboardCount)
+	{
+		_clipboardCount = pb.changeCount;
+		_clipboardTries = 40;
 		return;
-	_clipboardCount = pb.changeCount;
+	}
+	if (_clipboardTries <= 0)
+		return;
 	NSData* packed = mrdp_pasteboard_pack(pb);
+	_clipboardTries = packed ? 0 : _clipboardTries - 1;
 	if (!packed)
 		return;
 	NSMutableData* m = message(MSG_CLIPBOARD_CHANGED);

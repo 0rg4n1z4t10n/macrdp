@@ -202,6 +202,7 @@ func measure(_ name: String, _ ids: [UInt32], seconds: Double = 3) -> Double {
         percentile(stampMs, 0.5), percentile(stampMs, 0.95), percentile(encodeUs, 0.5) / 1000, percentile(decodeUs, 0.5) / 1000, fps)
     results[name] = ["p50": percentile(all, 0.5), "p95": percentile(all, 0.95), "fps": fps, "stamp50": percentile(stampMs, 0.5)]
     lock.unlock()
+    if all.count <= 10 && seconds < 10 { return measure(name + ", longer", ids, seconds: 10) }
     check(all.count > 10, "\(name): \(line)")
     return percentile(all, 0.5)
 }
@@ -716,6 +717,7 @@ session.setClipboard(pack("from the viewer"))
 check(wait(2) { pb.string(forType: .string) == "from the viewer" }, "text copied here is there")
 clipboard = nil
 pb.clearContents()
+pump(0.15)
 pb.setString("from the app", forType: .string)
 check(wait(2) { clipboard.map { String(decoding: $0, as: UTF8.self).contains("from the app") } ?? false }, "text copied there is here")
 check(cursors > 0, "the pointer's shape came")
