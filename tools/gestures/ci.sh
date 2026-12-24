@@ -19,7 +19,25 @@ rc=0
 perl -e 'alarm 200; exec @ARGV' build/viewer/macrdp-gesture-bench --port 3403 --user runner --tap build/gestureprobe \
 	--page http://127.0.0.1:8123/page.html || rc=1
 pkill -x Safari
+# The viewer itself, with its settings and password as if typed before.
+gui="dist/macrdp Viewer.app/Contents/MacOS/macrdp-viewer"
+id=io.github.t0rr3sp3dr0.macrdp.viewer
+if [ -x "$gui" ]; then
+	defaults write $id host 127.0.0.1
+	defaults write $id port -int 3403
+	defaults write $id user runner
+	security add-generic-password -U -A -s $id -a "127.0.0.1|runner" -w "$MACRDP_PASSWORD"
+	kill $pid
+	sleep 1
+	build/viewerhost 3403 "$out/cert.pem" "$out/key.pem" > "$out/viewer.log" 2>&1 &
+	pid=$!
+	sleep 1
+	"$gui" > /dev/null 2>&1 &
+	perl -e 'alarm 80; exec @ARGV' build/gestureprobe viewer $! "$out/viewer.log" || rc=1
+	kill $!
+fi
 kill $pid $web
 echo "---- server log ----"
-tail -30 "$out/server.log"
+tail -15 "$out/server.log"
+grep -a "gesture\|viewer" "$out/viewer.log" 2> /dev/null | head -30
 exit $rc

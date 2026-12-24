@@ -32,9 +32,39 @@ address), sign in with the Mac's user name and password, and connect.
   momentum). The pointer is drawn locally, in the remote Mac's shape.
 - **iPhone and iPad:** the screen is a trackpad. Drag one finger to move the
   pointer, tap to click, tap with two fingers to right-click, drag two
-  fingers to scroll, touch and hold then drag to drag. The buttons at the
+  fingers to scroll, touch and hold then drag to drag. Pinch, turn and swipe
+  as below. The buttons at the
   bottom right show the keyboard, send Escape, copy the numbers, and
   disconnect. An iPad's mouse or trackpad moves the pointer directly.
+
+### Trackpad and Magic Mouse gestures
+
+macrdp on the remote Mac has to be as new as the viewer. RDP has no gestures,
+so Windows App doesn't send any.
+
+| Gesture | On a Mac | On an iPhone or iPad |
+| --- | --- | --- |
+| Pinch to zoom, turn | the same | two fingers |
+| Smart zoom | double tap with two fingers (trackpad), one (Magic Mouse) | double tap with two fingers |
+| Previous and next page | two or three fingers to the side; one on a Magic Mouse | two fingers to the side |
+| Force click, Look Up | press harder; tap with three fingers | |
+| Between spaces | the same | three fingers to the side |
+| Mission Control, App Exposé | the same | three fingers up, down |
+| Launchpad or Apps, Show Desktop | thumb and three fingers | |
+
+What a gesture does is up to the remote Mac's own Trackpad settings: App
+Exposé's swipe, for one, is off until you switch it on there.
+
+**Swipes for the whole Mac** (the last three rows) are normally taken by the
+Mac in front of you. When you connect, and in the window's toolbar, you choose
+who gets them: the remote Mac while the viewer is in full screen (as it
+comes), the remote Mac whenever the pointer is in its window, or this Mac. To
+take them, macrdp Viewer has to be allowed under System Settings > Privacy &
+Security > Accessibility on your own Mac; it asks when you press Allow. In
+full screen, move the pointer to the top edge for the toolbar.
+
+Single apps, in windows of their own, get every gesture but those: Spaces and
+Mission Control stay your own Mac's.
 
 The numbers at the top left (switch them off before connecting, under
 Picture) are for each second:

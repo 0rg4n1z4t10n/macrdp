@@ -7,6 +7,9 @@
 //   gestureprobe trackpad  does a virtual Magic Trackpad get Apple's driver
 //   gestureprobe send magnify|rotate|smart|swipe|sideways|vertical AMOUNT X Y
 //                          one gesture, as a trackpad's
+//   gestureprobe viewer PID LOG
+//                          which Mac gets the swipes made over macrdp Viewer
+//                          (LOG: what macrdp's side said, on this same Mac)
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <IOKit/IOKitLib.h>
@@ -442,12 +445,84 @@ static int trackpad(void) {
 	return 0;
 }
 
+static id button(id e, NSString *title, int depth) {
+	AXUIElementRef el = (__bridge AXUIElementRef)e;
+	if ([ax(el, @"AXRole") isEqual:@"AXButton"] && ([ax(el, @"AXTitle") isEqual:title] || [ax(el, @"AXDescription") isEqual:title])) return e;
+	if (depth == 0) return nil;
+	for (id c in ax(el, @"AXChildren")) {
+		id f = button(c, title, depth - 1);
+		if (f) return f;
+	}
+	return nil;
+}
+
+static NSUInteger said(NSString *path, NSString *what) {
+	NSString *s = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+	return [s componentsSeparatedByString:what].count - 1;
+}
+
+// What macrdp's side posts here is taken again by the viewer, round and round:
+// each case ends with a new viewer.
+static int viewer(int argc, char **argv) {
+	if (argc < 4) return 2;
+	const pid_t pid = atoi(argv[2]);
+	NSString *log = @(argv[3]);
+	id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+	id connect = nil;
+	for (int i = 0; i < 40 && !connect; i++) {
+		usleep(500000);
+		connect = button(app, @"Connect", 25);
+	}
+	printf("the viewer's Connect button: %d\n", connect ? AXUIElementPerformAction((__bridge AXUIElementRef)connect, kAXPressAction) : -1);
+	for (int i = 0; i < 40 && !said(log, @"streaming"); i++) usleep(500000);
+	sleep(3);
+	id w = ((NSArray *)ax((__bridge AXUIElementRef)app, @"AXWindows")).firstObject;
+	if (!w) return 1;
+	AXUIElementSetAttributeValue((__bridge AXUIElementRef)app, kAXFrontmostAttribute, kCFBooleanTrue);
+	int rc = 0;
+	for (int full = 0; full < 2; full++) {
+		if (full) {
+			AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, CFSTR("AXFullScreen"), kCFBooleanTrue);
+			sleep(4);
+		}
+		CGPoint p = { 0 };
+		CGSize s = { 0 };
+		id position = ax((__bridge AXUIElementRef)w, @"AXPosition"), size = ax((__bridge AXUIElementRef)w, @"AXSize");
+		if (position) AXValueGetValue((__bridge AXValueRef)position, kAXValueTypeCGPoint, &p);
+		if (size) AXValueGetValue((__bridge AXValueRef)size, kAXValueTypeCGSize, &s);
+		g_at = CGPointMake(p.x + s.width / 2, p.y + s.height / 2);
+		deliver(CGEventCreateMouseEvent(g_source, kCGEventMouseMoved, g_at, kCGMouseButtonLeft), kCGHIDEventTap);
+		usleep(300000);
+		NSUInteger pinches = said(log, @"gesture 1, phase 1"), swipes = said(log, @"gesture 17, phase 1");
+		post(MRDP_GESTURE_MAGNIFY, 1, 0, 0, 0, 3, kCGHIDEventTap);
+		usleep(16000);
+		post(MRDP_GESTURE_MAGNIFY, 3, 0, 0, 0, 3, kCGHIDEventTap);
+		usleep(500000);
+		const bool pinched = said(log, @"gesture 1, phase 1") > pinches;
+		swipe(MRDP_GESTURE_DOCK_VERTICAL, 0.6, 2, 3, kCGHIDEventTap);
+		usleep(1500000);
+		const bool sent = said(log, @"gesture 17, phase 1") > swipes;
+		id d = CFBridgingRelease(dock());
+		const bool here = find(d, @"mc", 1) != nil;
+		printf("%s  %s: a pinch %s the remote Mac, a swipe up %s it and Mission Control %s here\n",
+		       pinched && sent == (full == 1) && here == (full == 0) ? "ok  " : "FAIL", full ? "in full screen" : "in a window",
+		       pinched ? "reaches" : "doesn't reach", sent ? "reaches" : "doesn't reach", here ? "opens" : "doesn't open");
+		if (!pinched || sent != (full == 1) || here != (full == 0)) rc = 1;
+		if (here) {
+			swipe(MRDP_GESTURE_DOCK_VERTICAL, -0.6, -2, 3, kCGHIDEventTap);
+			usleep(1500000);
+		}
+	}
+	return rc;
+}
+
 static int send_one(int argc, char **argv) {
 	if (argc < 6) return 2;
 	NSString *what = @(argv[2]);
 	const double amount = atof(argv[3]);
 	g_at = CGPointMake(atof(argv[4]), atof(argv[5]));
-	CGWarpMouseCursorPosition(g_at);
+	// Not a warp: macOS drops input for a quarter of a second after one.
+	deliver(CGEventCreateMouseEvent(g_source, kCGEventMouseMoved, g_at, kCGMouseButtonLeft), kCGHIDEventTap);
 	usleep(100000);
 	const NSUInteger kind = [@[ @"", @"magnify", @"rotate", @"smart", @"swipe" ] indexOfObject:what];
 	if ([what isEqual:@"sideways"] || [what isEqual:@"vertical"]) {
@@ -478,6 +553,7 @@ int main(int argc, char **argv) {
 		if ([mode isEqual:@"decode"]) return decode();
 		if ([mode isEqual:@"trackpad"]) return trackpad();
 		if ([mode isEqual:@"send"]) return send_one(argc, argv);
+		if ([mode isEqual:@"viewer"]) return viewer(argc, argv);
 		printf("accessibility %d, post %d, listen %d, page swipes by scrolling %d\n", AXIsProcessTrusted(), CGPreflightPostEventAccess(),
 		       CGPreflightListenEventAccess(), NSEvent.isSwipeTrackingFromScrollEventsEnabled);
 		NSWindow *w = window();
