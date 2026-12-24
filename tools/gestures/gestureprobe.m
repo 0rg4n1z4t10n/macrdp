@@ -30,8 +30,11 @@ static NSString *const names[] = { @"", @"fields", @"HID", @"both" };
 static CGEventSourceRef g_source;
 static CGPoint g_at;
 
+static BOOL g_inverted;
+
 static void deliver(CGEventRef e, CGEventTapLocation tap) {
 	if (!e) return;
+	if (g_inverted) CGEventSetIntegerValueField(e, 136, 1);
 	CGEventSetLocation(e, g_at);
 	CGEventPost(tap, e);
 	CFRelease(e);
@@ -427,15 +430,19 @@ static void own_space(BOOL on) {
 
 static void sideways(void) {
 	const int first = [spaces().firstObject unsignedLongLongValue] == active_space() ? 1 : -1;
-	for (int how = 1; how <= 3; how++) {
-		for (int i = 0; i < 2; i++) {
-			const int sign = i ? -first : first;
+	for (int how = 1; how <= 4; how++) {
+		// Set, as far as is known, in a trackpad's own while scrolling is natural.
+		g_inverted = how == 4;
+		for (int i = 0; i < (g_inverted ? 4 : 2); i++) {
+			const int sign = i % 2 ? -first : first;
 			const uint64_t before = active_space();
-			swipe(MRDP_GESTURE_DOCK_SIDEWAYS, sign * 0.6, sign * 2, how, kCGHIDEventTap);
+			swipe(MRDP_GESTURE_DOCK_SIDEWAYS, sign * 0.6, sign * 2, MIN(how, 3), kCGHIDEventTap);
 			usleep(1500000);
-			printf("sideways %+d as %s: space %llu to %llu\n", sign, names[how].UTF8String, before, active_space());
+			printf("sideways %+d as %s%s: space %llu to %llu\n", sign, names[MIN(how, 3)].UTF8String, g_inverted ? ", inverted" : "",
+			       before, active_space());
 		}
 	}
+	g_inverted = NO;
 }
 
 static void system_gestures(void) {
