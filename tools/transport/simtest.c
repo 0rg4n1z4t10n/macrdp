@@ -9,6 +9,7 @@
 
 #include "../../transport/dgram.h"
 #include "../../transport/fec.h"
+#include "nets.h"
 
 #define MS 1000000ull
 
@@ -38,16 +39,6 @@ static int failures;
 	} while (0)
 
 // ---- The network ----
-
-typedef struct
-{
-	double mbps, delayMs, loss, jitterMs, reorder, duplicate, corrupt;
-	double queueKB;
-	double outEvery, outFor;   // seconds between gaps, ms they last
-	double burstEvery, burstFor, burstLoss;
-	bool blocked;
-	uint32_t largest;
-} net;
 
 typedef struct flight
 {
@@ -111,17 +102,6 @@ static bool open_it(void* c, const uint8_t* nonce, const uint8_t* aad, size_t an
 	return true;
 }
 
-// A new delay every few milliseconds, most of them short.
-static double jitter(uint64_t now)
-{
-	uint64_t x = (now / (3 * MS)) * 0x9e3779b97f4a7c15ull;
-	x ^= x >> 29;
-	x *= 0xbf58476d1ce4e5b9ull;
-	x ^= x >> 32;
-	const double u = (double)(uint32_t)x / 4294967296.0;
-	return u * u * u;
-}
-
 static void output(void* c, const void* address, size_t addressSize, const uint8_t* p, size_t n)
 {
 	side* s = c;
@@ -130,13 +110,10 @@ static void output(void* c, const void* address, size_t addressSize, const uint8
 	(void)addressSize;
 	w->count++;
 	w->bytes += n;
-	const double t = g_now / 1e9;
-	const bool gap = w->n.outEvery > 0 && fmod(t, w->n.outEvery) > w->n.outEvery - w->n.outFor / 1000;
-	const bool burst = w->n.burstEvery > 0 && fmod(t, w->n.burstEvery) > w->n.burstEvery - w->n.burstFor / 1000;
 	const double wire = (n + 28) * 8 / (w->n.mbps * 1e6) * 1e9;
 	if (w->freeAt < g_now)
 		w->freeAt = g_now;
-	if (w->n.blocked || gap || unit() < w->n.loss || (burst && unit() < w->n.burstLoss) || n > w->n.largest ||
+	if (net_loses(&w->n, g_now, unit()) || n > w->n.largest ||
 	    (w->freeAt - g_now) / 1e9 * w->n.mbps * 1e6 / 8 > w->n.queueKB * 1000)
 	{
 		w->dropped++;
@@ -151,7 +128,7 @@ static void output(void* c, const void* address, size_t addressSize, const uint8
 		if (unit() < w->n.corrupt)
 			f->data[rnd() % n] ^= (uint8_t)(1 + rnd() % 255);
 		// Jitter bunches datagrams up, as Wi-Fi does; only reorder puts one behind others.
-		f->at = w->freeAt + (uint64_t)((w->n.delayMs + w->n.jitterMs * jitter(g_now)) * MS);
+		f->at = w->freeAt + (uint64_t)((w->n.delayMs + net_jitter(&w->n, g_now)) * MS);
 		if (f->at < w->lastAt)
 			f->at = w->lastAt;
 		w->lastAt = f->at;
@@ -637,16 +614,8 @@ int main(int argc, char** argv)
 			const double r = rates[i];
 			if (only && only != (int)r)
 				continue;
-			bench("clean", (net){ .mbps = 1000, .delayMs = 1, .queueKB = 512 }, r, seconds);
-			bench("loss0.1", (net){ .mbps = 300, .delayMs = 2, .loss = 0.001, .queueKB = 512 }, r, seconds);
-			bench("loss1", (net){ .mbps = 300, .delayMs = 2, .loss = 0.01, .queueKB = 512 }, r, seconds);
-			bench("loss3", (net){ .mbps = 300, .delayMs = 2, .loss = 0.03, .queueKB = 512 }, r, seconds);
-			bench("loss10", (net){ .mbps = 300, .delayMs = 2, .loss = 0.1, .queueKB = 512 }, r, seconds);
-			bench("bursts", (net){ .mbps = 300, .delayMs = 2, .burstEvery = 0.4, .burstFor = 10, .burstLoss = 0.5, .queueKB = 512 }, r, seconds);
-			bench("blackouts", (net){ .mbps = 300, .delayMs = 2, .outEvery = 1.6, .outFor = 100, .queueKB = 512 }, r, seconds);
-			bench("jitter", (net){ .mbps = 300, .delayMs = 1, .jitterMs = 10, .loss = 0.002, .queueKB = 512 }, r, seconds);
-			bench("narrow", (net){ .mbps = 30, .delayMs = 5, .loss = 0.001, .queueKB = 100 }, r, seconds);
-			bench("shallow", (net){ .mbps = 100, .delayMs = 1, .queueKB = 30 }, r, seconds);
+			for (int k = 0; k < NETS; k++)
+				bench(g_nets[k].name, g_nets[k], r, seconds);
 		}
 		return 0;
 	}
@@ -661,7 +630,7 @@ int main(int argc, char** argv)
 	test_contents("wifi", wifi, wifi, 5);
 	n = (net){ .mbps = 100, .delayMs = 5, .loss = 0.2, .jitterMs = 3, .reorder = 0.05, .duplicate = 0.05, .corrupt = 0.02, .queueKB = 200 };
 	test_contents("very bad", n, n, 5);
-	n = (net){ .mbps = 300, .delayMs = 2, .outEvery = 1, .outFor = 300, .queueKB = 512 };
+	n = (net){ .mbps = 300, .delayMs = 2, .gapEvery = 1, .gapMs = 300, .queueKB = 512 };
 	test_contents("gaps", n, n, 5);
 	n = lan;
 	n.largest = 1250;
