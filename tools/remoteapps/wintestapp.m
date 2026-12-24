@@ -133,6 +133,52 @@ static void say(const char* fmt, ...)
 }
 @end
 
+@interface Card : NSView <NSDraggingSource>
+@property(nonatomic) int number;
+@property(nonatomic) BOOL takes;
+@end
+
+@implementation Card
+- (void)drawRect:(NSRect)r
+{
+	[(_takes ? NSColor.systemGrayColor : NSColor.systemOrangeColor) setFill];
+	NSRectFill(self.bounds);
+}
+- (BOOL)acceptsFirstMouse:(NSEvent*)event
+{
+	return YES;
+}
+- (void)mouseDown:(NSEvent*)e
+{
+}
+- (void)mouseDragged:(NSEvent*)e
+{
+	if (_takes)
+		return;
+	NSDraggingItem* item = [[NSDraggingItem alloc] initWithPasteboardWriter:@"a card"];
+	[item setDraggingFrame:self.bounds contents:[NSImage imageNamed:NSImageNameApplicationIcon]];
+	say("dragging w%d", _number);
+	[self beginDraggingSessionWithItems:@[ item ] event:e source:self];
+}
+- (NSDragOperation)draggingSession:(NSDraggingSession*)s sourceOperationMaskForDraggingContext:(NSDraggingContext)c
+{
+	return NSDragOperationCopy;
+}
+- (void)draggingSession:(NSDraggingSession*)s endedAtPoint:(NSPoint)p operation:(NSDragOperation)o
+{
+	say("dragged w%d %lu", _number, (unsigned long)o);
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)i
+{
+	return NSDragOperationCopy;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)i
+{
+	say("dropped w%d '%s'", _number, [i.draggingPasteboard stringForType:NSPasteboardTypeString].UTF8String ?: "");
+	return YES;
+}
+@end
+
 @interface TestWindow : NSWindow <NSWindowDelegate, NSTextFieldDelegate>
 @property(nonatomic) int number;
 @property(nonatomic) CALayer* patch;
@@ -208,12 +254,32 @@ static void write_layout(void);
 	pop.action = @selector(popped:);
 	[c addSubview:pop];
 	_named[@"popup"] = pop;
+	NSSlider* slider = [NSSlider sliderWithValue:0 minValue:0 maxValue:100 target:self action:@selector(slid:)];
+	slider.frame = NSMakeRect(200, top - 256, 100, 24);
+	slider.autoresizingMask = NSViewMinYMargin;
+	[c addSubview:slider];
+	_named[@"slider"] = slider;
+	for (int i = 0; i < 2; i++)
+	{
+		Card* card = [[Card alloc] initWithFrame:NSMakeRect(320 + 60 * i, top - 256, 40, 24)];
+		card.number = number;
+		card.takes = i == 1;
+		card.autoresizingMask = NSViewMinYMargin;
+		if (card.takes)
+			[card registerForDraggedTypes:@[ NSPasteboardTypeString ]];
+		[c addSubview:card];
+		_named[i ? @"drop" : @"card"] = card;
+	}
 	return self;
 }
 
 - (void)popped:(NSPopUpButton*)b
 {
 	say("popup w%d '%s'", _number, b.titleOfSelectedItem.UTF8String);
+}
+- (void)slid:(NSSlider*)s
+{
+	say("slider w%d %.0f", _number, s.doubleValue);
 }
 - (void)pressed:(id)sender
 {

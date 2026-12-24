@@ -671,6 +671,27 @@ if let t = openAttached("a tooltip", { session.move(one, to: tip) }) {
 
 undisturbed("menus, a popover, a sheet and a tooltip")
 
+func slide(from: CGPoint, to: CGPoint) {
+    session.move(one, to: from)
+    session.button(0, down: true, one, at: from)
+    pump(0.05)
+    for i in 1...12 {
+        session.move(one, to: CGPoint(x: from.x + (to.x - from.x) * Double(i) / 12, y: from.y + (to.y - from.y) * Double(i) / 12))
+        pump(0.02)
+    }
+    session.button(0, down: false, one, at: to)
+}
+mark()
+let knob = layout(1, "slider")
+slide(from: knob, to: CGPoint(x: knob.x + 60, y: knob.y))
+expect("slider w1 100", "a slider follows a drag")
+undisturbed("a slider")
+mark()
+slide(from: layout(1, "card"), to: layout(1, "drop"))
+expect("dropped w1 'a card'", "drag and drop inside a window")
+pump(0.8)
+undisturbed("a drag and drop, once it ended,")
+
 // MARK: The menu bar
 
 var bar: [[String: Any]] = []
