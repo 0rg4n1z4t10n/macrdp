@@ -152,9 +152,17 @@ Connection.
 opens a test app through macrdp as macrdp Viewer does and checks what the app
 saw: clicks, drags, scrolling and typing, on covered windows too; resizing;
 context menus, pop-up buttons, popovers, sheets and tooltips; the menu bar;
-several windows; the clipboard; and how long pictures take. The Remote apps
-workflow also works TextEdit, Safari, Finder, System Settings and Notes, looks
-at macrdp Viewer's own windows, and does it all again on a screen of the app's
-own. `viewerhost` there is macrdp's side alone, without RDP or FreeRDP, for
-another program that needs to show a Mac's apps; the messages are in
+several windows; the clipboard; hovering, sliders, drag and drop; and how long
+pictures take. After each part it checks that the pointer, the app in front and
+the order of the windows there are as they were. The Remote apps workflow also
+works TextEdit, Safari, Finder, System Settings and Notes, looks at macrdp
+Viewer's own windows, and does it all again on a screen of the app's own and
+with that Mac's pointer in use.
+
+`tools/background` measures what an app does with each kind of event sent
+straight to it, in AppKit, SwiftUI, Safari, Chrome and System Settings. A new
+macOS is best tried there first.
+
+`viewerhost`, which the first builds, is macrdp's side alone, without RDP or
+FreeRDP, for another program that needs to show a Mac's apps; the messages are in
 [viewer-protocol.md](viewer-protocol.md).
