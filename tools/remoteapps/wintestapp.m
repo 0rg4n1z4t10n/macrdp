@@ -499,6 +499,8 @@ static void write_layout(void)
 		g_shm->windows[n - 1].frozen = (uint32_t)x + 1;
 	else if ([c isEqualToString:@"thaw"])
 		g_shm->windows[n - 1].frozen = 0;
+	else if ([c isEqualToString:@"sound"])
+		[[NSSound soundNamed:@"Glass"] play];
 	else if ([c isEqualToString:@"quit"])
 		[NSApp terminate:nil];
 }

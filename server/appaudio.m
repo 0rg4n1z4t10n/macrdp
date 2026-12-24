@@ -8,6 +8,7 @@
 #include <math.h>
 
 #include "log.h"
+#import "windowstream.h"
 
 #define RATE 48000
 #define SILENCE_FRAMES (RATE / 2)
@@ -79,6 +80,7 @@
 	NSError* failed = nil;
 	if (![stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:_queue error:&failed])
 		return [self again:failed];
+	mrdp_stream_without_badge(stream);
 	_stream = stream;
 	[stream startCaptureWithCompletionHandler:^(NSError* e) {
 		if (e)

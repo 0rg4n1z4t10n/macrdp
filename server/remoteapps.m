@@ -426,13 +426,9 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 					CGPoint p;
 					if ([self point:&p in:n x:x y:y])
 					{
-						// The wheel turns what is under the pointer without
-						// bringing it to the front.
-						const BOOL covered = ![self attached:n] && [self covered:n at:p];
-						mrdp_input_set_target(self->_input, covered ? self->_pid : 0, n);
+						[self uncover:n at:p];
 						mrdp_input_move_to(self->_input, p.x, p.y);
 						mrdp_input_scroll_pixels(self->_input, dx, dy, phase, momentum);
-						mrdp_input_set_target(self->_input, 0, 0);
 					}
 				});
 			return YES;
@@ -1165,6 +1161,20 @@ static uint32_t window_under(CGPoint p)
 	return under && under != number;
 }
 
+// The wheel turns what is under the pointer, whichever window is in use. Over
+// there it has to be uncovered for that, which nobody sees.
+- (void)uncover:(uint32_t)number at:(CGPoint)p
+{
+	if ([self attached:number] || ![self covered:number at:p])
+		return;
+	id el = [self elementOf:number];
+	if (!el)
+		return;
+	AXUIElementPerformAction((__bridge AXUIElementRef)el, kAXRaiseAction);
+	if ([self covered:number at:p])
+		[self focus:number];
+}
+
 static BOOL front_process(pid_t* out)
 {
 	typedef OSStatus (*front_fn)(ProcessSerialNumber*);
@@ -1215,10 +1225,10 @@ static BOOL front_process(pid_t* out)
 	CGPoint p;
 	if (_swallow || ![self point:&p in:number x:x y:y])
 		return;
-	const BOOL covered = !_buttonDown && ![self attached:number] && [self covered:number at:p];
-	mrdp_input_set_target(_input, covered ? _pid : 0, number);
+	// Over a covered window it would be a move over what covers it.
+	if (!_buttonDown && ![self attached:number] && [self covered:number at:p])
+		return;
 	mrdp_input_move_to(_input, p.x, p.y);
-	mrdp_input_set_target(_input, 0, 0);
 }
 
 // Whether a press there would only move the window: the title bar, or a

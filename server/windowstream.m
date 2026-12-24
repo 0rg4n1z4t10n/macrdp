@@ -55,6 +55,14 @@ int mrdp_skylight_connection(void)
 	return connection ? connection() : 0;
 }
 
+void mrdp_stream_without_badge(SCStream* stream)
+{
+	// replayd leaves the buttons alone when the stream says it has no output.
+	SEL outputs = NSSelectorFromString(@"setClientOutputType:");
+	if ([stream respondsToSelector:outputs])
+		((void (*)(id, SEL, NSUInteger))objc_msgSend)(stream, outputs, 0);
+}
+
 CGImageRef mrdp_window_image(uint32_t window)
 {
 	static CFArrayRef (*capture)(int, const uint32_t*, int, uint32_t);
@@ -194,7 +202,8 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	c.backgroundColor = NSColor.clearColor.CGColor;
 	c.minimumFrameInterval = CMTimeMake(1, _fps);
 	c.queueDepth = 4;
-	c.captureResolution = SCCaptureResolutionBest;
+	// Not the best one, which can be twice the screen's.
+	c.captureResolution = SCCaptureResolutionAutomatic;
 	c.ignoreShadowsSingleWindow = YES;
 	return c;
 }
@@ -208,6 +217,13 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 		self->_width = w;
 		self->_height = h;
 		self->_scale = scale;
+		// ScreenCaptureKit sometimes has no picture of a window that was
+		// resized until it next draws.
+		__weak MRDPWindowStream* weak = self;
+		for (int ms = 200; self->_lastShot && ms <= 800; ms += 600)
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * (int64_t)NSEC_PER_MSEC), self->_queue, ^{
+				[weak catchUp];
+			});
 		int cw = (int)self->_streamWidth, ch = (int)self->_streamHeight;
 		choose_canvas(w, h, &cw, &ch);
 		const size_t sw = (size_t)cw, sh = (size_t)ch;
@@ -225,6 +241,14 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	});
 }
 
+// Queue.
+- (void)catchUp
+{
+	const int w = _pendingShot ? _pendingShot.width : _lastShot.width, h = _pendingShot ? _pendingShot.height : _lastShot.height;
+	if (!w || abs(w - _width) > 1 || abs(h - _height) > 1)
+		[self grab];
+}
+
 - (void)start
 {
 	dispatch_async(_queue, ^{
@@ -237,7 +261,14 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 // it opens, and ScreenCaptureKit takes a while to start.
 - (void)firstPicture
 {
-	if (atomic_load(&_stopped) || _live)
+	if (!_live)
+		[self grab];
+}
+
+// Queue.
+- (void)grab
+{
+	if (atomic_load(&_stopped))
 		return;
 	CGImageRef image = mrdp_window_image(_window);
 	if (!image)
@@ -316,11 +347,7 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	NSError* error = nil;
 	if (![stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:_queue error:&error])
 		return [self retry:error.localizedDescription];
-	// To replayd a stream with an output is a window being shared, and the
-	// window's title-bar buttons then make way for a sharing badge.
-	SEL outputs = NSSelectorFromString(@"setClientOutputType:");
-	if ([stream respondsToSelector:outputs])
-		((void (*)(id, SEL, NSUInteger))objc_msgSend)(stream, outputs, 0);
+	mrdp_stream_without_badge(stream);
 	_stream = stream;
 	const size_t w = _streamWidth, h = _streamHeight;
 	_starting = YES;

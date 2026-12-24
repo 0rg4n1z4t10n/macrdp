@@ -150,18 +150,17 @@ if let axWindow {
     check(here.size == size, "and it keeps that size: \(here.size)")
 }
 
-func click(_ p: CGPoint, _ window: Int) {
-    for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+func click(_ p: CGPoint) {
+    for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
         guard let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left) else { return }
-        e.setIntegerValueField(.mouseEventClickState, value: 1)
-        e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window))
-        e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window))
-        e.postToPid(pid)
+        e.post(tap: .cghidEventTap)
         pause(0.05)
     }
 }
+local.activate(options: [])
+pause(0.5)
 let before = logText().components(separatedBy: "down w1 pad").count
-click(CGPoint(x: here.minX + 200, y: here.minY + 110), first.number)
+click(CGPoint(x: here.minX + 200, y: here.minY + 110))
 check(wait(3) { logText().components(separatedBy: "down w1 pad").count > before }, "a click on it reaches the remote app")
 
 command("sheet 1")

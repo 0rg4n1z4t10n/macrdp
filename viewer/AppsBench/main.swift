@@ -118,6 +118,7 @@ var front: UInt32 = 0
 var drags: [UInt32] = []
 var clipboard: Data?
 var cursors = 0
+var soundBytes = 0
 let lock = NSLock()
 var early: [UInt32: RemoteWindowPicture] = [:]
 
@@ -232,6 +233,16 @@ func alpha(_ w: Seen, _ x: Int, _ y: Int) -> Int {
     return x < m.width && y < m.height ? Int(p[y * m.bytesPerRow + x]) : -1
 }
 
+/// The app's windows there that are macOS's sharing badge over title-bar buttons.
+func badges() -> Int {
+    let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    return all.filter {
+        guard ($0[kCGWindowOwnerPID as String] as? Int) == app?.pid, let b = $0[kCGWindowBounds as String] as? NSDictionary,
+              let r = CGRect(dictionaryRepresentation: b) else { return false }
+        return r.width > 44 && r.width < 80 && r.height > 16 && r.height < 24 && $0[kCGWindowName as String] as? String == "Window"
+    }.count
+}
+
 func newWindow(attached: Bool, after known: Set<UInt32>, within: Double = 3) -> Seen? {
     var found: Seen?
     wait(within) {
@@ -269,6 +280,7 @@ session.onDrag = { drags.append($0) }
 session.onClipboard = { clipboard = $0 }
 session.onCursorShape = { _, _ in cursors += 1 }
 session.onPicture = received
+session.onSound = { d in lock.lock(); soundBytes += d.count; lock.unlock() }
 session.start()
 
 func finishUp() -> Never {
@@ -360,14 +372,16 @@ func tour(_ id: String) -> Never {
             if let n { printImage(what.replacingOccurrences(of: " ", with: "-"), n, side: 560) }
             if code == 0x1F { strike(0x35); if let n { wait(3) { gone.contains(n.state.id) } } }
         }
-        strike(0x02, command: true)
-        pump(1)
+        strike(0x33, command: true)
+        pump(1.5)
+        check(badges() == 0, "no sharing badge")
     } else {
         let middle = CGPoint(x: w.state.frame.width * 0.6, y: w.state.frame.height * 0.6)
         let ms = answers(one, 12) { session.scroll(one, at: middle, dx: 0, dy: $0 % 2 == 0 ? -60 : 40, phase: 0, momentum: 0) }
         check(true, String(format: "scrolling: sent to picture shown p50 %.1f p95 %.1f ms (%d of 12)", percentile(ms, 0.5), percentile(ms, 0.95), ms.count))
         printImage(short + "-resized", w, side: 640)
     }
+    check(badges() == 0, "no sharing badge over its title-bar buttons")
     if short == "finder" { finishUp() }
     session.act(.quit)
     check(wait(6) { lastApp?.state == .gone }, "it quits: \(windows.values.map(describe))")
@@ -512,6 +526,8 @@ expect("resized w1 300x", "it does not go under its smallest size")
 session.resize(one, to: CGSize(width: 460, height: 328))
 wait(2) { first.width == Int(460 * k) }
 
+check(badges() == 0, "no sharing badge over its title-bar buttons")
+
 // MARK: What belongs to a window
 
 func openAttached(_ what: String, _ act: () -> Void) -> Seen? {
@@ -524,6 +540,9 @@ func openAttached(_ what: String, _ act: () -> Void) -> Seen? {
     }
     let ms = Double(w.firstNs - t) / 1e6
     results[what] = ms
+    let size = w.state.frame.size, scale = w.state.scale
+    check(abs(Double(w.width) - size.width * scale) < 2 && abs(Double(w.height) - size.height * scale) < 2 || w.pictures == 0,
+          "its picture is \(w.width)x\(w.height) for \(size) at \(scale)x")
     check(w.state.parent == one, String(format: "%@ came, attached to its window, %.0f ms after the click (%dx%d at %.0f,%.0f from it)", what, ms, w.width, w.height,
                                         w.state.frame.minX - first.state.frame.minX, w.state.frame.minY - first.state.frame.minY))
     pump(0.6)
@@ -621,6 +640,7 @@ if let second = newWindow(attached: false, after: known, within: 4) {
     let pad2 = layout(2, "pad")
     session.scroll(two, at: pad2, dx: 0, dy: -30, phase: 0, momentum: 0)
     expect("scroll w2", "a scroll reaches the window behind")
+    check(!logged("became-key w2"), "which stays behind: \(newLog())")
     command("title 2 Renamed")
     check(wait(2) { second.state.title == "Renamed" }, "a new title: \(second.state.title)")
     let before = second.state.frame
@@ -645,6 +665,18 @@ lock.lock()
 for id in several { for n in 1...8 where shm?.number(n) == id { measured[id] = n } }
 lock.unlock()
 measure("\(several.count) windows", several)
+
+check(badges() == 0, "still no sharing badge")
+
+// MARK: Sound
+
+do {
+    lock.lock(); soundBytes = 0; lock.unlock()
+    command("sound 1")
+    if ProcessInfo.processInfo.environment["SOUND"] == "1" {
+        check(wait(4) { lock.lock(); defer { lock.unlock() }; return soundBytes > 48_000 }, "what the app plays: \(soundBytes / 192) ms of it")
+    }
+}
 
 // MARK: The clipboard
 

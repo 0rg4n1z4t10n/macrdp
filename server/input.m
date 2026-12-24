@@ -49,8 +49,6 @@ struct mrdp_input
 	int32_t wheelRemainder[2];
 	CGPoint lastPoint;
 	bool keysDown[256];
-	pid_t targetPid; // 0: wherever the pointer or keyboard focus is
-	uint32_t targetWindow;
 	CGEventSourceRef source;
 };
 
@@ -88,23 +86,6 @@ static void post(CGEventRef event)
 		return;
 	CGEventPost(kCGHIDEventTap, event);
 	CFRelease(event);
-}
-
-static void post_pointer(const mrdp_input* in, CGEventRef event)
-{
-	if (!event || !in->targetPid)
-		return post(event);
-	CGEventSetIntegerValueField(event, kCGMouseEventWindowUnderMousePointer, in->targetWindow);
-	CGEventSetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent,
-	                            in->targetWindow);
-	CGEventPostToPid(in->targetPid, event);
-	CFRelease(event);
-}
-
-void mrdp_input_set_target(mrdp_input* in, pid_t pid, uint32_t window)
-{
-	in->targetPid = pid;
-	in->targetWindow = window;
 }
 
 bool mrdp_input_has_access(void)
@@ -219,9 +200,7 @@ void mrdp_input_unicode(mrdp_input* in, uint16_t flags, uint16_t code)
 	CGEventKeyboardSetUnicodeString(event, 1, &character);
 	post(event);
 }
-#endif
 
-#ifndef MRDP_NO_RDP
 static CGPoint to_point(const mrdp_input* in, uint16_t x, uint16_t y)
 {
 	const CGFloat sx = in->bounds.size.width / (CGFloat)in->width;
@@ -250,7 +229,7 @@ static void mouse_event(mrdp_input* in, CGEventType type, CGPoint point, CGMouse
 	}
 	in->lastPoint = point;
 	CGEventSetFlags(event, in->modifiers);
-	post_pointer(in, event);
+	post(event);
 }
 
 static void mouse_move(mrdp_input* in, CGPoint point)
@@ -453,9 +432,7 @@ void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, i
 	CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis1, dy / 10.0);
 	CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis2, dx / 10.0);
 	CGEventSetFlags(event, in->modifiers);
-	if (in->targetPid)
-		CGEventSetLocation(event, in->lastPoint);
-	post_pointer(in, event);
+	post(event);
 }
 
 void mrdp_input_mac_key(mrdp_input* in, uint16_t keycode, bool down)

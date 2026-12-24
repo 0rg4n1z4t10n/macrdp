@@ -22,6 +22,11 @@
 - (void)stop;
 @end
 
+// Keeps macOS from putting its sharing badge over the title-bar buttons of the
+// windows a stream captures. After the stream's outputs, before it starts.
+@class SCStream;
+void mrdp_stream_without_badge(SCStream* stream);
+
 // Functions WindowServer has for a single window, not in the SDK. NULL where
 // this macOS lacks them.
 CGImageRef mrdp_window_image(uint32_t window) CF_RETURNS_RETAINED;

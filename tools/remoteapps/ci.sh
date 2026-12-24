@@ -42,6 +42,7 @@ fi
 pid=$!
 sleep 3
 rc=0
+[ -x build/macrdp ] || export SOUND=1
 perl -e 'alarm 150; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --app "$PWD/$app" \
 	--json "$out/results.json" --images || rc=1
 pkill -x WinTestApp
