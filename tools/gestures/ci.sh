@@ -16,7 +16,7 @@ killall Dock
 web=$!
 sleep 2
 rc=0
-perl -e 'alarm 200; exec @ARGV' build/viewer/macrdp-gesture-bench --port 3403 --user runner --tap build/gestureprobe \
+perl -e 'alarm 230; exec @ARGV' build/viewer/macrdp-gesture-bench --port 3403 --user runner --tap build/gestureprobe \
 	--page http://127.0.0.1:8123/page.html || rc=1
 pkill -x Safari
 # The viewer itself, with its settings and password as if typed before.

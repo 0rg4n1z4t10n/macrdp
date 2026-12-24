@@ -111,6 +111,64 @@ func gesture(_ kind: UInt8, _ total: Double, velocity: Double = 0, steps: Int = 
     session.gesture(RemoteGesture(kind, phase: 3, value: relative ? 0 : total, x: vertical ? 0 : velocity, y: vertical ? velocity : 0))
 }
 
+// MARK: TextEdit
+
+func owners() -> [String: Int] {
+    let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    return all.reduce(into: [:]) { $0["\($1["kCGWindowOwnerName"] ?? "?")", default: 0] += 1 }
+}
+
+func popup(_ title: String, at there: CGPoint, _ act: () -> Void) {
+    move(there)
+    pump(0.5)
+    let before = owners()
+    act()
+    var new: [String] = []
+    check(wait(5) { new = owners().filter { $0.value > before[$0.key] ?? 0 }.map(\.key); return !new.isEmpty }, "\(title): new windows of \(new)")
+    pump(0.7)
+    session.key(0x35, down: true); session.key(0x35, down: false)
+    if !wait(2, { owners() == before }) { print("          it stays open after Escape") }
+}
+
+let words = NSTemporaryDirectory() + "words.txt"
+try? String(repeating: "elephant mountain umbrella ", count: 300).write(toFile: words, atomically: true, encoding: .utf8)
+run("/usr/bin/open", ["-a", "TextEdit", words])
+var editor: AXUIElement?
+wait(20) {
+    editor = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextEdit").first
+        .flatMap { (attribute(AXUIElementCreateApplication($0.processIdentifier), "AXWindows") as? [AXUIElement])?.first }
+    return editor != nil
+}
+if let editor {
+    var place = CGPoint(x: 100, y: 80), size = CGSize(width: 700, height: 500)
+    AXUIElementSetAttributeValue(editor, "AXPosition" as CFString, AXValueCreate(.cgPoint, &place)!)
+    AXUIElementSetAttributeValue(editor, "AXSize" as CFString, AXValueCreate(.cgSize, &size)!)
+    pump(1.5)
+    let at = { (line: Double) in CGPoint(x: 260, y: 200 + line * 60) }
+    popup("a tap of three fingers looks a word up", at: at(0)) { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
+    popup("and another", at: at(1)) { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
+    for n in 1...2 {
+        popup("force click \(n) does", at: at(Double(n) + 1)) {
+            let p = pixel(at(Double(n) + 1))
+            session.button(0, down: true, x: p.x, y: p.y)
+            session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 1, value: 0.3, x: 1, y: 0.1))
+            for i in 1...24 {
+                pump(0.016)
+                session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 2, value: Double((i - 1) % 12 + 1) / 12, x: i > 12 ? 2 : 1))
+                if i == 13 { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
+            }
+            pump(0.1)
+            session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 3))
+            session.button(0, down: false, x: p.x, y: p.y)
+        }
+    }
+    popup("and a tap after them", at: at(4)) { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
+} else {
+    check(false, "TextEdit is here")
+}
+run("/usr/bin/pkill", ["-x", "TextEdit"])
+pump(1)
+
 // MARK: Safari
 
 if let page = arg("--page") {
@@ -133,82 +191,6 @@ if let page = arg("--page") {
     let middle = CGPoint(x: w.displayWidth / 2, y: w.displayHeight / 2)
     move(middle)
     pump(0.3)
-    func owners() -> [String: Int] {
-        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        return all.reduce(into: [:]) { $0["\($1["kCGWindowOwnerName"] ?? "?")", default: 0] += 1 }
-    }
-    func picture(_ name: String) {
-        let file = NSTemporaryDirectory() + "look.jpg"
-        run("/usr/sbin/screencapture", ["-x", "-t", "jpg", file])
-        run("/usr/bin/sips", ["-Z", "900", "-s", "formatOptions", "35", file])
-        if let d = FileManager.default.contents(atPath: file) { print("IMAGE \(name.replacingOccurrences(of: " ", with: "-")) \(d.base64EncodedString())") }
-    }
-    var line = 0
-    /// Each on another word. Whatever an earlier one opened is closed first, so that a new window counts.
-    @discardableResult
-    func popup(_ title: String, _ act: (CGPoint) -> Void) -> Bool {
-        let there = CGPoint(x: middle.x, y: middle.y - 120 + Double(line) * 60)
-        line += 1
-        move(there)
-        pump(0.5)
-        let before = owners()
-        act(there)
-        var new: [String] = []
-        let ok = wait(4) { new = owners().filter { $0.value > before[$0.key] ?? 0 }.map(\.key); return !new.isEmpty }
-        check(ok, "\(title): new windows of \(new)")
-        if !ok { picture(title) }
-        session.key(0x35, down: true); session.key(0x35, down: false)
-        if ok, !wait(2, { owners() == before }) {
-            let away = pixel(CGPoint(x: 60, y: middle.y))
-            session.button(0, down: true, x: away.x, y: away.y)
-            session.button(0, down: false, x: away.x, y: away.y)
-            print("          closed by a click elsewhere: \(wait(2) { owners() == before })")
-        }
-        pump(0.5)
-        return ok
-    }
-    picture("page")
-    popup("a tap of three fingers looks a word up") { _ in session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
-    let forced = popup("a force click does") { there in
-        let p = pixel(there)
-        session.button(0, down: true, x: p.x, y: p.y)
-        session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 1, value: 0.3, x: 1, y: 0.1))
-        for i in 1...12 {
-            pump(0.016)
-            session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 2, value: Double(i) / 12, x: 1, y: Double(i) / 12))
-        }
-        for i in 1...12 {
-            pump(0.016)
-            session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 2, value: Double(i) / 12, x: 2, y: 0))
-            if i == 1 { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
-        }
-        pump(0.1)
-        session.gesture(RemoteGesture(RemoteGesture.pressure, phase: 3))
-        session.button(0, down: false, x: p.x, y: p.y)
-    }
-
-    if !forced {
-        func click(_ at: CGPoint, times: Int = 1) {
-            let p = pixel(at)
-            for _ in 0..<times {
-                session.button(0, down: true, x: p.x, y: p.y)
-                pump(0.03)
-                session.button(0, down: false, x: p.x, y: p.y)
-                pump(0.03)
-            }
-        }
-        let look = { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
-        popup("a second look up, with no click") { _ in look() }
-        popup("one half a second after a click") { click($0); pump(0.5); look() }
-        popup("one on a selected word") { click($0, times: 2); pump(0.5); look() }
-        popup("one with the keys held for it") { _ in
-            for k: UInt16 in [0x3B, 0x37, 0x02] { session.key(k, down: true); pump(0.02) }
-            for k: UInt16 in [0x02, 0x37, 0x3B] { session.key(k, down: false); pump(0.02) }
-        }
-    }
-
-    move(middle)
-    pump(0.3)
     gesture(RemoteGesture.magnify, 0.5)
     check(wait(5) { number("zoom") > 1.2 }, "a pinch zooms the page: \(title())")
     gesture(RemoteGesture.magnify, -0.9)
@@ -222,7 +204,6 @@ if let page = arg("--page") {
     wait(3) { number("zoom") < 1.05 }
     pump(1)
 
-    picture("page-after-zooms")
     func other() {
         session.key(0x2D, down: true)
         session.key(0x2D, down: false)
