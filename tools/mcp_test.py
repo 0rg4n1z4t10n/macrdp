@@ -240,7 +240,11 @@ time.sleep(0.3)
 err, text, _ = m.call("type_text", text="Hello from MCP 42!")
 check(not err, "type_text")
 check(wait_new(r"^text Hello from MCP 42!$") is not None, "the field got the typed text")
-err, text, _ = m.call("find_text", text="Hello from MCP")
+for _ in range(4):  # the app has the text before the screen shows it
+    err, text, _ = m.call("find_text", text="Hello from MCP")
+    if not err and text.startswith("Found"):
+        break
+    time.sleep(0.5)
 check(not err and text.startswith("Found"), "find_text reads what was typed")
 
 clear_log()

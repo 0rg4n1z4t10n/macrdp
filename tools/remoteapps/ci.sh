@@ -47,9 +47,17 @@ perl -e 'alarm 150; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --use
 	--json "$out/results.json" --images || rc=1
 pkill -x WinTestApp
 if [ "${TOUR:-1}" = 1 ]; then
+	# Safari's first start on a new Mac keeps it busy for a while.
+	open -g -a Safari
+	for i in 1 2 3; do
+		sleep 7
+		echo "Safari alone: $(ps -Aro %cpu,comm | sed -n 2,6p | awk '{n = split($2, p, "/"); printf "%s %s, ", $1, p[n]}')"
+	done
+	pkill -x Safari
 	for id in com.apple.TextEdit com.apple.Safari com.apple.finder com.apple.systempreferences com.apple.Notes; do
 		echo "---- $id"
-		perl -e 'alarm 90; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --tour "$id" --images \
+		(sleep 9; echo "busy: $(ps -Aro %cpu,comm | sed -n 2,7p | awk '{n = split($2, p, "/"); printf "%s %s, ", $1, p[n]}')") &
+		perl -e 'alarm 60; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --tour "$id" --images \
 			--json "$out/tour-$id.json" || rc=1
 	done
 fi

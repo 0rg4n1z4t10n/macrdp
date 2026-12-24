@@ -338,16 +338,16 @@ func tour(_ id: String) -> Never {
         finishUp()
     }
     check(true, String(format: "its window came %.0f ms after asking", Double(w.firstNs - asked) / 1e6))
-    // Safari's first start on a new Mac keeps it busy for a while.
-    pump(short == "Safari" ? 15 : 2)
+    pump(2)
     check(true, "its windows: \(windows.values.map(describe).joined(separator: ", "))")
     printImage(short, w, side: 640)
     let one = w.state.id
     if w.state.flags.contains(.resizable) {
         let t = uptimeNs()
         let size = CGSize(width: 760, height: 520)
+        let before = w.state.frame.size
         session.resize(one, to: size)
-        wait(short == "Safari" ? 8 : 2) { abs(w.state.frame.width - size.width) < 1 && abs(Double(w.width) / w.state.scale - size.width) < 1 }
+        wait(8) { w.state.frame.size != before && abs(Double(w.width) / w.state.scale - w.state.frame.width) < 1 }
         check(abs(Double(w.width) / w.state.scale - Double(w.state.frame.width)) < 1.5,
               String(format: "asked for 760x520, it is %.0fx%.0f, its picture %dx%d, %.0f ms after", w.state.frame.width, w.state.frame.height,
                      w.width, w.height, Double(uptimeNs() - t) / 1e6))
