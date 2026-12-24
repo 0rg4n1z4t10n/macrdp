@@ -10,8 +10,10 @@
 #include <math.h>
 #include <stdlib.h>
 
+#ifndef MRDP_NO_RDP
 #include <winpr/input.h>
 #include <freerdp/input.h>
+#endif
 
 #include "input.h"
 #include "log.h"
@@ -138,6 +140,7 @@ void mrdp_input_set_geometry(mrdp_input* in, CGRect bounds, uint32_t width, uint
 	in->height = height ? height : 1;
 }
 
+#ifndef MRDP_NO_RDP
 void mrdp_input_synchronize(mrdp_input* in, uint32_t flags)
 {
 	// Caps Lock is the only lock key a Mac has. Posted events carry
@@ -147,6 +150,7 @@ void mrdp_input_synchronize(mrdp_input* in, uint32_t flags)
 	else
 		in->modifiers &= ~kCGEventFlagMaskAlphaShift;
 }
+#endif
 
 static void key_event(mrdp_input* in, CGKeyCode keycode, bool down)
 {
@@ -182,6 +186,7 @@ static void key_event(mrdp_input* in, CGKeyCode keycode, bool down)
 	post(event);
 }
 
+#ifndef MRDP_NO_RDP
 void mrdp_input_keyboard(mrdp_input* in, uint16_t flags, uint8_t code)
 {
 	DWORD scancode = code;
@@ -214,7 +219,9 @@ void mrdp_input_unicode(mrdp_input* in, uint16_t flags, uint16_t code)
 	CGEventKeyboardSetUnicodeString(event, 1, &character);
 	post(event);
 }
+#endif
 
+#ifndef MRDP_NO_RDP
 static CGPoint to_point(const mrdp_input* in, uint16_t x, uint16_t y)
 {
 	const CGFloat sx = in->bounds.size.width / (CGFloat)in->width;
@@ -222,6 +229,7 @@ static CGPoint to_point(const mrdp_input* in, uint16_t x, uint16_t y)
 	return CGPointMake(in->bounds.origin.x + ((CGFloat)x + 0.5) * sx,
 	                   in->bounds.origin.y + ((CGFloat)y + 0.5) * sy);
 }
+#endif
 
 static void mouse_event(mrdp_input* in, CGEventType type, CGPoint point, CGMouseButton button,
                         int64_t clicks)
@@ -297,6 +305,7 @@ static void mouse_button(mrdp_input* in, CGMouseButton button, bool down, CGPoin
 	mouse_event(in, type, point, button, clicks);
 }
 
+#ifndef MRDP_NO_RDP
 static void mouse_wheel(mrdp_input* in, uint16_t flags, bool horizontal)
 {
 	// 9-bit two's complement, 120 for one notch
@@ -357,6 +366,7 @@ void mrdp_input_extended_mouse(mrdp_input* in, uint16_t flags, uint16_t x, uint1
 	else if (flags & PTR_XFLAGS_BUTTON2)
 		mouse_button(in, (CGMouseButton)4, down, point);
 }
+#endif
 
 void mrdp_input_release_all(mrdp_input* in)
 {

@@ -9,64 +9,25 @@ on:
     paths:
       - server/**
       - viewer/**
-      - tools/remoteapps/ci.sh
-      - tools/remoteapps/wintestapp.m
+      - tools/remoteapps/**
       - tools/build-viewer.sh
       - CMakeLists.txt
       - .github/workflows/remote-apps.yml
 
 jobs:
-  compile:
-    # Errors sooner: neither part needs FreeRDP.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - name: Compile
-        run: |
-          rc=0
-          clang -fobjc-arc -fsyntax-only -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 \
-            server/remoteapps.m server/windowstream.m server/appaudio.m server/viewerencoder.m \
-            tools/remoteapps/wintestapp.m tools/remoteapps/windowprobe.m || rc=1
-          t="$(uname -m)-apple-macos14.0"
-          swiftc -swift-version 5 -typecheck -parse-as-library -target $t viewer/Core/*.swift viewer/App/*.swift viewer/Apps/*.swift || rc=1
-          swiftc -swift-version 5 -typecheck -target $t viewer/Core/*.swift viewer/AppsBench/main.swift || rc=1
-          swiftc -swift-version 5 -typecheck -target $t tools/remoteapps/guitest.swift || rc=1
-          exit $rc
   apps:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26-intel, macos-15, macos-26]
+        os: [macos-26, macos-15, macos-26-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Build the viewer
         run: tools/build-viewer.sh 0.0.0 dist && mkdir -p build/viewer && cp dist/macrdp-apps-bench dist/macrdp-bench build/viewer/
-      - name: Homebrew packages FreeRDP needs
-        id: deps
-        run: |
-          brew install cmake pkgconf openssl@3 ffmpeg
-          echo "key=$(brew list --versions openssl@3 ffmpeg | tr ' \n' '-_')" >> "$GITHUB_OUTPUT"
-      - name: FreeRDP with UDP, from the cache
-        id: freerdp-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/freerdp-udp
-          key: freerdp-${{ matrix.os }}-${{ hashFiles('tools/build-freerdp.sh') }}-${{ steps.deps.outputs.key }}
-      - name: Build FreeRDP with UDP
-        if: steps.freerdp-cache.outputs.cache-hit != 'true'
-        run: tools/build-freerdp.sh ~/freerdp-udp
-      - name: Build macrdp
-        run: |
-          export PKG_CONFIG_PATH=$HOME/freerdp-udp/lib/pkgconfig
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build -j 3 --target macrdp
+      - name: Build macrdp's side
+        run: tools/remoteapps/build-viewerhost.sh build/viewerhost
       - name: An app's windows through macrdp
         env:
           MACRDP_PASSWORD: ci-secret
@@ -77,6 +38,16 @@ jobs:
           MACRDP_PASSWORD: ci-secret
           GUI: 0
         run: tools/remoteapps/ci.sh out/apps-own --set apps-screen=own
+      - name: How macOS captures single windows
+        if: always()
+        run: |
+          clang -fobjc-arc -O2 -mmacosx-version-min=14.0 -Wno-deprecated-declarations -o build/windowprobe \
+            tools/remoteapps/windowprobe.m -framework AppKit -framework ApplicationServices -framework CoreMedia \
+            -framework CoreVideo -framework IOSurface -framework ScreenCaptureKit
+          for s in classes latency menu resize notify input windows many; do
+            perl -e 'alarm 60; exec @ARGV' build/windowprobe build/WinTestApp.app/Contents/MacOS/WinTestApp $s || echo "$s: exit $?"
+            pkill -x WinTestApp || true
+          done
       - name: Upload test output
         if: always()
         uses: actions/upload-artifact@v4

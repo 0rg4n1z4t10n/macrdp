@@ -1,5 +1,5 @@
 #!/bin/bash
-# CI: works an app's windows through macrdp (built in build/) as macrdp
+# CI: works an app's windows through macrdp (build/macrdp, else viewerhost) as macrdp
 # Viewer does, then with the viewer itself (unless GUI=0). MACRDP_PASSWORD is
 # the password macrdp checks.
 #
@@ -30,7 +30,14 @@ codesign --force --sign - "$app"
 [ -x build/viewer/macrdp-apps-bench ] || tools/build-viewer.sh 0.0.0 build/viewer bench
 set +e
 
-./build/macrdp --port 3393 --viewer-port 3402 --auth password --verbose --no-audio "$@" > "$out/server.log" 2>&1 &
+if [ -x build/macrdp ]; then
+	./build/macrdp --port 3393 --viewer-port 3402 --auth password --verbose --no-audio "$@" > "$out/server.log" 2>&1 &
+else
+	# Without FreeRDP: the same code but for RDP itself.
+	[ -x build/viewerhost ] || tools/remoteapps/build-viewerhost.sh build/viewerhost || exit 1
+	openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=test -keyout "$out/key.pem" -out "$out/cert.pem" 2>/dev/null
+	build/viewerhost 3402 "$out/cert.pem" "$out/key.pem" "$@" > "$out/server.log" 2>&1 &
+fi
 pid=$!
 sleep 3
 rc=0
