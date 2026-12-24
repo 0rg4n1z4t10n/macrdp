@@ -140,7 +140,7 @@ static void say(const char* fmt, ...)
 @property(nonatomic) Pad* pad;
 @property(nonatomic) NSTextField* field;
 @property(nonatomic) NSMutableDictionary<NSString*, NSView*>* named;
-@property(nonatomic) int level;
+@property(nonatomic) int grey;
 @end
 
 static NSMutableArray<TestWindow*>* g_windows;
@@ -262,14 +262,14 @@ static void write_layout(void);
 - (void)tick
 {
 	winshm_window* w = &g_shm->windows[_number - 1];
-	int level = (_level + 1) % WINSHM_LEVELS;
+	int level = (_grey + 1) % WINSHM_LEVELS;
 	if (w->frozen)
 	{
 		level = (int)w->frozen - 1;
-		if (level == _level)
+		if (level == _grey)
 			return;
 	}
-	_level = level;
+	_grey = level;
 	const CGFloat grey = (20 + 4 * level) / 255.0;
 	[CATransaction begin];
 	[CATransaction setDisableActions:YES];

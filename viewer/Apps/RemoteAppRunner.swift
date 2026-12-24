@@ -93,7 +93,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
             let screens = NSScreen.screens
             let largest = screens.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height } ?? NSScreen.main
             self.session.open(app: self.config.app, screen: largest?.frame.size ?? CGSize(width: 1440, height: 900),
-                              scale: screens.map(\.backingScaleFactor).max() ?? 2)
+                              scale: Double(screens.map(\.backingScaleFactor).max() ?? 2))
             self.sendClipboard(always: true)
         }
         session.onClose = { [weak self] message in self?.closed(message) }

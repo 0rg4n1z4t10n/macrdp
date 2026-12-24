@@ -451,12 +451,14 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 			return YES;
 		}
 		case MSG_RELEASE_ALL:
+		{
 			dispatch_async(_inputQueue, ^{
 				mrdp_input_release_all(self->_input);
 				self->_buttonDown = NO;
 				self->_swallow = NO;
 			});
 			return YES;
+		}
 		case MSG_APP_ACTION:
 		{
 			const uint8_t action = get8(r);
