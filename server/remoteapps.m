@@ -1814,6 +1814,11 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		if (self->_homeFront && self->_homeFront != self->_pid)
 		{
 			bring_front(self->_homeFront, self->_homeWindow);
+			id app = CFBridgingRelease(AXUIElementCreateApplication(self->_homeFront));
+			AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, 0.5f);
+			id window = ax_value((__bridge AXUIElementRef)app, kAXFocusedWindowAttribute);
+			if (window && ax_window_number((__bridge AXUIElementRef)window) == self->_homeWindow)
+				AXUIElementPerformAction((__bridge AXUIElementRef)window, kAXRaiseAction);
 			self->_told = NO;
 			self->_toldKey = 0;
 			[self hold];
