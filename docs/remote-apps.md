@@ -81,18 +81,18 @@ should do better, and a cable or good Wi-Fi adds a millisecond or a few. The
 times end when the picture is decoded; your screen then shows it at its next
 refresh.
 
-| From | To | macOS 15 | macOS 26 |
+| From | To | A quiet Mac | The busiest one |
 | --- | --- | --- | --- |
-| the app draws | its picture here, one window | 20 to 29 ms | 20 to 29 ms |
-| the same, two windows at once | | 36 to 47 ms | 34 to 37 ms |
-| a key typed here in TextEdit | the letter here | 32 to 37 ms | 20 ms |
-| a turn of the wheel here in Finder | the list moved here | 30 to 39 ms | 49 ms |
-| a click here | the menu here | 75 to 230 ms | 120 to 170 ms |
-| an edge dragged here | the contents at that size | 45 to 99 ms | 56 to 93 ms |
+| the app draws | its picture here, one window | 17 ms | 91 ms |
+| the same, two windows at once | | 22 ms | 88 ms |
+| a key typed here in TextEdit | the letter here | 17 ms | 60 ms |
+| a turn of the wheel here in Finder | the list moved here | 30 ms | 0.8 s |
+| a click here | the menu here | 56 to 150 ms | 0.35 s |
+| an edge dragged here | the contents at that size | 40 ms | 0.4 s |
 
-Those are medians, over several runs. With six windows all moving at once these
-virtual machines take 0.07 to 0.2 seconds; real Macs should be quicker, but
-that isn't measured yet.
+Those are medians of runs on macOS 15 and 26. The spread is the test Macs'
+own: when macOS indexes or updates something in the background there, all of it
+slows down, on macOS 26 most of all. No real Mac has been measured yet.
 
 ## Why not RDP's RemoteApp
 
