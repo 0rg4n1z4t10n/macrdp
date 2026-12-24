@@ -611,6 +611,9 @@ int mrdp_viewer_sessions(void)
 	if (seconds < 5)
 		return;
 	_statsNs = now;
+	NSString* udp = _link.summary;
+	if (udp)
+		MRDP_INFO("viewer %s: %s", _peerName, udp.UTF8String);
 	const uint64_t sent = atomic_exchange(&_sent, 0), bytes = atomic_exchange(&_sentBytes, 0);
 	const uint64_t enc = atomic_exchange(&_encodeUs, 0), acked = atomic_exchange(&_acked, 0);
 	const uint64_t dec = atomic_exchange(&_decodeUs, 0), captured = atomic_exchange(&_captured, 0);
@@ -622,9 +625,6 @@ int mrdp_viewer_sessions(void)
 	          _peerName, captured / seconds, sent / seconds, (unsigned long long)skipped,
 	          bytes * 8 / seconds / 1e6, sent ? enc / 1000.0 / sent : 0,
 	          acked ? dec / 1000.0 / acked : 0);
-	NSString* udp = _link.summary;
-	if (udp)
-		MRDP_INFO("viewer %s: %s", _peerName, udp.UTF8String);
 }
 
 // What came by UDP, and by TCP in its place.

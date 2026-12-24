@@ -294,6 +294,7 @@ session.onSound = { d in lock.lock(); soundBytes += d.count; lock.unlock() }
 session.start()
 
 func finishUp() -> Never {
+    if options.udp { check(session.linkStats?.usable == true, "by UDP: \(session.linkStats.map { "\($0)" } ?? "no")") }
     session.stop()
     if let f = arg("--json"), let d = try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys]) {
         try? d.write(to: URL(fileURLWithPath: f))
