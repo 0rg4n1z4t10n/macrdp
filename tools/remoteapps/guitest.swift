@@ -164,6 +164,18 @@ let before = logText().components(separatedBy: "down w1 pad").count
 click(CGPoint(x: here.minX + 200, y: here.minY + 110))
 check(wait(3) { logText().components(separatedBy: "down w1 pad").count > before }, "a click on it reaches the remote app")
 
+if let probe = ProcessInfo.processInfo.environment["GESTUREPROBE"] {
+    for (what, amount, there) in [("magnify", "0.25", "magnify w1 0.250"), ("rotate", "7", "rotate w1 7.00"),
+                                  ("smart", "0", "smartmagnify w1"), ("swipe", "1", "swipe w1 1,0")] {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: probe)
+        p.arguments = ["send", what, amount, "\(Int(here.minX + 200))", "\(Int(here.minY + 110))"]
+        try? p.run()
+        p.waitUntilExit()
+        check(wait(3) { logText().contains(there) }, "a \(what) gesture on it reaches the remote app")
+    }
+}
+
 command("sheet 1")
 check(wait(4) { windows(of: pid).filter { $0.frame.width > 60 && $0.layer == 0 }.count >= 2 }, "a sheet comes with it: \(windows(of: pid).map { "\($0.frame) layer \($0.layer)" })")
 pause(0.8)

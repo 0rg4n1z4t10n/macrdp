@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gestures.h"
+
 static inline void put8(NSMutableData* d, uint8_t v)
 {
 	[d appendBytes:&v length:1];
@@ -123,4 +125,14 @@ static inline char* getstr(reader* r)
 	memcpy(s, p, n);
 	s[n] = '\0';
 	return s;
+}
+static inline mrdp_gesture get_gesture(reader* r)
+{
+	mrdp_gesture g = { 0 };
+	g.kind = get8(r);
+	g.phase = get8(r);
+	g.value = getf(r);
+	g.vx = getf(r);
+	g.vy = getf(r);
+	return g;
 }

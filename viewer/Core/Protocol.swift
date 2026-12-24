@@ -42,6 +42,7 @@ enum Msg {
     static let keyframe: UInt8 = 9
     static let codec: UInt8 = 10
     static let releaseAll: UInt8 = 11
+    static let gesture: UInt8 = 13
     // server -> viewer
     static let welcome: UInt8 = 64
     static let format: UInt8 = 65

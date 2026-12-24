@@ -29,6 +29,8 @@ final class MacScreenView: NSView {
     private var tracking: NSTrackingArea?
     private var cursor = NSCursor.arrow
     private var shapeKey: ObjectIdentifier?
+    private var swipes: SwipeTap?
+    private var observers: [NSObjectProtocol] = []
 
     init(model: ViewerModel) {
         self.model = model
@@ -47,6 +49,15 @@ final class MacScreenView: NSView {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
         window?.acceptsMouseMovedEvents = true
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        if let window {
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in self?.updateSwipes() })
+            }
+            observers.append(NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.updateSwipes() })
+        }
+        updateSwipes()
     }
 
     override func layout() {
@@ -151,23 +162,37 @@ final class MacScreenView: NSView {
         if !event.hasPreciseScrollingDeltas { dx *= 10; dy *= 10 }
         // Pixels on the Mac are picture pixels times the Mac's own scale;
         // the deltas are in points, which is what the Mac wants.
-        model.session?.scroll(dx: dx, dy: dy, phase: Self.phase(event.phase), momentum: Self.momentum(event.momentumPhase))
+        model.session?.scroll(dx: dx, dy: dy, phase: event.phase.sent, momentum: event.momentumPhase.sentMomentum)
     }
 
-    static func phase(_ p: NSEvent.Phase) -> Int {
-        if p.contains(.began) { return 1 }
-        if p.contains(.changed) { return 2 }
-        if p.contains(.ended) { return 3 }
-        if p.contains(.cancelled) { return 4 }
-        if p.contains(.mayBegin) { return 5 }
-        return 0
+    override func magnify(with event: NSEvent) { gesture(event) }
+    override func rotate(with event: NSEvent) { gesture(event) }
+    override func smartMagnify(with event: NSEvent) { gesture(event) }
+    override func swipe(with event: NSEvent) { gesture(event) }
+    override func quickLook(with event: NSEvent) { gesture(event) }
+
+    private func gesture(_ event: NSEvent) {
+        if let g = RemoteGesture(event) { model.session?.gesture(g) }
     }
 
-    static func momentum(_ p: NSEvent.Phase) -> Int {
-        if p.contains(.began) { return 1 }
-        if p.contains(.changed) { return 2 }
-        if p.contains(.ended) || p.contains(.cancelled) { return 3 }
-        return 0
+    /// Spaces and Mission Control: the remote Mac's, when this window is in use and it is to have them.
+    private func updateSwipes() {
+        guard window?.isKeyWindow == true, SwipesFor.chosen != .thisMac else {
+            swipes?.stop()
+            swipes = nil
+            return
+        }
+        guard swipes == nil else { return }
+        swipes = SwipeTap(wanted: { [weak self] in self?.takesSwipes ?? false }, send: { [weak self] in self?.model.session?.gesture($0) })
+    }
+
+    private var takesSwipes: Bool {
+        guard let w = window, w.isKeyWindow, model.welcome?.takesGestures == true else { return false }
+        switch SwipesFor.chosen {
+        case .thisMac: return false
+        case .remote: return w.frame.contains(NSEvent.mouseLocation)
+        case .remoteInFullScreen: return w.styleMask.contains(.fullScreen)
+        }
     }
 
     // MARK: Keyboard

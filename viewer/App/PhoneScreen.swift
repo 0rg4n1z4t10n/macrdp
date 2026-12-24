@@ -1,7 +1,9 @@
 // macrdp viewer on iPhone and iPad: the Mac's screen, with the screen used as
 // a trackpad (as Windows App's mouse mode): drag one finger to move the
 // pointer, tap to click, tap with two fingers for a right click, drag two
-// fingers to scroll, touch and hold then drag to drag. A mouse or trackpad
+// fingers to scroll, touch and hold then drag to drag. Pinch and turn two
+// fingers, tap twice with two for smart zoom, and swipe three for Spaces,
+// Mission Control and App Expose, as on a Mac's trackpad. A mouse or trackpad
 // on an iPad moves the pointer directly. Keyboards (on-screen or attached)
 // type on the Mac.
 
@@ -75,6 +77,9 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private var lastPan = CGPoint.zero
     private var lastScroll = CGPoint.zero
     private var dragging = false
+    private let pinch = UIPinchGestureRecognizer()
+    private let turn = UIRotationGestureRecognizer()
+    private var swipeKind = RemoteGesture.dock
     private var momentum: CADisplayLink?
     private var momentumVelocity = CGPoint.zero
 
@@ -107,6 +112,24 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         rightTap.numberOfTouchesRequired = 2
         rightTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         addGestureRecognizer(rightTap)
+
+        let smartZoom = UITapGestureRecognizer(target: self, action: #selector(onSmartZoom(_:)))
+        smartZoom.numberOfTouchesRequired = 2
+        smartZoom.numberOfTapsRequired = 2
+        addGestureRecognizer(smartZoom)
+        rightTap.require(toFail: smartZoom)
+
+        pinch.addTarget(self, action: #selector(onPinch(_:)))
+        pinch.delegate = self
+        addGestureRecognizer(pinch)
+        turn.addTarget(self, action: #selector(onTurn(_:)))
+        turn.delegate = self
+        addGestureRecognizer(turn)
+
+        let swipe = UIPanGestureRecognizer(target: self, action: #selector(onSwipe(_:)))
+        swipe.minimumNumberOfTouches = 3
+        swipe.maximumNumberOfTouches = 3
+        addGestureRecognizer(swipe)
 
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(onHold(_:)))
         hold.minimumPressDuration = 0.35
@@ -275,6 +298,42 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         }
     }
 
+    private static func phase(_ s: UIGestureRecognizer.State) -> Int {
+        switch s {
+        case .began: return 1
+        case .changed: return 2
+        case .ended: return 3
+        default: return 4
+        }
+    }
+
+    @objc private func onPinch(_ g: UIPinchGestureRecognizer) {
+        model.session?.gesture(RemoteGesture(RemoteGesture.magnify, phase: Self.phase(g.state), value: Double(g.scale - 1)))
+        g.scale = 1
+    }
+
+    @objc private func onTurn(_ g: UIRotationGestureRecognizer) {
+        // Degrees, and the other way round, on a Mac.
+        model.session?.gesture(RemoteGesture(RemoteGesture.rotate, phase: Self.phase(g.state), value: Double(-g.rotation) * 180 / .pi))
+        g.rotation = 0
+    }
+
+    @objc private func onSmartZoom(_ g: UITapGestureRecognizer) {
+        model.session?.gesture(RemoteGesture(RemoteGesture.smartMagnify))
+    }
+
+    /// Half the screen is one space.
+    @objc private func onSwipe(_ g: UIPanGestureRecognizer) {
+        let t = g.translation(in: self), v = g.velocity(in: self)
+        if g.state == .began { swipeKind = RemoteGesture.dock + (abs(v.y) > abs(v.x) ? 1 : 0) }
+        let sideways = swipeKind == RemoteGesture.dock
+        let whole = Double(sideways ? bounds.width : bounds.height) / 2
+        guard whole > 0 else { return }
+        let done = g.state == .ended || g.state == .cancelled
+        model.session?.gesture(RemoteGesture(swipeKind, phase: Self.phase(g.state), value: Double(sideways ? t.x : -t.y) / whole,
+                                             x: done && sideways ? Double(v.x) / whole : 0, y: done && !sideways ? Double(-v.y) / whole : 0))
+    }
+
     // A fling keeps scrolling and slows down, as the Mac's own momentum does.
     private func startMomentum(_ velocity: CGPoint) {
         guard abs(velocity.x) + abs(velocity.y) > 200 else { return }
@@ -411,7 +470,7 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        false
+        (g === pinch && other === turn) || (g === turn && other === pinch)
     }
 }
 #endif

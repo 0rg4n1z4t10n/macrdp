@@ -5,6 +5,8 @@
 //   gestureprobe system    Spaces, Mission Control, App Expose, Show Desktop, apps
 //   gestureprobe tap       can a program take a gesture before the Dock does
 //   gestureprobe trackpad  does a virtual Magic Trackpad get Apple's driver
+//   gestureprobe send magnify|rotate|smart|swipe|sideways|vertical AMOUNT X Y
+//                          one gesture, as a trackpad's
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <IOKit/IOKitLib.h>
@@ -431,6 +433,32 @@ static int trackpad(void) {
 	return 0;
 }
 
+static int send_one(int argc, char **argv) {
+	if (argc < 6) return 2;
+	NSString *what = @(argv[2]);
+	const double amount = atof(argv[3]);
+	g_at = CGPointMake(atof(argv[4]), atof(argv[5]));
+	CGWarpMouseCursorPosition(g_at);
+	usleep(100000);
+	const NSUInteger kind = [@[ @"", @"magnify", @"rotate", @"smart", @"swipe" ] indexOfObject:what];
+	if ([what isEqual:@"sideways"] || [what isEqual:@"vertical"]) {
+		swipe([what isEqual:@"sideways"] ? MRDP_GESTURE_DOCK_SIDEWAYS : MRDP_GESTURE_DOCK_VERTICAL, amount,
+		      amount > 0 ? 2 : -2, 3, kCGHIDEventTap);
+	} else if (kind == NSNotFound) {
+		return 2;
+	} else if (kind <= MRDP_GESTURE_ROTATE) {
+		post(kind, 1, 0, 0, 0, 3, kCGHIDEventTap);
+		usleep(16000);
+		post(kind, 2, amount, 0, 0, 3, kCGHIDEventTap);
+		usleep(16000);
+		post(kind, 3, 0, 0, 0, 3, kCGHIDEventTap);
+	} else {
+		post(kind, 0, 0, amount, 0, 3, kCGHIDEventTap);
+	}
+	usleep(200000);
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	@autoreleasepool {
 		setvbuf(stdout, NULL, _IOLBF, 0);
@@ -440,6 +468,7 @@ int main(int argc, char **argv) {
 		g_seen = [NSMutableArray array];
 		if ([mode isEqual:@"decode"]) return decode();
 		if ([mode isEqual:@"trackpad"]) return trackpad();
+		if ([mode isEqual:@"send"]) return send_one(argc, argv);
 		printf("accessibility %d, post %d, listen %d, page swipes by scrolling %d\n", AXIsProcessTrusted(), CGPreflightPostEventAccess(),
 		       CGPreflightListenEventAccess(), NSEvent.isSwipeTrackingFromScrollEventsEnabled);
 		NSWindow *w = window();

@@ -29,6 +29,7 @@ add_executable(macrdp
   server/encoder.m
   server/rfx.m
   server/input.m
+  server/gestures.m
   server/auth.m
   server/vdisplay.m
   server/app.m

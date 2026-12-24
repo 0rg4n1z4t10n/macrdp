@@ -14,9 +14,11 @@ enum
 	MRDP_GESTURE_PAGE_SWIPE = 4,
 	MRDP_GESTURE_PRESSURE = 5,
 	MRDP_GESTURE_LOOK_UP = 6,
+	// What the Dock takes: 16 plus an IOHIDGestureMotion, less one.
 	MRDP_GESTURE_DOCK_SIDEWAYS = 16,
 	MRDP_GESTURE_DOCK_VERTICAL = 17,
-	MRDP_GESTURE_DOCK_PINCH = 18
+	MRDP_GESTURE_DOCK_PINCH = 18,
+	MRDP_GESTURE_LAST = 29
 };
 
 enum
@@ -33,6 +35,9 @@ typedef struct
 	double vx, vy;
 } mrdp_gesture;
 
+void mrdp_gesture_post(CGEventSourceRef source, const mrdp_gesture* g, CGPoint at, CGEventFlags flags);
+
+// The parts, for tools/gestures.
 CGEventRef mrdp_gesture_event(CGEventSourceRef source, const mrdp_gesture* g, int how);
 // The empty gesture event that goes with each Dock swipe.
 CGEventRef mrdp_gesture_companion(CGEventSourceRef source);

@@ -35,6 +35,7 @@ enum
 	MSG_WINDOW_KEYFRAME = 40,
 	MSG_APP_ACTION = 41,
 	MSG_CLIPBOARD = 42,
+	MSG_WINDOW_GESTURE = 43,
 	// macrdp -> viewer
 	MSG_CURSOR_SHAPE = 68,
 	MSG_APP = 96,
@@ -438,6 +439,24 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 						[self uncover:n at:p];
 						mrdp_input_move_to(self->_input, p.x, p.y);
 						mrdp_input_scroll_pixels_there(self->_input, dx, dy, phase, momentum);
+						[self giveBackSoon];
+					}
+				});
+			return YES;
+		}
+		case MSG_WINDOW_GESTURE:
+		{
+			const uint32_t n = get32(r);
+			const double x = getf(r), y = getf(r);
+			const mrdp_gesture g = get_gesture(r);
+			if (!r->bad && g.kind < MRDP_GESTURE_DOCK_SIDEWAYS)
+				dispatch_async(_inputQueue, ^{
+					CGPoint p;
+					if ([self point:&p in:n x:x y:y])
+					{
+						[self uncover:n at:p];
+						mrdp_input_move_to(self->_input, p.x, p.y);
+						mrdp_input_gesture(self->_input, &g);
 						[self giveBackSoon];
 					}
 				});

@@ -3,10 +3,16 @@ name: Gestures
 # What macOS makes of trackpad gestures that another program posts.
 on:
   workflow_dispatch:
+    inputs:
+      os:
+        description: Runners, as a JSON list
+        default: '["macos-15", "macos-26", "xcode-27"]'
   push:
     branches: [claude/project-thread-xzicc5]
     paths:
       - tools/gestures/**
+      - server/**
+      - viewer/**
       - .github/workflows/gestures.yml
 
 jobs:
@@ -14,9 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, xcode-27]
+        os: ${{ fromJSON(inputs.os || '["macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Build
@@ -54,3 +60,22 @@ jobs:
                   if isinstance(k, dict) and ("613" in s or "804" in s) and "1452" in s or "ultitouch" in str(k.get("IOClass") if isinstance(k, dict) else ""):
                       print(f.split("/Extensions/")[-1], n, {x: v for x, v in k.items() if x in ("IOClass", "IOProviderClass", "VendorID", "ProductID", "ProductIDArray", "Transport", "DeviceUsagePairs", "PrimaryUsagePage", "PrimaryUsage", "IOUserClass", "idProduct", "idVendor")})
           PY
+      - name: Build the viewer's side and macrdp's
+        if: always()
+        run: |
+          tools/build-viewer.sh 0.0.0 dist & viewer=$!
+          tools/remoteapps/build-viewerhost.sh build/viewerhost; host=$?
+          wait $viewer && [ $host = 0 ]
+          mkdir -p build/viewer && cp dist/macrdp-apps-bench dist/macrdp-gesture-bench build/viewer/
+      - name: Through macrdp, in Safari and the Dock
+        if: always()
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: tools/gestures/ci.sh out/gestures
+      - name: Through macrdp, in an app's windows
+        if: always()
+        env:
+          MACRDP_PASSWORD: ci-secret
+          GESTUREPROBE: build/gestureprobe
+          TOUR: 0
+        run: tools/remoteapps/ci.sh out/apps

@@ -49,6 +49,7 @@ struct mrdp_input
 	int32_t wheelRemainder[2];
 	CGPoint lastPoint;
 	bool keysDown[256];
+	uint32_t gestures; // begun and not ended, a bit for each kind
 	CGEventSourceRef source;
 };
 
@@ -360,6 +361,12 @@ void mrdp_input_release_all(mrdp_input* in)
 		if (in->buttonsDown & (1u << b))
 			mouse_button(in, (CGMouseButton)b, false, in->lastPoint);
 	}
+	for (uint8_t kind = 0; kind < 32; kind++)
+	{
+		const mrdp_gesture g = { .kind = kind, .phase = 4 };
+		if (in->gestures & (1u << kind))
+			mrdp_input_gesture(in, &g);
+	}
 	in->modifiers &= kCGEventFlagMaskAlphaShift;
 }
 
@@ -445,6 +452,22 @@ void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, i
 void mrdp_input_scroll_pixels_there(mrdp_input* in, double dx, double dy, int phase, int momentum)
 {
 	scroll_pixels(in, dx, dy, phase, momentum, &in->lastPoint);
+}
+
+void mrdp_input_gesture(mrdp_input* in, const mrdp_gesture* g)
+{
+	if (g->kind > 31)
+		return;
+	const uint32_t bit = 1u << g->kind;
+	if (g->phase == 1 || g->phase == 2)
+		in->gestures |= bit;
+	else if (g->phase == 3 || g->phase == 4)
+	{
+		if (!(in->gestures & bit))
+			return;
+		in->gestures &= ~bit;
+	}
+	mrdp_gesture_post(in->source, g, in->lastPoint, in->modifiers);
 }
 
 void mrdp_input_mac_key(mrdp_input* in, uint16_t keycode, bool down)

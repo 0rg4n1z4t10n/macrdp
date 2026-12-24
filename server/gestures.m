@@ -91,12 +91,8 @@ static uint32_t hid_type(uint8_t kind)
 			return HID_PAGE_SWIPE;
 		case MRDP_GESTURE_PRESSURE:
 			return HID_FORCE;
-		case MRDP_GESTURE_DOCK_SIDEWAYS:
-		case MRDP_GESTURE_DOCK_VERTICAL:
-		case MRDP_GESTURE_DOCK_PINCH:
-			return HID_DOCK_SWIPE;
 		default:
-			return 0;
+			return kind >= MRDP_GESTURE_DOCK_SIDEWAYS && kind <= MRDP_GESTURE_LAST ? HID_DOCK_SWIPE : 0;
 	}
 }
 
@@ -207,4 +203,21 @@ CGEventRef mrdp_gesture_companion(CGEventSourceRef source)
 	if (e)
 		CGEventSetType(e, EVENT_GESTURE);
 	return e;
+}
+
+static void post(CGEventRef e, CGPoint at, CGEventFlags flags)
+{
+	if (!e)
+		return;
+	CGEventSetLocation(e, at);
+	CGEventSetFlags(e, flags);
+	CGEventPost(kCGHIDEventTap, e);
+	CFRelease(e);
+}
+
+void mrdp_gesture_post(CGEventSourceRef source, const mrdp_gesture* g, CGPoint at, CGEventFlags flags)
+{
+	post(mrdp_gesture_event(source, g, MRDP_GESTURE_AS_FIELDS | MRDP_GESTURE_AS_HID), at, flags);
+	if (hid_type(g->kind) == HID_DOCK_SWIPE)
+		post(mrdp_gesture_companion(source), at, flags);
 }

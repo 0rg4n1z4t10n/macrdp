@@ -205,6 +205,12 @@ public final class ViewerSession {
         }
     }
 
+    /// At the pointer.
+    public func gesture(_ g: RemoteGesture) {
+        guard welcome?.takesGestures == true else { return }
+        send { w in w = MessageWriter(Msg.gesture); g.write(&w) }
+    }
+
     /// A Mac virtual key code.
     public func key(_ code: UInt16, down: Bool) {
         send { w in w = MessageWriter(Msg.key); w.u16(code); w.u8(down ? 1 : 0) }

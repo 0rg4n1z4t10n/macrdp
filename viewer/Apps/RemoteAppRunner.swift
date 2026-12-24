@@ -372,24 +372,12 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     func scroll(_ w: RemoteWindow, _ event: NSEvent) {
         var dx = Double(event.scrollingDeltaX), dy = Double(event.scrollingDeltaY)
         if !event.hasPreciseScrollingDeltas { dx *= 10; dy *= 10 }
-        session.scroll(w.state.id, at: remotePoint(w, event), dx: dx, dy: dy, phase: Self.phase(event.phase),
-                       momentum: Self.momentum(event.momentumPhase))
+        session.scroll(w.state.id, at: remotePoint(w, event), dx: dx, dy: dy, phase: event.phase.sent,
+                       momentum: event.momentumPhase.sentMomentum)
     }
 
-    static func phase(_ p: NSEvent.Phase) -> Int {
-        if p.contains(.began) { return 1 }
-        if p.contains(.changed) { return 2 }
-        if p.contains(.ended) { return 3 }
-        if p.contains(.cancelled) { return 4 }
-        if p.contains(.mayBegin) { return 5 }
-        return 0
-    }
-
-    static func momentum(_ p: NSEvent.Phase) -> Int {
-        if p.contains(.began) { return 1 }
-        if p.contains(.changed) { return 2 }
-        if p.contains(.ended) || p.contains(.cancelled) { return 3 }
-        return 0
+    func gesture(_ w: RemoteWindow, _ event: NSEvent) {
+        if let g = RemoteGesture(event) { session.gesture(g, w.state.id, at: remotePoint(w, event)) }
     }
 
     private static let modifierKeys: [(NSEvent.ModifierFlags, UInt16)] = [

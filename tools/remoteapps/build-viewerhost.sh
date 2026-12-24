@@ -9,7 +9,7 @@ ssl=$(brew --prefix openssl@3)
 mkdir -p "$(dirname "$out")"
 pids=()
 objects=$(mktemp -d)
-for f in tools/remoteapps/viewerhost.m server/{viewer,viewerencoder,remoteapps,windowstream,appaudio,agent,input,cursor,capture,encoder,vdisplay,auth}.m server/settings.c; do
+for f in tools/remoteapps/viewerhost.m server/{viewer,viewerencoder,remoteapps,windowstream,appaudio,agent,input,gestures,cursor,capture,encoder,vdisplay,auth}.m server/settings.c; do
 	arc=; [ "${f##*.}" = m ] && arc=-fobjc-arc
 	clang $arc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-result -mmacosx-version-min=14.0 \
 		-DMRDP_NO_RDP -Iserver -I"$ssl/include" -c "$f" -o "$objects/$(basename "$f").o" &
