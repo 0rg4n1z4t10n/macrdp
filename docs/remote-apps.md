@@ -19,7 +19,9 @@ when you connect.
 3. Under **Show**, choose **Single apps, in windows of their own**, and
    connect.
 4. Click an app. It opens on the remote Mac if it isn't open yet, and its
-   windows appear on yours.
+   windows appear on yours. The first time, macOS asks whether the app may
+   find devices on your local network: allow it, since that is how it reaches
+   the remote Mac. It asks once for each app.
 
 macrdp Viewer can be closed after that; the apps stay. To have an app at
 hand, keep it in the Dock (its Dock icon's menu, Options, Keep in Dock): it
