@@ -33,7 +33,10 @@ func check(_ ok: Bool, _ what: String) {
     if !ok { failures += 1 }
 }
 
-func pump(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+func pump(_ seconds: Double) {
+    let end = Date().addingTimeInterval(seconds)
+    while let e = NSApplication.shared.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { NSApp.sendEvent(e) }
+}
 
 // GitHub's Macs can be busy with something of their own.
 let patience = 3.0
@@ -43,7 +46,7 @@ func wait(_ seconds: Double, _ condition: () -> Bool) -> Bool {
     let end = uptimeNs() + UInt64(seconds * patience * 1e9)
     while !condition() {
         if uptimeNs() > end { return false }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+        pump(0.002)
     }
     return true
 }

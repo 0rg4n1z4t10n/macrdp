@@ -727,6 +727,95 @@ static void hold(BOOL down) {
 	printf("  (button %s: apps see %lu)\n", down ? "held" : "released", (unsigned long)NSEvent.pressedMouseButtons);
 }
 
+// From one window of the app to another of its own, while neither is in front.
+static id ax_window(App *a, uint32_t number) {
+	AXError (*numberOf)(AXUIElementRef, uint32_t *) = dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+	id app = CFBridgingRelease(AXUIElementCreateApplication(a.pid));
+	for (id w in ax_get(app, @"AXWindows")) {
+		uint32_t n = 0;
+		if (numberOf && numberOf((__bridge AXUIElementRef)w, &n) == kAXErrorSuccess && n == number) return w;
+	}
+	return nil;
+}
+
+static int ax_set(id el, CFStringRef name, CFTypeRef value) {
+	return el && value ? AXUIElementSetAttributeValue((__bridge AXUIElementRef)el, name, value) : -1;
+}
+
+static int ax_raise(id el) {
+	return el ? AXUIElementPerformAction((__bridge AXUIElementRef)el, kAXRaiseAction) : -1;
+}
+
+static void switching(void) {
+	App *t = g_target;
+	const uint32_t one = t.window, two = [t.layout[@"second"] unsignedIntValue];
+	id app = CFBridgingRelease(AXUIElementCreateApplication(t.pid));
+	__block uint32_t from = one, to = two;
+	void (^turn)(void) = ^{
+		const uint32_t x = from;
+		from = to;
+		to = x;
+		id w = ax_get(app, @"AXFocusedWindow");
+		uint32_t n = 0;
+		AXError (*numberOf)(AXUIElementRef, uint32_t *) = dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+		if (w && numberOf) numberOf((__bridge AXUIElementRef)w, &n);
+		printf("    now %s is focused\n", n == one ? "the first" : n == two ? "the second" : "neither");
+		from = n == two ? two : one;
+		to = n == two ? one : two;
+	};
+	trial("told active, first key", ^{
+		activate(t);
+	});
+	turn();
+	void (^way)(const char *, void (^)(void)) = ^(const char *what, void (^block)(void)) {
+		for (int i = 0; i < 2; i++) {
+			trial([NSString stringWithFormat:@"to the %s: %s", to == one ? "first" : "second", what].UTF8String, block);
+			turn();
+		}
+	};
+	way("told key", ^{
+		record(t, to, 1, 0);
+		record(t, to, 2, 0);
+	});
+	way("told active with it", ^{
+		record(t, to, 0x0d, 1);
+	});
+	way("told active with it, then key", ^{
+		record(t, to, 0x0d, 1);
+		record(t, to, 1, 0);
+		record(t, to, 2, 0);
+	});
+	way("told inactive, active, key at once", ^{
+		record(t, from, 0x0d, 2);
+		record(t, to, 0x0d, 1);
+		record(t, to, 1, 0);
+		record(t, to, 2, 0);
+	});
+	way("told inactive, 40 ms, active, key", ^{
+		record(t, from, 0x0d, 2);
+		usleep(40000);
+		record(t, to, 0x0d, 1);
+		record(t, to, 1, 0);
+		record(t, to, 2, 0);
+	});
+	way("AXMain", ^{
+		printf("  (%d)\n", ax_set(ax_window(t, to), kAXMainAttribute, kCFBooleanTrue));
+	});
+	way("AXFocused", ^{
+		printf("  (%d)\n", ax_set(ax_window(t, to), kAXFocusedAttribute, kCFBooleanTrue));
+	});
+	way("the app's AXFocusedWindow", ^{
+		printf("  (%d)\n", ax_set(app, kAXFocusedWindowAttribute, (__bridge CFTypeRef)ax_window(t, to)));
+	});
+	way("AXRaise", ^{
+		printf("  (%d)\n", ax_raise(ax_window(t, to)));
+	});
+	way("a click", ^{
+		press(t, to, to == one ? centre(t, @"field") : CGPointMake(150, 70), 0, 1);
+	});
+	record(t, t.window, 0x0d, 2);
+}
+
 static void held(void) {
 	App *t = g_target;
 	NSArray *s = t.layout[@"slider"], *x = t.layout[@"text"], *v = t.layout[@"split"];
@@ -944,6 +1033,7 @@ int main(int argc, char **argv) {
 		else if ([mode isEqual:@"hover"]) hover();
 		else if ([mode isEqual:@"regions"]) regions();
 		else if ([mode isEqual:@"held"]) held();
+		else if ([mode isEqual:@"switching"]) switching();
 		else if ([mode isEqual:@"latency"]) latency();
 		else if ([mode isEqual:@"browser"]) browser(@(argv[2]));
 	}

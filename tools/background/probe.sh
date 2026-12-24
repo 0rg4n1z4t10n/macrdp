@@ -20,7 +20,9 @@ front() { build/target "$1/front.log" "$1/front.json" 620 330 front & sleep 3; }
 for mode in ${MODES-ways states parts keys latency}; do
 	echo "######## $mode"
 	dir=$(mktemp -d "$out/$mode.XXXX")
+	[ $mode = switching ] && export SECOND=1
 	target "$dir"
+	unset SECOND
 	front "$dir"
 	limit 150 build/inputprobe $mode "$dir"
 	pkill -x target

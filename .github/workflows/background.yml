@@ -9,7 +9,7 @@ on:
         default: '["macos-15", "macos-26", "xcode-27"]'
       modes:
         description: Parts of the probe
-        default: ways states hover menus parts keys latency
+        default: switching regions held ways states hover menus parts keys latency
   push:
     branches: [claude/project-thread-svq31p]
     paths:
@@ -31,6 +31,6 @@ jobs:
       - name: Probe
         if: always()
         env:
-          MODES: ${{ inputs.modes || 'regions held menus' }}
+          MODES: ${{ inputs.modes || 'switching held' }}
           NO_PAGES: ${{ github.event_name == 'push' && '1' || '' }}
         run: tools/background/probe.sh out/background

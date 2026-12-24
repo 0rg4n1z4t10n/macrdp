@@ -141,6 +141,7 @@ final class Flipped: NSView {
 
 final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSSplitViewDelegate {
     var window: NSWindow!
+    var second: NSWindow?
     var named: [String: NSView] = [:]
     var text: NSTextView!
 
@@ -233,10 +234,18 @@ final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextField
             host.frame = NSRect(x: 320, y: 20, width: 300, height: 130)
             add("sui", host)
         }
+        if !isFront, ProcessInfo.processInfo.environment["SECOND"] != nil {
+            second = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+            second!.title = "Second"
+            second!.delegate = self
+            second!.setFrameTopLeftPoint(NSPoint(x: 120, y: top - 540))
+            second!.orderFront(nil)
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         if isFront { window.makeFirstResponder(field) }
         var layout: [String: Any] = ["window": window.windowNumber, "pid": getpid()]
+        if let second { layout["second"] = second.windowNumber }
         for (k, v) in named {
             let r = v.convert(v.bounds, to: nil)
             layout[k] = [r.minX, window.frame.height - r.maxY, r.width, r.height]
@@ -254,8 +263,8 @@ final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextField
     func splitViewDidResizeSubviews(_ n: Notification) { say("split.at", "\(Int((n.object as! NSSplitView).arrangedSubviews[0].frame.width))") }
     func applicationDidBecomeActive(_ n: Notification) { say("app.active") }
     func applicationDidResignActive(_ n: Notification) { say("app.inactive") }
-    func windowDidBecomeKey(_ n: Notification) { say("window.key") }
-    func windowDidResignKey(_ n: Notification) { say("window.notkey") }
+    func windowDidBecomeKey(_ n: Notification) { say("window.key", (n.object as! NSWindow).title) }
+    func windowDidResignKey(_ n: Notification) { say("window.notkey", (n.object as! NSWindow).title) }
 }
 
 let app = NSApplication.shared
