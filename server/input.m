@@ -467,6 +467,8 @@ void mrdp_input_gesture(mrdp_input* in, const mrdp_gesture* g)
 			return;
 		in->gestures &= ~bit;
 	}
+	if (g->phase != 2)
+		MRDP_DBG("gesture %u, phase %u, %.3f, %.2f %.2f", g->kind, g->phase, g->value, g->vx, g->vy);
 	mrdp_gesture_post(in->source, g, in->lastPoint, in->modifiers);
 }
 

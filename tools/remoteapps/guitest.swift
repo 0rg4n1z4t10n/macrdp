@@ -172,7 +172,13 @@ if let probe = ProcessInfo.processInfo.environment["GESTUREPROBE"] {
         p.arguments = ["send", what, amount, "\(Int(here.minX + 200))", "\(Int(here.minY + 110))"]
         try? p.run()
         p.waitUntilExit()
-        check(wait(3) { logText().contains(there) }, "a \(what) gesture on it reaches the remote app")
+        let ok = wait(3) { logText().contains(there) }
+        check(ok, "a \(what) gesture on it reaches the remote app")
+        if !ok {
+            let at = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
+            print("      gestureprobe ended with \(p.terminationStatus); the pointer is at \(NSEvent.mouseLocation), over window \(at), this one is \(first.number); front \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "")")
+            print("      the app logged " + logText().split(separator: "\n").suffix(4).joined(separator: " | "))
+        }
     }
 }
 

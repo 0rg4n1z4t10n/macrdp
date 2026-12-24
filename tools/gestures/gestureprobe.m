@@ -336,7 +336,7 @@ static BOOL g_swallow;
 
 static CGEventRef tapped(CGEventTapProxy p, CGEventType type, CGEventRef e, void *c) {
 	if (type != 29 && type != 30 && type != 31) return e;
-	if (atomic_fetch_add(&g_taken, 1) < 3) {
+	if (atomic_fetch_add(&g_taken, 1) < 1) {
 		CFTypeRef (*copyHID)(CGEventRef) = sky("SLEventCopyIOHIDEvent");
 		CFTypeRef h = copyHID ? copyHID(e) : NULL;
 		NSString *d = h ? CFBridgingRelease(CFCopyDescription(h)) : @"none";
@@ -362,7 +362,7 @@ static void taps(void) {
 			g_swallow = swallow;
 			atomic_store(&g_taken, 0);
 			const uint64_t before = active_space();
-			const int first = [spaces() indexOfObject:@(before)] == 0 ? -1 : 1;
+			const int first = [spaces() indexOfObject:@(before)] == 0 ? 1 : -1;
 			swipe(MRDP_GESTURE_DOCK_SIDEWAYS, first * 0.6, first * 2, 3, kCGHIDEventTap);
 			usleep(1500000);
 			printf("  swallow %d: %d events, space %llu to %llu\n", swallow, atomic_load(&g_taken), before, active_space());

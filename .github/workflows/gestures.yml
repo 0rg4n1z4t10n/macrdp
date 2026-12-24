@@ -47,19 +47,6 @@ jobs:
         run: |
           perl -e 'alarm 20; exec @ARGV' build/gestureprobe trackpad || true
           sudo perl -e 'alarm 20; exec @ARGV' build/gestureprobe trackpad || true
-          echo "---- this Mac's own"
-          ioreg -w0 -l | grep -i -E "trackpad|multitouch" | cut -c1-200 | sort | uniq -c | head -30
-          echo "---- drivers that name a Magic Trackpad"
-          python3 - <<'PY'
-          import glob, plistlib
-          for f in glob.glob("/System/Library/Extensions/**/Info.plist", recursive=True) + glob.glob("/System/Library/DriverExtensions/*/Info.plist"):
-              try: p = plistlib.load(open(f, "rb"))
-              except Exception: continue
-              for n, k in (p.get("IOKitPersonalities") or {}).items():
-                  s = str(k)
-                  if isinstance(k, dict) and ("613" in s or "804" in s) and "1452" in s or "ultitouch" in str(k.get("IOClass") if isinstance(k, dict) else ""):
-                      print(f.split("/Extensions/")[-1], n, {x: v for x, v in k.items() if x in ("IOClass", "IOProviderClass", "VendorID", "ProductID", "ProductIDArray", "Transport", "DeviceUsagePairs", "PrimaryUsagePage", "PrimaryUsage", "IOUserClass", "idProduct", "idVendor")})
-          PY
       - name: Build the viewer's side and macrdp's
         if: always()
         run: |
