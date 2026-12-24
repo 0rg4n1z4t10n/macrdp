@@ -20,7 +20,10 @@ the macrdp DMG:
   if your signing needs one of your own.
 
 Update macrdp on the Mac being controlled to the same version: the viewer
-connects to macrdp's port 3399, beside RDP's 3389.
+connects to macrdp's port 3399, TCP and UDP, beside RDP's 3389. Without UDP it
+works too, but a lossy Wi-Fi shows more; the numbers at the top left say which
+of the two is in use. To compare them, switch Picture and Speed > macrdp
+Viewer's Network in macrdp's menu to TCP Only and connect again.
 
 ## Use
 

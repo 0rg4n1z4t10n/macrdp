@@ -194,6 +194,7 @@ struct dg
 	int tried, triedLost;
 	double slowedFor, usualLoss;
 	int queuedFor;
+	uint64_t judgedNs; // when the rate last had reason to change
 	uint64_t slowedNs, packetNs; // packetNs: when the last datagram went
 	int resolved, resolvedLost;
 	int lostRun;
@@ -762,6 +763,7 @@ static void judge(dg* d, bool whole)
 		return;
 	const double in = (double)d->window.bytes / received * 1e6, out = (double)d->window.bytes / sent * 1e6 * (d->window.count + d->window.lost) / d->window.count;
 	d->queueUs = queue;
+	d->judgedNs = d->packetNs;
 	if (in > d->fastest)
 		d->fastest = in;
 	// Once can be this Mac or the other one being busy.
@@ -1018,6 +1020,13 @@ static void got_ack(dg* d, const uint8_t* p, int count, uint64_t now)
 		else if (delay < d->base[0])
 			d->base[0] = delay;
 		rate_window(d, newest, d->receiverTime, delay);
+		// Bursts too short to tell anything must not keep it slow for good.
+		if (d->rate < 12.5e6 && (int64_t)(now - d->judgedNs) > (int64_t)(200 * MS))
+		{
+			d->rate *= 1.1;
+			d->fastest = fmax(d->fastest, d->rate);
+			d->judgedNs = now;
+		}
 	}
 	if (progress)
 	{

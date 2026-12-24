@@ -104,6 +104,8 @@ adjusts at every few milliseconds of a burst:
 - on loss without delay, slower once: if the loss stays, it is the radio's and
   counts as usual from then on, if it goes, a queue was too short.
 
+With too little to send to judge by, it creeps back up to 100 Mbit/s.
+
 At most that rate times the shortest round trip plus 12 ms is on its way. Bit
 rate follows: macrdp has the encoder make pictures for 70% of what the network
 carries, when that is less than it would use anyway.
