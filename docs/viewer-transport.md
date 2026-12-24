@@ -145,3 +145,35 @@ and coming back, strangers. `badnet.c` is a tunnel interface that makes a Mac's
 own traffic lossy (`nets.h` has the networks), for TCP as for UDP;
 `linkbench.c` sends made-up pictures through it, and `viewer.sh` macrdp Viewer's
 benchmark.
+
+## Measured
+
+`linkbench` on one of GitHub's Macs (an Intel virtual one, macOS 15, run
+51680892506): made-up pictures, 60 a second and 40 Mbit/s, TCP and UDP right
+after each other. Milliseconds from handing a picture over to having all of it.
+That Mac's own hiccups are in all of these: without them, the first line would
+be near the network's millisecond.
+
+| Network | | Pictures/s | Half within | 95% within | 99% within | Longest standstill |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 Gbit/s, no loss | TCP | 54 | 10 | 30 | 49 | 98 |
+| | UDP | 53 | 8 | 32 | 51 | 107 |
+| 300 Mbit/s, 0.1% lost | TCP | 52 | 13 | 48 | 72 | 114 |
+| | UDP | 51 | 9 | 27 | 41 | 86 |
+| 1% lost | TCP | 36 | 34 | 118 | 255 | 305 |
+| | UDP | 52 | 8 | 21 | 41 | 82 |
+| 3% lost | TCP | 12 | 117 | 437 | 749 | 702 |
+| | UDP | 53 | 9 | 28 | 48 | 159 |
+| half lost for 10 ms, every 0.4 s | TCP | 49 | 12 | 50 | 105 | 261 |
+| | UDP | 55 | 9 | 29 | 49 | 91 |
+| nothing for 100 ms, every 1.6 s | TCP | 43 | 9 | 37 | 285 | 543 |
+| | UDP | 52 | 8 | 31 | 123 | 191 |
+| delay varying by up to 10 ms | TCP | 36 | 30 | 110 | 203 | 197 |
+| | UDP | 51 | 13 | 33 | 50 | 91 |
+| 30 Mbit/s: less than the pictures need | TCP | 30 | 50 | 124 | 197 | 146 |
+| | UDP | 25 | 68 | 165 | 227 | 175 |
+| 100 Mbit/s with a very short queue | TCP | 42 | 13 | 38 | 59 | 206 |
+| | UDP | 33 | 17 | 50 | 97 | 300 |
+
+In the last two TCP is the better one: it fills a link that is too slow more
+closely. macrdp itself makes smaller pictures then, which `linkbench` does not.
