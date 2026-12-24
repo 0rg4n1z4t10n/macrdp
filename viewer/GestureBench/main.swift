@@ -305,13 +305,14 @@ if let probe = arg("--tap") {
     check(tap != nil, "an event tap for swipes")
     if alone { fullScreen(true) }
     let from = space()
+    let way: Double = from == spaces().first ? 1 : -1
     let p = Process()
     p.executableURL = URL(fileURLWithPath: probe)
-    p.arguments = ["send", "sideways", from == spaces().first ? "0.6" : "-0.6", "\(Int(w.displayWidth / 2))", "\(Int(w.displayHeight / 2))"]
+    p.arguments = ["send", "sideways", "\(way * 0.6)", "\(Int(w.displayWidth / 2))", "\(Int(w.displayHeight / 2))"]
     try? p.run()
     wait(3) { taken.last?.phase == 3 }
     pump(1.5)
-    check(taken.first?.phase == 1 && taken.last?.phase == 3 && abs(abs(taken.last?.value ?? 0) - 0.6) < 0.01 && abs(abs(taken.last?.x ?? 0) - 2) < 0.01,
+    check(taken.first?.phase == 1 && taken.last?.phase == 3 && abs((taken.last?.value ?? 0) - way * 0.6) < 0.01 && abs((taken.last?.x ?? 0) - way * 2) < 0.01,
           "it takes a swipe whole: \(taken.count) steps, last \(taken.last.map { "\($0)" } ?? "none")")
     check(space() == from, "which does nothing on this Mac")
     tap?.stop()

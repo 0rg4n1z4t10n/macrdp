@@ -175,8 +175,8 @@ enum DockSwipe {
     }
 
     private static let fromMacOS27 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
-    /// A swipe to the next space counts up on macOS 26, and down before and after it.
-    private static let sideways: Double = ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26 ? 1 : -1
+    /// The Dock goes to the next space when the number rises, and from macOS 27 when it falls.
+    private static let sideways: Double = fromMacOS27 ? -1 : 1
 
     /// macOS 27 wants to see the end of a swipe that was taken: one that went nowhere.
     static func empty(_ e: CGEvent) -> Bool {
@@ -198,13 +198,19 @@ enum DockSwipe {
     }
 
     private static func raw(_ e: CGEvent) -> RemoteGesture? {
-        if e.getIntegerValueField(CGEventField(rawValue: 110)!) == hid {
-            let motion = e.getIntegerValueField(CGEventField(rawValue: 123)!)
-            guard (1...Int64(RemoteGesture.dockMotions)).contains(motion) else { return nil }
-            return RemoteGesture(RemoteGesture.dock + UInt8(motion - 1), phase: phase(Int(e.getIntegerValueField(CGEventField(rawValue: 132)!))),
-                                 value: e.getDoubleValueField(CGEventField(rawValue: 124)!), x: e.getDoubleValueField(CGEventField(rawValue: 129)!),
-                                 y: e.getDoubleValueField(CGEventField(rawValue: 130)!))
-        }
+        fromMacOS27 ? byHID(e) ?? byFields(e) : byFields(e) ?? byHID(e)
+    }
+
+    private static func byFields(_ e: CGEvent) -> RemoteGesture? {
+        guard e.getIntegerValueField(CGEventField(rawValue: 110)!) == hid else { return nil }
+        let motion = e.getIntegerValueField(CGEventField(rawValue: 123)!)
+        guard (1...Int64(RemoteGesture.dockMotions)).contains(motion) else { return nil }
+        return RemoteGesture(RemoteGesture.dock + UInt8(motion - 1), phase: phase(Int(e.getIntegerValueField(CGEventField(rawValue: 132)!))),
+                             value: e.getDoubleValueField(CGEventField(rawValue: 124)!), x: e.getDoubleValueField(CGEventField(rawValue: 129)!),
+                             y: e.getDoubleValueField(CGEventField(rawValue: 130)!))
+    }
+
+    private static func byHID(_ e: CGEvent) -> RemoteGesture? {
         guard let copy, let kind, let integer, let float, let options, let child, let h = copy(e)?.takeRetainedValue(),
               kind(h) == UInt32(hid) else { return nil }
         let base = UInt32(hid) << 16
