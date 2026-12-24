@@ -88,6 +88,7 @@ enum
 
 #define CLIPBOARD_MAX (12u << 20)
 #define TITLE_ZONE 90.0
+#define TOOLBAR_HEIGHT 52.0
 #define DOUBLE_CLICK_NS 500000000ull
 #define MOST_REGIONS 8000
 #define FEW_REGIONS 400
@@ -313,6 +314,15 @@ static uint32_t top_window(pid_t pid)
 	return 0;
 }
 
+// Where the events for a window go.
+typedef struct
+{
+	uint32_t host;
+	pid_t pid;
+	uint32_t window;
+	CGRect frame;
+} aim;
+
 @implementation MRDPRemoteApps
 {
 	mrdp_remoteapps_options _options;
@@ -375,7 +385,13 @@ static uint32_t top_window(pid_t pid)
 	uint64_t _toldNs;
 	atomic_bool _active; // it says that it is
 	id _lit;             // the menu item that the pointer is over
-	uint32_t _inside;    // the window told that the pointer is in it
+	aim _aim;            // where events go now
+	aim _inside;         // what was told that the pointer is in it
+	BOOL _hasPanes;      // other processes draw parts of its windows
+	aim _panes[8];
+	int _paneCount;
+	CGRect _panesOf;
+	uint64_t _panesNs;
 	NSMutableDictionary<NSNumber*, NSValue*>* _entered; // and where this Mac's own pointer was then
 	NSInteger _dragCount; // of the drag pasteboard, at the press
 	BOOL _borrowed;       // this Mac's pointer is in use, for a drag and drop or a panel
@@ -518,7 +534,7 @@ static uint32_t top_window(pid_t pid)
 			const uint32_t n = get32(r);
 			if (!r->bad)
 				dispatch_async(_inputQueue, ^{
-					if (self->_inside == n)
+					if (self->_inside.host == n)
 						[self leave];
 				});
 			return YES;
@@ -1272,7 +1288,18 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 	const CGRect f = NSRectToCGRect(v.rectValue);
 	*out = CGPointMake(f.origin.x + x - all.origin.x, f.origin.y + y - all.origin.y);
 	if (_direct && !_borrowed)
-		mrdp_input_aim(_input, _pid, number, f.origin);
+	{
+		// A drag stays with what was pressed.
+		if (!_buttonDown || _aim.host != number)
+		{
+			_aim = (aim){ number, _pid, number, f };
+			if (_hasPanes && ([self attached:number] || y > TOOLBAR_HEIGHT))
+				[self aimAtPane:CGPointMake(f.origin.x + x, f.origin.y + y)];
+		}
+		else if (_aim.window == number)
+			_aim.frame = f;
+		mrdp_input_aim(_input, _aim.pid, _aim.window, _aim.frame.origin);
+	}
 	return YES;
 }
 
@@ -1283,7 +1310,9 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 	const char* toolkit = _canDirect ? mrdp_direct_refused_by(_pid) : NULL;
 	if (toolkit)
 		MRDP_INFO("%s: %s apps follow this Mac's own pointer, so it is used for this one", _name.UTF8String, toolkit);
+	const BOOL panes = [_running.bundleIdentifier isEqual:@"com.apple.systempreferences"];
 	dispatch_async(_inputQueue, ^{
+		self->_hasPanes = panes;
 		self->_pointerNeeded = toolkit != NULL;
 		self->_told = NO;
 		self->_toldKey = 0;
@@ -1354,6 +1383,40 @@ static pid_t panel_service(CGRect frame)
 	return service;
 }
 
+// System Settings' panes are other processes', each in a window of its own that
+// is not on screen. Events sent to the app reach only what it draws itself.
+- (void)aimAtPane:(CGPoint)p
+{
+	const uint64_t now = mrdp_now_ns();
+	const CGRect host = _aim.frame;
+	if (!CGRectEqualToRect(_panesOf, host) || now - _panesNs > 250 * NSEC_PER_MSEC)
+	{
+		_panesOf = host;
+		_panesNs = now;
+		_paneCount = 0;
+		NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
+		for (NSDictionary* w in list)
+		{
+			CGRect r;
+			char path[4096] = { 0 };
+			const pid_t pid = [w[(__bridge NSString*)kCGWindowOwnerPID] intValue];
+			if (_paneCount < 8 && ![w[(__bridge NSString*)kCGWindowIsOnscreen] boolValue] &&
+			    [w[(__bridge NSString*)kCGWindowLayer] intValue] == 0 &&
+			    CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString*)kCGWindowBounds], &r) &&
+			    CGRectContainsRect(host, r) && proc_pidpath(pid, path, sizeof(path)) > 0 && strstr(path, ".appex/"))
+				_panes[_paneCount++] = (aim){ 0, pid, [w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue], r };
+		}
+	}
+	for (int i = 0; i < _paneCount; i++)
+		if (CGRectContainsPoint(_panes[i].frame, p))
+		{
+			const uint32_t number = _aim.host;
+			_aim = _panes[i];
+			_aim.host = number;
+			return;
+		}
+}
+
 static CGPoint own_pointer(void)
 {
 	CGEventRef now = CGEventCreate(NULL);
@@ -1367,29 +1430,23 @@ static CGPoint own_pointer(void)
 // window stays so until this Mac's own pointer passes over it.
 - (void)enter:(uint32_t)number at:(CGPoint)p
 {
-	if (_inside == number)
+	const aim to = _aim;
+	if (_inside.window == to.window)
 		return;
 	[self leave];
-	CGPoint same;
-	[self point:&same in:number x:0 y:0]; // events are for this window again
-	_inside = number;
+	mrdp_input_aim(_input, to.pid, to.window, to.frame.origin);
+	_inside = to;
 	const CGPoint own = own_pointer();
-	NSValue* then = _entered[@(number)];
+	NSValue* then = _entered[@(to.window)];
 	if (then && CGPointEqualToPoint(NSPointToCGPoint(then.pointValue), own))
 		return;
-	_entered[@(number)] = [NSValue valueWithPoint:NSPointFromCGPoint(own)];
-	os_unfair_lock_lock(&_frameLock);
-	NSValue* v = _frames[@(number)];
-	os_unfair_lock_unlock(&_frameLock);
-	if (!v)
-		return;
-	const CGRect f = NSRectToCGRect(v.rectValue), all = desktop();
+	_entered[@(to.window)] = [NSValue valueWithPoint:NSPointFromCGPoint(own)];
+	const CGRect all = desktop();
 	const CGPoint at = CGPointMake(p.x + all.origin.x, p.y + all.origin.y);
-	const pid_t pid = _pid;
 	NSMutableData* regions = [NSMutableData dataWithLength:MOST_REGIONS * sizeof(uint64_t)];
-	const size_t n = mrdp_direct_regions(pid, number, regions.mutableBytes, MOST_REGIONS);
+	const size_t n = mrdp_direct_regions(to.pid, to.window, regions.mutableBytes, MOST_REGIONS);
 	void (^tell)(void) = ^{
-		mrdp_direct_enter(pid, number, regions.bytes, n, at, CGPointMake(at.x - f.origin.x, at.y - f.origin.y), f.size.height);
+		mrdp_direct_enter(to.pid, to.window, regions.bytes, n, at, CGPointMake(at.x - to.frame.origin.x, at.y - to.frame.origin.y), to.frame.size.height);
 	};
 	if (n > FEW_REGIONS)
 		dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), tell);
@@ -1399,10 +1456,13 @@ static CGPoint own_pointer(void)
 
 - (void)leave
 {
-	CGPoint out;
-	if (_inside && !_buttonDown && [self point:&out in:_inside x:-20 y:-20])
-		mrdp_input_move_to(_input, out.x, out.y);
-	_inside = 0;
+	if (_inside.window && !_buttonDown)
+	{
+		const CGRect all = desktop(), f = _inside.frame;
+		mrdp_input_aim(_input, _inside.pid, _inside.window, f.origin);
+		mrdp_input_move_to(_input, f.origin.x - 20 - all.origin.x, f.origin.y - 20 - all.origin.y);
+	}
+	_inside = (aim){ 0 };
 }
 
 // ---- The pointer's shape ----

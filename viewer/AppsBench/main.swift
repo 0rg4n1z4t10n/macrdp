@@ -445,6 +445,25 @@ func tour(_ id: String) -> Never {
         let ms = answers(one, 12) { session.scroll(one, at: middle, dx: 0, dy: $0 % 2 == 0 ? -60 : 40, phase: 0, momentum: 0) }
         check(ms.count >= 9, String(format: "scrolling: sent to picture shown p50 %.1f p95 %.1f ms (%d of 12)", percentile(ms, 0.5), percentile(ms, 0.95), ms.count))
         printImage(short + "-resized", w, side: 640)
+        if short == "systempreferences" {
+            for _ in 0..<8 { session.scroll(one, at: middle, dx: 0, dy: 200, phase: 0, momentum: 0); pump(0.05) }
+            pump(1.5)
+            func pane() -> [Int] {
+                guard let image = w.last else { return [] }
+                return stride(from: 0.35, to: 0.95, by: 0.01).flatMap { x in
+                    stride(from: 0.2, to: 0.95, by: 0.02).map { y in pixel(image, Int(Double(w.width) * x), Int(Double(w.height) * y)).1 }
+                }
+            }
+            let before = pane()
+            let row = CGPoint(x: middle.x, y: 250)
+            session.move(one, to: row)
+            session.button(0, down: true, one, at: row); session.button(0, down: false, one, at: row)
+            pump(3)
+            let after = pane()
+            let other = zip(before, after).filter { abs($0 - $1) > 12 }.count
+            check(before.count == after.count && other * 20 > before.count, "a click on a row in the pane opens it: \(other) of \(before.count) points changed")
+            printImage(short + "-row", w, side: 640)
+        }
     }
     check(badges() == 0, "no sharing badge over its title-bar buttons")
     if short == "finder" { finishUp() }
