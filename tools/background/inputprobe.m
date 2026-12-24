@@ -1234,7 +1234,11 @@ static void settings(void) {
 		result(what, NO);
 	};
 	CGPoint (^row)(App *, NSString *) = ^CGPoint(App *a, NSString *name) {
-		id b = ax_find(w, @"AXButton", name, 12);
+		NSMutableArray *texts = [NSMutableArray array];
+		collect(w, @"AXStaticText", 14, texts);
+		id b = nil;
+		for (id one in texts)
+			if (!b && [ax_get(one, @"AXValue") isEqual:name]) b = one;
 		const CGRect r = ax_frame(b), g = frame_of(a.window);
 		if (!b) printf("    (no '%s')\n", name.UTF8String);
 		return CGPointMake(CGRectGetMidX(r) - g.origin.x, CGRectGetMidY(r) - g.origin.y);
@@ -1258,20 +1262,54 @@ static void settings(void) {
 		try("  scroll as a wheel", ^{ for (int i = 0; i < 6; i++) wheel(d, in, i & 1 ? 40 : -60, 0, 0), usleep(100000); });
 		try("  scroll up", ^{ for (int i = 0; i < 12; i++) wheel(d, in, 100, 0, 0), usleep(30000); });
 		try("  move over rows", ^{ for (int i = 0; i < 6; i++) move(d, CGPointMake(in.x, in.y + 10 * i)); });
-		try("  click a row by accessibility", ^{
-			id b = ax_find(w, @"AXButton", @"About", 12);
-			if (b) AXUIElementPerformAction((__bridge AXUIElementRef)b, kAXPressAction);
-			usleep(1500000);
-		});
 		again(active);
 		d = drawer();
 		try("  click a row", ^{ press(d, d.window, row(d, @"About"), 0, 1); usleep(1500000); });
 		again(active);
 		d = drawer();
 		try("  click a row, the time real", ^{ g_real = YES; press(d, d.window, row(d, @"About"), 0, 1); g_real = NO; usleep(1500000); });
-		again(active);
-		d = drawer();
-		try("  click a row of the list", ^{ press(t, t.window, list, 0, 1); usleep(1500000); });
+	}
+	[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings"]];
+	sleep(8);
+	behind();
+	rest();
+	activate(t);
+	told = NO;
+	App *d = drawer();
+	NSMutableArray *fields = [NSMutableArray array];
+	collect(w, @"AXTextField", 16, fields);
+	id field = nil;
+	for (id one in fields) {
+		const CGRect r = ax_frame(one);
+		printf("a field %.0fx%.0f at %.0f,%.0f: '%s' '%s'\n", r.size.width, r.size.height, r.origin.x, r.origin.y,
+		       [ax_get(one, @"AXPlaceholderValue") description].UTF8String, [ax_get(one, @"AXValue") description].UTF8String);
+		if (r.origin.x > f.origin.x + 220) field = one;
+	}
+	if (d && field) {
+		const CGRect r = ax_frame(field), g = frame_of(d.window);
+		void (^says)(const char *) = ^(const char *what) {
+			usleep(400000);
+			printf("%s: the field says '%s', focused %s\n", what, [ax_get(field, @"AXValue") description].UTF8String, [ax_get(field, @"AXFocused") description].UTF8String);
+			result("  and", NO);
+		};
+		rest();
+		press(d, d.window, CGPointMake(CGRectGetMidX(r) - g.origin.x, CGRectGetMidY(r) - g.origin.y), 0, 1);
+		says("a click on it");
+		key(t, 0, 0);
+		says("a, to the app");
+		key(d, 11, 0);
+		says("b, to the drawer");
+		record(d, d.window, 0x0d, 1);
+		record(d, d.window, 1, 0);
+		record(d, d.window, 2, 0);
+		key(d, 8, 0);
+		says("c, to the drawer, told that it is active");
+		key(d, 13, kCGEventFlagMaskCommand);
+		usleep(500000);
+		printf("Command-W to the drawer: %s\n", frame_of(t.window).size.width > 0 ? "NOTHING" : "the window closed");
+		key(t, 13, kCGEventFlagMaskCommand);
+		usleep(500000);
+		printf("Command-W to the app: %s\n", frame_of(t.window).size.width > 0 ? "NOTHING" : "the window closed");
 	}
 	record(t, t.window, 0x0d, 2);
 }
