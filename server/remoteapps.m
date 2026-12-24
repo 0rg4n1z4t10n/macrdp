@@ -1902,7 +1902,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 
 - (void)returnPointerAfter:(int)ms
 {
-	[self returnPointerAfter:ms errand:++_errand latest:clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 3 * NSEC_PER_SEC];
+	[self returnPointerAfter:ms errand:++_errand latest:mrdp_now_ns() + 3 * NSEC_PER_SEC];
 }
 
 // Not while what was dropped is still on its way.
@@ -1911,7 +1911,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * (int64_t)NSEC_PER_MSEC), _inputQueue, ^{
 		if (self->_errand != errand || self->_buttonDown)
 			return;
-		if (dragging_window() && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < latest)
+		if (dragging_window() && mrdp_now_ns() < latest)
 			[self returnPointerAfter:50 errand:errand latest:latest];
 		else
 			[self returnPointer];
