@@ -31,7 +31,9 @@ enum PictureSize: String, CaseIterable, Identifiable {
 }
 
 enum Keychain {
-    static let service = "io.github.t0rr3sp3dr0.macrdp.viewer"
+    /// Remote apps keep their own: macOS asks before one program reads what another saved.
+    static let service = (Bundle.main.bundleIdentifier ?? "").hasPrefix("io.github.t0rr3sp3dr0.macrdp.app.")
+        ? "io.github.t0rr3sp3dr0.macrdp.app" : "io.github.t0rr3sp3dr0.macrdp.viewer"
 
     static func password(for account: String) -> String? {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,

@@ -34,7 +34,9 @@ enum RemoteAppBundle {
         let macOS = app.appendingPathComponent("Contents/MacOS"), resources = app.appendingPathComponent("Contents/Resources")
         try fm.createDirectory(at: macOS, withIntermediateDirectories: true)
         try fm.createDirectory(at: resources, withIntermediateDirectories: true)
-        guard let program = Bundle.main.executableURL else { throw CocoaError(.fileNoSuchFile) }
+        // The same program, but signed on its own: the viewer's signature is only good with the viewer's Info.plist.
+        let alone = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/macrdp-app")
+        guard let program = fm.fileExists(atPath: alone.path) ? alone : Bundle.main.executableURL else { throw CocoaError(.fileNoSuchFile) }
         let copy = macOS.appendingPathComponent("macrdp-app")
         if !fm.contentsEqual(atPath: program.path, andPath: copy.path) {
             try? fm.removeItem(at: copy)

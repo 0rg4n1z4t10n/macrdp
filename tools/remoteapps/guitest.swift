@@ -180,5 +180,25 @@ command("unsheet 1")
 pause(0.8)
 command("quit")
 check(wait(6) { local.isTerminated }, "it ends when the remote app does")
+
+// Again, from its icon in the Dock or Finder, with the password it kept.
+pause(1)
+let bundle = local.bundleURL!
+let verify = Process()
+verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+verify.arguments = ["--verify", "--verbose", bundle.appendingPathComponent("Contents/MacOS/macrdp-app").path]
+try? verify.run()
+verify.waitUntilExit()
+var again: NSRunningApplication?
+var trouble = ""
+NSWorkspace.shared.openApplication(at: bundle, configuration: NSWorkspace.OpenConfiguration()) { a, e in
+    again = a
+    trouble = e?.localizedDescription ?? ""
+}
+check(wait(20) { again.map { windows(of: $0.processIdentifier).contains { $0.title == "Test Window 1" } } ?? false },
+      "opened by itself, it shows its window again \(trouble)")
+if let again, windows(of: again.processIdentifier).isEmpty { picture("again", CGDisplayBounds(CGMainDisplayID()), side: 700) }
+command("quit")
+check(wait(6) { again?.isTerminated ?? false }, "and ends again")
 print(failures == 0 ? "all passed" : "\(failures) failed")
 exit(failures == 0 ? 0 : 1)

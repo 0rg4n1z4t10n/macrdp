@@ -54,7 +54,7 @@ for arch in arm64 x86_64; do
 done
 mac="$out/macrdp Viewer.app"
 rm -rf "$mac"
-mkdir -p "$mac/Contents/MacOS" "$mac/Contents/Resources"
+mkdir -p "$mac/Contents/MacOS" "$mac/Contents/Resources" "$mac/Contents/Helpers"
 lipo -create "$tmp/viewer-arm64" "$tmp/viewer-x86_64" -output "$mac/Contents/MacOS/macrdp-viewer"
 cat > "$mac/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -69,6 +69,9 @@ $(plist_common "macrdp Viewer" macrdp-viewer io.github.t0rr3sp3dr0.macrdp.viewer
 </dict>
 </plist>
 PLIST
+# What the viewer makes remote apps from (viewer/Apps/RemoteAppBundle.swift).
+cp "$mac/Contents/MacOS/macrdp-viewer" "$mac/Contents/Helpers/macrdp-app"
+codesign --force --sign - --identifier io.github.t0rr3sp3dr0.macrdp.app "$mac/Contents/Helpers/macrdp-app"
 codesign --force --sign - --identifier io.github.t0rr3sp3dr0.macrdp.viewer "$mac"
 codesign --verify --strict "$mac"
 
