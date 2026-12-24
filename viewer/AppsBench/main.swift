@@ -202,7 +202,12 @@ func measure(_ name: String, _ ids: [UInt32], seconds: Double = 3) -> Double {
         percentile(stampMs, 0.5), percentile(stampMs, 0.95), percentile(encodeUs, 0.5) / 1000, percentile(decodeUs, 0.5) / 1000, fps)
     results[name] = ["p50": percentile(all, 0.5), "p95": percentile(all, 0.95), "fps": fps, "stamp50": percentile(stampMs, 0.5)]
     lock.unlock()
-    if all.count <= 10 && seconds < 10 { return measure(name + ", longer", ids, seconds: 10) }
+    if all.count <= 10 && seconds < 10 {
+        lock.lock()
+        print("          pictures of each window: \(counts)")
+        lock.unlock()
+        return measure(name + ", longer", ids, seconds: 10)
+    }
     check(all.count > 10, "\(name): \(line)")
     return percentile(all, 0.5)
 }
@@ -436,7 +441,7 @@ let one = first.state.id
 check(shm?.number(1) == one, "it is window number \(one)")
 check(first.state.title == "Test Window 1", "its title: \(first.state.title)")
 check(first.state.flags.contains([.resizable, .minimisable, .closable]), "it can be resized, minimised and closed")
-check(first.width == Int((first.state.frame.width * first.state.scale).rounded()) && first.height == Int((first.state.frame.height * first.state.scale).rounded()),
+check(wait(2) { first.width == Int((first.state.frame.width * first.state.scale).rounded()) && first.height == Int((first.state.frame.height * first.state.scale).rounded()) },
       "its picture is \(first.width)x\(first.height) for \(first.state.frame.size) at \(first.state.scale)x")
 check(alpha(first, 0, 0) == 0 && alpha(first, first.width / 2, first.height / 2) == 255,
       "its corner is clear (\(alpha(first, 0, 0))) and its middle is not (\(alpha(first, first.width / 2, first.height / 2)))")
@@ -664,7 +669,13 @@ if let second = newWindow(attached: false, after: known, within: 4) {
     command("size 2 1000 700")
     command("front 2")
     pump(1.5)
-    measure("covered by its own app", [one])
+    for _ in 0..<3 {
+        measure("covered by its own app", [one], seconds: 2)
+        command("front 1")
+        pump(0.6)
+        command("front 2")
+        pump(0.6)
+    }
     command("size 2 460 328")
     command("shift 2 66 57")
     pump(0.5)
