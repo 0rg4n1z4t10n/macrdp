@@ -532,6 +532,35 @@ static void menus(void) {
 
 // ---- What hovering needs ----
 
+static void cross(App *a, BOOL in, long region, CGPoint local) {
+	const CGRect f = frame_of(a.window);
+	NSEvent *n = [NSEvent enterExitEventWithType:in ? NSEventTypeMouseEntered : NSEventTypeMouseExited
+	                                    location:NSMakePoint(local.x, f.size.height - local.y)
+	                               modifierFlags:0
+	                                   timestamp:NSProcessInfo.processInfo.systemUptime
+	                                windowNumber:a.window
+	                                     context:nil
+	                                 eventNumber:0
+	                              trackingNumber:region
+	                                    userData:NULL];
+	CGEventRef e = CGEventCreateCopy(n.CGEvent);
+	CGEventSetLocation(e, CGPointMake(f.origin.x + local.x, f.origin.y + local.y));
+	deliver(e, a, a.window, local, YES);
+	CFRelease(e);
+}
+
+// The number of the region that is a window's whole frame, from the last real
+// event of it in the app's log.
+static long region_of(App *a) {
+	NSString *all = [NSString stringWithContentsOfFile:[g_dir stringByAppendingPathComponent:[a.name stringByAppendingString:@".log"]] encoding:NSUTF8StringEncoding error:NULL];
+	long n = 0;
+	for (NSString *line in [all componentsSeparatedByString:@"\n"]) {
+		const NSRange r = [line rangeOfString:@" fields tracking "];
+		if (r.length) n = [line substringFromIndex:NSMaxRange(r)].integerValue;
+	}
+	return n;
+}
+
 static void hover(void) {
 	App *t = g_target;
 	const CGPoint always = centre(t, @"always"), whenkey = centre(t, @"whenkey");
@@ -558,19 +587,42 @@ static void hover(void) {
 	g_rest = CGPointMake(f.origin.x + 400, f.origin.y + 400);
 	over("active, the pointer in its window");
 	// The real event that told AppKit so: its fields are in the log.
-	int64_t region = 0;
-	CGEventRef real = NULL;
 	NSString *all = [NSString stringWithContentsOfFile:[g_dir stringByAppendingPathComponent:@"target.log"] encoding:NSUTF8StringEncoding error:NULL];
 	for (NSString *line in [all componentsSeparatedByString:@"\n"])
 		if ([line containsString:@" fields "]) printf("  %s\n", [line substringFromIndex:[line rangeOfString:@" "].location].UTF8String);
-	(void)real;
-	(void)region;
 	record(t, t.window, 0x0d, 2);
 	usleep(200000);
 	fresh(t, NO);
 	over("inactive, the pointer in its window");
 	rest();
 	over("inactive, the pointer elsewhere again");
+	const long region = region_of(t);
+	printf("forging with region %ld\n", region);
+	cross(t, YES, region, always);
+	over("inactive, told that the pointer entered");
+	cross(t, NO, region, always);
+	over("inactive, told that it left");
+	activate(t);
+	usleep(200000);
+	fresh(t, NO);
+	cross(t, YES, region, always);
+	over("active, told that the pointer entered");
+	const CGPoint txt = centre(t, @"text"), button = centre(t, @"button"), sui = CGPointMake([t.layout[@"sui"][0] doubleValue] + 130, [t.layout[@"sui"][1] doubleValue] + 12);
+	NSCursor *before = NSCursor.currentSystemCursor;
+	move(t, txt);
+	usleep(100000);
+	NSCursor *after = NSCursor.currentSystemCursor;
+	printf("the pointer's shape: %s before, %s over text\n", NSStringFromPoint(before.hotSpot).UTF8String, NSStringFromPoint(after.hotSpot).UTF8String);
+	result("  over text", NO);
+	move(t, sui);
+	result("  over SwiftUI's", NO);
+	move(t, button);
+	usleep(2500000);
+	printf("windows above, after 2.5 s over the button with a tooltip: %lu\n", (unsigned long)raised_windows(t.pid).count);
+	result("  over the button", NO);
+	cross(t, NO, region, button);
+	result("told that it left", NO);
+	record(t, t.window, 0x0d, 2);
 }
 
 static void parts(void) {

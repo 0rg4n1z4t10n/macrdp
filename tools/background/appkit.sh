@@ -22,3 +22,6 @@ clang -g -o "$dir/idle" "$dir/idle.m" -framework AppKit
 } > "$dir/commands"
 lldb -b -s "$dir/commands" "$dir/idle" > "$dir/out" 2>&1
 grep -v "^(lldb)" "$dir/out" | sed 's/0x[0-9a-f]* <\(+[0-9]*\)>:/\1/' | grep -E "^AppKit|call|j[a-z]+ |;|bl |b\.|cbn?z|tbn?z" | cut -c1-170 | head -1500
+echo "---- the window server's functions for regions"
+xcrun dyld_info -exports /System/Library/PrivateFrameworks/SkyLight.framework/SkyLight 2> /dev/null |
+	grep -iE "structural|tracking|FindWindow|Cursor.*(Window|Conn|Process)|KeyFocus" | awk '{print $NF}' | sort | head -100
