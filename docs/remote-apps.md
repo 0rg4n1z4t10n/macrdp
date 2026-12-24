@@ -82,13 +82,22 @@ and what is typed there still goes to it. Somebody can work at that Mac, or
 use another remote app of it, at the same time.
 
 macrdp uses that Mac's own pointer, and brings the app to the front there, in
-two cases:
+three cases. The pointer, and the app that was in front, go back right after.
 
-- **Drag and drop,** such as a file into a folder: macOS runs it by its own
-  pointer. The pointer, and the app that was in front, go back once you let go.
+- **Drag and drop,** such as a file into a folder, on macOS 15 and 26: macOS
+  runs it by its own pointer. On macOS 27 it needs none.
+- **Clicks and scrolling in open and save panels,** which are another
+  program's. What you type in them goes straight there.
 - **Apps that follow the pointer itself:** those made with Tk or GTK 3, and
   LibreOffice. macrdp knows them by what they load. Games may be among them,
   and other apps that nobody has tried.
+
+While a menu is open, or on macOS 15 a save panel, macOS sends what is typed
+at the remote Mac to it, as it always does.
+
+In an app that was open there before macrdp started, buttons may not light up
+under your pointer and tooltips may not come, though clicks work. Quit the app
+and open it again, or have macrdp start when you sign in.
 
 If an app takes no notice of your clicks, open its Dock icon's menu here and
 choose **Use That Mac's Own Pointer**. It is remembered for that app. For all
