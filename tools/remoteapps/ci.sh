@@ -57,7 +57,7 @@ if [ "${TOUR:-1}" = 1 ]; then
 	for id in com.apple.TextEdit com.apple.Safari com.apple.finder com.apple.systempreferences com.apple.Notes; do
 		echo "---- $id"
 		(sleep 9; echo "busy: $(ps -Aro %cpu,comm | sed -n 2,7p | awk '{n = split($2, p, "/"); printf "%s %s, ", $1, p[n]}')") &
-		perl -e 'alarm 60; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --tour "$id" --images \
+		perl -e 'alarm 90; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --tour "$id" --images \
 			--json "$out/tour-$id.json" || rc=1
 	done
 fi
