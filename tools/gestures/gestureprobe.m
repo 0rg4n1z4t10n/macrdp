@@ -1,0 +1,457 @@
+// What macOS makes of trackpad gestures that another program posts.
+//
+//   gestureprobe decode    which event fields AppKit reads (nothing is posted)
+//   gestureprobe app       which gestures reach an app's window
+//   gestureprobe system    Spaces, Mission Control, App Expose, Show Desktop, apps
+//   gestureprobe tap       can a program take a gesture before the Dock does
+//   gestureprobe trackpad  does a virtual Magic Trackpad get Apple's driver
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <IOKit/IOKitLib.h>
+#include <dlfcn.h>
+#include <stdatomic.h>
+
+#include "gestures.h"
+
+static void *sky(const char *name) {
+	static void *lib;
+	if (!lib) lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+	return lib ? dlsym(lib, name) : NULL;
+}
+
+static CGEventSourceRef g_source;
+static CGPoint g_at;
+
+static void send(CGEventRef e, CGEventTapLocation tap) {
+	if (!e) return;
+	CGEventSetLocation(e, g_at);
+	CGEventPost(tap, e);
+	CFRelease(e);
+}
+
+static void post(uint8_t kind, uint8_t phase, double value, double vx, double vy, int how, CGEventTapLocation tap) {
+	mrdp_gesture g = { kind, phase, value, vx, vy };
+	send(mrdp_gesture_event(g_source, &g, how), tap);
+	if (kind >= MRDP_GESTURE_DOCK_SIDEWAYS) send(mrdp_gesture_companion(g_source), tap);
+}
+
+static NSString *describe(NSEvent *e) {
+	NSMutableString *s = [NSMutableString stringWithFormat:@"type %lu", (unsigned long)e.type];
+	@try { [s appendFormat:@" phase %lx", (unsigned long)e.phase]; } @catch (id x) {}
+	if (e.type == NSEventTypeMagnify) [s appendFormat:@" magnification %.4f", e.magnification];
+	if (e.type == NSEventTypeRotate) [s appendFormat:@" rotation %.4f", e.rotation];
+	if (e.type == NSEventTypeSwipe) [s appendFormat:@" delta %.2f,%.2f", e.deltaX, e.deltaY];
+	if (e.type == NSEventTypePressure)
+		[s appendFormat:@" pressure %.3f stage %ld transition %.3f behavior %ld", e.pressure, (long)e.stage,
+		                e.stageTransition, (long)e.pressureBehavior];
+	return s;
+}
+
+static int decode(void) {
+	for (int type = 0; type <= 64; type++) {
+		CGEventRef e = CGEventCreate(NULL);
+		CGEventSetType(e, 29);
+		CGEventSetIntegerValueField(e, 110, type);
+		CGEventSetIntegerValueField(e, 132, 2);
+		NSString *base = describe([NSEvent eventWithCGEvent:e]);
+		if (![base hasPrefix:@"type 29"]) printf("HID type %d: %s\n", type, base.UTF8String);
+		CFRelease(e);
+		if ([base hasPrefix:@"type 29"]) continue;
+		for (int f = 100; f < 180; f++) {
+			if (f == 110) continue;
+			for (int asDouble = 0; asDouble < 2; asDouble++) {
+				e = CGEventCreate(NULL);
+				CGEventSetType(e, 29);
+				CGEventSetIntegerValueField(e, 110, type);
+				CGEventSetIntegerValueField(e, 132, 2);
+				if (asDouble) CGEventSetDoubleValueField(e, f, 0.25);
+				else CGEventSetIntegerValueField(e, f, 4);
+				NSString *now = describe([NSEvent eventWithCGEvent:e]);
+				if (![now isEqualToString:base])
+					printf("  field %d = %s: %s\n", f, asDouble ? "0.25" : "4", now.UTF8String);
+				CFRelease(e);
+			}
+		}
+	}
+	CFTypeRef (*copyHID)(CGEventRef) = sky("SLEventCopyIOHIDEvent");
+	printf("SLEventSetIOHIDEvent %d, SLEventCopyIOHIDEvent %d\n", sky("SLEventSetIOHIDEvent") != NULL, copyHID != NULL);
+	for (int kind = 1; kind <= 18; kind++) {
+		for (int how = 1; how <= 2; how++) {
+			mrdp_gesture g = { (uint8_t)kind, 2, 0.25, 0, 0 };
+			CGEventRef e = mrdp_gesture_event(NULL, &g, how);
+			if (!e) continue;
+			CFTypeRef h = copyHID ? copyHID(e) : NULL;
+			NSString *d = h ? CFBridgingRelease(CFCopyDescription(h)) : @"none";
+			d = [[d componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
+			NSString *ns = @"no NSEvent";
+			@try { ns = describe([NSEvent eventWithCGEvent:e]); } @catch (id x) {}
+			printf("kind %d as %s: NSEvent %s; fields 110=%lld 113=%.3f 114=%.3f 123=%lld 124=%.3f 132=%lld; HID %s\n", kind,
+			       how == 1 ? "fields" : "HID   ", ns.UTF8String, CGEventGetIntegerValueField(e, 110),
+			       CGEventGetDoubleValueField(e, 113), CGEventGetDoubleValueField(e, 114), CGEventGetIntegerValueField(e, 123),
+			       CGEventGetDoubleValueField(e, 124), CGEventGetIntegerValueField(e, 132), d.UTF8String);
+			if (h) CFRelease(h);
+			CFRelease(e);
+		}
+	}
+	return 0;
+}
+
+static NSMutableArray<NSString *> *g_seen;
+
+@interface Pad : NSView
+@end
+@implementation Pad
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)see:(NSEvent *)e as:(NSString *)name {
+	@synchronized(g_seen) { [g_seen addObject:[NSString stringWithFormat:@"%@(%@)", name, describe(e)]]; }
+}
+- (void)magnifyWithEvent:(NSEvent *)e { [self see:e as:@"magnify"]; }
+- (void)rotateWithEvent:(NSEvent *)e { [self see:e as:@"rotate"]; }
+- (void)smartMagnifyWithEvent:(NSEvent *)e { [self see:e as:@"smartMagnify"]; }
+- (void)swipeWithEvent:(NSEvent *)e { [self see:e as:@"swipe"]; }
+- (void)quickLookWithEvent:(NSEvent *)e { [self see:e as:@"quickLook"]; }
+- (void)pressureChangeWithEvent:(NSEvent *)e { [self see:e as:@"pressure"]; }
+- (void)beginGestureWithEvent:(NSEvent *)e { [self see:e as:@"begin"]; }
+- (void)endGestureWithEvent:(NSEvent *)e { [self see:e as:@"end"]; }
+@end
+
+static NSWindow *window(void) {
+	[NSApplication sharedApplication];
+	NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
+	NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(200, 200, 600, 400)
+	                                          styleMask:NSWindowStyleMaskTitled
+	                                            backing:NSBackingStoreBuffered
+	                                              defer:NO];
+	w.title = @"gestureprobe";
+	w.contentView = [[Pad alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
+	[w makeKeyAndOrderFront:nil];
+	[w makeFirstResponder:w.contentView];
+	[NSApp activateIgnoringOtherApps:YES];
+	const NSRect f = w.frame;
+	g_at = CGPointMake(NSMidX(f), NSMaxY(NSScreen.screens[0].frame) - NSMidY(f));
+	CGWarpMouseCursorPosition(g_at);
+	return w;
+}
+
+static void take(const char *label) {
+	usleep(400000);
+	@synchronized(g_seen) {
+		printf("%-34s %s\n", label, g_seen.count ? [g_seen componentsJoinedByString:@" "].UTF8String : "NOTHING");
+		[g_seen removeAllObjects];
+	}
+	fflush(stdout);
+}
+
+static void app(void) {
+	const char *names[] = { "", "fields", "HID", "both" };
+	for (int tap = 0; tap < 2; tap++) {
+		for (int how = 1; how <= 3; how++) {
+			const char *(^label)(const char *) = ^(const char *what) {
+				return [NSString stringWithFormat:@"%s, %s, %s tap:", what, names[how], tap ? "session" : "HID"].UTF8String;
+			};
+			for (uint8_t kind = MRDP_GESTURE_MAGNIFY; kind <= MRDP_GESTURE_ROTATE; kind++) {
+				post(kind, 1, 0, 0, 0, how, tap);
+				usleep(20000);
+				post(kind, 2, kind == 1 ? 0.1 : 5, 0, 0, how, tap);
+				usleep(20000);
+				post(kind, 3, 0, 0, 0, how, tap);
+				take(label(kind == 1 ? "magnify" : "rotate"));
+			}
+			post(MRDP_GESTURE_SMART_MAGNIFY, 0, 0, 0, 0, how, tap);
+			take(label("smart magnify"));
+			for (int d = 0; d < 4; d++) {
+				post(MRDP_GESTURE_PAGE_SWIPE, 0, 0, d == 0 ? 1 : d == 1 ? -1 : 0, d == 2 ? 1 : d == 3 ? -1 : 0, how, tap);
+				take(label(d == 0 ? "page left" : d == 1 ? "page right" : d == 2 ? "page up" : "page down"));
+			}
+			post(MRDP_GESTURE_PRESSURE, 1, 0.5, 1, 1, how, tap);
+			usleep(20000);
+			post(MRDP_GESTURE_PRESSURE, 2, 0.8, 2, 1, how, tap);
+			usleep(20000);
+			post(MRDP_GESTURE_PRESSURE, 3, 0, 0, 1, how, tap);
+			take(label("pressure"));
+		}
+	}
+}
+
+// ---- The Dock ----
+
+static int (*mainConnection)(void);
+
+static uint64_t active_space(void) {
+	uint64_t (*get)(int) = sky("SLSGetActiveSpace");
+	return get && mainConnection ? get(mainConnection()) : 0;
+}
+
+static NSArray<NSNumber *> *spaces(void) {
+	CFArrayRef (*copy)(int) = sky("SLSCopyManagedDisplaySpaces");
+	NSMutableArray *out = [NSMutableArray array];
+	if (!copy) return out;
+	for (NSDictionary *d in (NSArray *)CFBridgingRelease(copy(mainConnection())))
+		for (NSDictionary *s in d[@"Spaces"]) [out addObject:s[@"id64"] ?: s[@"ManagedSpaceID"] ?: @0];
+	return out;
+}
+
+static id ax(AXUIElementRef e, NSString *name) {
+	CFTypeRef v = NULL;
+	return AXUIElementCopyAttributeValue(e, (__bridge CFStringRef)name, &v) == kAXErrorSuccess ? CFBridgingRelease(v) : nil;
+}
+
+static AXUIElementRef dock(void) {
+	NSRunningApplication *d = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"].firstObject;
+	return AXUIElementCreateApplication(d.processIdentifier);
+}
+
+static id find(id e, NSString *identifier, int depth) {
+	if ([ax((__bridge AXUIElementRef)e, @"AXIdentifier") isEqual:identifier]) return e;
+	if (depth == 0) return nil;
+	for (id c in ax((__bridge AXUIElementRef)e, @"AXChildren")) {
+		id f = find(c, identifier, depth - 1);
+		if (f) return f;
+	}
+	return nil;
+}
+
+static NSString *state(void) {
+	NSMutableString *s = [NSMutableString stringWithFormat:@"space %llu;", active_space()];
+	id d = CFBridgingRelease(dock());
+	[s appendString:@" dock"];
+	for (id c in ax((__bridge AXUIElementRef)d, @"AXChildren")) {
+		id i = ax((__bridge AXUIElementRef)c, @"AXIdentifier");
+		if (!i) i = ax((__bridge AXUIElementRef)c, @"AXRole");
+		[s appendFormat:@" %@", i];
+		for (id k in ax((__bridge AXUIElementRef)c, @"AXChildren")) {
+			id j = ax((__bridge AXUIElementRef)k, @"AXIdentifier");
+			if (j) [s appendFormat:@"/%@", j];
+		}
+	}
+	[s appendString:@"; dock windows"];
+	for (NSDictionary *w in (NSArray *)CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
+		if ([w[(id)kCGWindowOwnerName] isEqual:@"Dock"])
+			[s appendFormat:@" %@:%@", w[(id)kCGWindowLayer], w[(id)kCGWindowName] ?: @""];
+		if ([w[(id)kCGWindowName] isEqual:@"gestureprobe"]) {
+			NSDictionary *b = w[(id)kCGWindowBounds];
+			[s appendFormat:@" (our window at %@,%@)", b[@"X"], b[@"Y"]];
+		}
+	}
+	[s appendFormat:@"; front %@", NSWorkspace.sharedWorkspace.frontmostApplication.localizedName];
+	return s;
+}
+
+static void key(CGKeyCode code, CGEventFlags flags) {
+	for (int down = 1; down >= 0; down--) {
+		CGEventRef e = CGEventCreateKeyboardEvent(g_source, code, down);
+		CGEventSetFlags(e, flags);
+		CGEventPost(kCGHIDEventTap, e);
+		CFRelease(e);
+		usleep(20000);
+	}
+}
+
+static void run(NSString *path, NSArray *args) {
+	NSTask *t = [NSTask new];
+	t.executableURL = [NSURL fileURLWithPath:path];
+	t.arguments = args;
+	[t launchAndReturnError:nil];
+	[t waitUntilExit];
+}
+
+static void mission(NSString *what) {
+	run(@"/System/Applications/Mission Control.app/Contents/MacOS/Mission Control", what ? @[ what ] : @[]);
+}
+
+static void swipe(uint8_t kind, double to, double velocity, int how, CGEventTapLocation tap) {
+	const BOOL up = kind == MRDP_GESTURE_DOCK_VERTICAL;
+	const int steps = 20;
+	post(kind, 1, to / steps, 0, 0, how, tap);
+	for (int i = 2; i <= steps; i++) {
+		usleep(8000);
+		post(kind, 2, to * i / steps, 0, 0, how, tap);
+	}
+	usleep(8000);
+	post(kind, 3, to, up ? 0 : velocity, up ? velocity : 0, how, tap);
+}
+
+static void system_gestures(void) {
+	printf("at rest: %s\nspaces %s\n", state().UTF8String, [spaces() componentsJoinedByString:@" "].UTF8String);
+	mission(nil);
+	usleep(1500000);
+	printf("Mission Control itself: %s\n", state().UTF8String);
+	for (int i = 0; i < 2; i++) {
+		id d = CFBridgingRelease(dock());
+		id add = find(d, @"mc.spaces.add", 6);
+		printf("add a space: %d\n", add ? AXUIElementPerformAction((__bridge AXUIElementRef)add, kAXPressAction) : -1);
+		usleep(1000000);
+	}
+	key(53, 0);
+	usleep(1200000);
+	printf("spaces %s, now %llu\n", [spaces() componentsJoinedByString:@" "].UTF8String, active_space());
+	mission(@"2");
+	usleep(1500000);
+	printf("App Expose itself: %s\n", state().UTF8String);
+	mission(@"2");
+	usleep(1200000);
+	mission(@"1");
+	usleep(1500000);
+	printf("Show Desktop itself: %s\n", state().UTF8String);
+	mission(@"1");
+	usleep(1200000);
+	const char *names[] = { "", "fields", "HID", "both" };
+	for (int how = 1; how <= 3; how++) {
+		for (int sign = 1; sign >= -1; sign -= 2) {
+			const uint64_t before = active_space();
+			swipe(MRDP_GESTURE_DOCK_SIDEWAYS, sign * 0.6, sign * 2, how, kCGHIDEventTap);
+			usleep(1500000);
+			printf("sideways %+d as %s: space %llu to %llu\n", sign, names[how], before, active_space());
+		}
+	}
+	for (int how = 1; how <= 3; how++) {
+		for (int sign = 1; sign >= -1; sign -= 2) {
+			swipe(MRDP_GESTURE_DOCK_VERTICAL, sign * 0.6, sign * 2, how, kCGHIDEventTap);
+			usleep(1500000);
+			printf("vertical %+d as %s: %s\n", sign, names[how], state().UTF8String);
+			key(53, 0);
+			usleep(1200000);
+		}
+	}
+	for (int how = 1; how <= 3; how++) {
+		for (int sign = 1; sign >= -1; sign -= 2) {
+			swipe(MRDP_GESTURE_DOCK_PINCH, sign * 0.6, sign * 2, how, kCGHIDEventTap);
+			usleep(1500000);
+			printf("pinch %+d as %s: %s\n", sign, names[how], state().UTF8String);
+			swipe(MRDP_GESTURE_DOCK_PINCH, -sign * 0.6, -sign * 2, how, kCGHIDEventTap);
+			usleep(1500000);
+			printf("  and back: %s\n", state().UTF8String);
+			key(53, 0);
+			usleep(1000000);
+			[NSApp performSelectorOnMainThread:@selector(activateIgnoringOtherApps:) withObject:@YES waitUntilDone:YES];
+		}
+	}
+}
+
+// ---- Taking them ----
+
+static atomic_int g_taken;
+static BOOL g_swallow;
+
+static CGEventRef tapped(CGEventTapProxy p, CGEventType type, CGEventRef e, void *c) {
+	if (type != 29 && type != 30 && type != 31) return e;
+	if (atomic_fetch_add(&g_taken, 1) < 3) {
+		CFTypeRef (*copyHID)(CGEventRef) = sky("SLEventCopyIOHIDEvent");
+		CFTypeRef h = copyHID ? copyHID(e) : NULL;
+		NSString *d = h ? CFBridgingRelease(CFCopyDescription(h)) : @"none";
+		d = [[d componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
+		printf("  tap sees type %u: 110=%lld 123=%lld 124=%.3f 129=%.3f 132=%lld HID %s\n", type, CGEventGetIntegerValueField(e, 110),
+		       CGEventGetIntegerValueField(e, 123), CGEventGetDoubleValueField(e, 124), CGEventGetDoubleValueField(e, 129),
+		       CGEventGetIntegerValueField(e, 132), d.UTF8String);
+		if (h) CFRelease(h);
+	}
+	return g_swallow ? NULL : e;
+}
+
+static void taps(void) {
+	const CGEventTapLocation places[] = { kCGHIDEventTap, kCGSessionEventTap, kCGAnnotatedSessionEventTap };
+	for (int i = 0; i < 3; i++) {
+		CFMachPortRef port = CGEventTapCreate(places[i], kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+		                                      (1ull << 29) | (1ull << 30) | (1ull << 31), tapped, NULL);
+		printf("tap at place %d: %s\n", i, port ? "made" : "refused");
+		if (!port) continue;
+		CFRunLoopSourceRef s = CFMachPortCreateRunLoopSource(NULL, port, 0);
+		CFRunLoopAddSource(CFRunLoopGetMain(), s, kCFRunLoopCommonModes);
+		for (int swallow = 0; swallow < 2; swallow++) {
+			g_swallow = swallow;
+			atomic_store(&g_taken, 0);
+			const uint64_t before = active_space();
+			const int first = [spaces() indexOfObject:@(before)] == 0 ? -1 : 1;
+			swipe(MRDP_GESTURE_DOCK_SIDEWAYS, first * 0.6, first * 2, 3, kCGHIDEventTap);
+			usleep(1500000);
+			printf("  swallow %d: %d events, space %llu to %llu\n", swallow, atomic_load(&g_taken), before, active_space());
+		}
+		CGEventTapEnable(port, false);
+		CFRunLoopRemoveSource(CFRunLoopGetMain(), s, kCFRunLoopCommonModes);
+		CFRelease(s);
+		CFRelease(port);
+	}
+}
+
+// ---- A virtual trackpad ----
+
+static int trackpad(void) {
+	void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+	CFTypeRef (*create)(CFAllocatorRef, CFDictionaryRef, IOOptionBits) = dlsym(iokit, "IOHIDUserDeviceCreateWithProperties");
+	void (*queue)(CFTypeRef, dispatch_queue_t) = dlsym(iokit, "IOHIDUserDeviceSetDispatchQueue");
+	void (*activate)(CFTypeRef) = dlsym(iokit, "IOHIDUserDeviceActivate");
+	typedef IOReturn (^get_block)(int type, uint32_t id, uint8_t *report, CFIndex *length);
+	typedef IOReturn (^set_block)(int type, uint32_t id, const uint8_t *report, CFIndex length);
+	void (*onGet)(CFTypeRef, get_block) = dlsym(iokit, "IOHIDUserDeviceRegisterGetReportBlock");
+	void (*onSet)(CFTypeRef, set_block) = dlsym(iokit, "IOHIDUserDeviceRegisterSetReportBlock");
+	static const uint8_t descriptor[] = {
+		0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x02, 0x05, 0x09, 0x19, 0x01, 0x29, 0x02, 0x15, 0x00, 0x25, 0x01, 0x95, 0x02,
+		0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x06, 0x81, 0x03, 0x05, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x16, 0x01, 0xF8, 0x26,
+		0xFF, 0x07, 0x09, 0x30, 0x09, 0x31, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06, 0xC0, 0xC0, 0x06, 0x00, 0xFF, 0x09, 0x0C, 0xA1,
+		0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x85, 0x44, 0x75, 0x08, 0x96, 0x6B, 0x05, 0x09, 0x0C, 0x81, 0x00, 0x85, 0x01, 0x95,
+		0x01, 0x09, 0x0C, 0xB1, 0x02, 0xC0
+	};
+	const int products[] = { 0x0265, 0x0324 };
+	for (int i = 0; i < 2; i++) {
+		NSDictionary *props = @{
+			@"ReportDescriptor" : [NSData dataWithBytes:descriptor length:sizeof descriptor],
+			@"VendorID" : @0x05AC,
+			@"ProductID" : @(products[i]),
+			@"Transport" : @"USB",
+			@"Manufacturer" : @"Apple Inc.",
+			@"Product" : @"Magic Trackpad",
+			@"PrimaryUsagePage" : @1,
+			@"PrimaryUsage" : @2,
+		};
+		CFTypeRef d = create ? create(NULL, (__bridge CFDictionaryRef)props, 0) : NULL;
+		printf("virtual trackpad %04x as user %d: %s\n", products[i], getuid(), d ? "made" : "refused");
+		if (!d) continue;
+		if (onGet) onGet(d, ^IOReturn(int type, uint32_t id, uint8_t *r, CFIndex *n) {
+			printf("  asked for report %u of kind %d, up to %ld bytes\n", id, type, (long)*n);
+			return kIOReturnUnsupported;
+		});
+		if (onSet) onSet(d, ^IOReturn(int type, uint32_t id, const uint8_t *r, CFIndex n) {
+			printf("  was sent report %u of kind %d, %ld bytes, first %02x %02x\n", id, type, (long)n, n > 0 ? r[0] : 0, n > 1 ? r[1] : 0);
+			return kIOReturnSuccess;
+		});
+		if (queue && activate) {
+			queue(d, dispatch_queue_create("trackpad", NULL));
+			activate(d);
+		}
+		sleep(3);
+		run(@"/bin/sh", @[ @"-c", @"ioreg -w0 -r -c AppleUserHIDDevice -c IOHIDUserDevice | grep -E '\\+-o' | cut -c1-140" ]);
+		run(@"/bin/sh", @[ @"-c", @"ioreg -w0 -r -n 'Magic Trackpad' | grep -E '\\+-o' | cut -c1-140" ]);
+		void *mt = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_LAZY);
+		CFArrayRef (*list)(void) = mt ? dlsym(mt, "MTDeviceCreateList") : NULL;
+		NSArray *all = list ? CFBridgingRelease(list()) : nil;
+		printf("  multitouch devices macOS has now: %lu\n", (unsigned long)all.count);
+		fflush(stdout);
+		CFRelease(d);
+	}
+	return 0;
+}
+
+int main(int argc, char **argv) {
+	@autoreleasepool {
+		setvbuf(stdout, NULL, _IOLBF, 0);
+		NSString *mode = argc > 1 ? @(argv[1]) : @"";
+		mainConnection = sky("SLSMainConnectionID");
+		g_source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+		g_seen = [NSMutableArray array];
+		if ([mode isEqual:@"decode"]) return decode();
+		if ([mode isEqual:@"trackpad"]) return trackpad();
+		printf("accessibility %d, post %d, listen %d, page swipes by scrolling %d\n", AXIsProcessTrusted(), CGPreflightPostEventAccess(),
+		       CGPreflightListenEventAccess(), NSEvent.isSwipeTrackingFromScrollEventsEnabled);
+		NSWindow *w = window();
+		[NSThread detachNewThreadWithBlock:^{
+			sleep(2);
+			if ([mode isEqual:@"app"]) app();
+			else if ([mode isEqual:@"system"]) system_gestures();
+			else if ([mode isEqual:@"tap"]) taps();
+			(void)w;
+			exit(0);
+		}];
+		[NSApp run];
+	}
+	return 0;
+}
