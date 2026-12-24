@@ -259,6 +259,45 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 
 // ---- A session ----
 
+static BOOL front_process(pid_t* out)
+{
+	typedef OSStatus (*front_fn)(ProcessSerialNumber*);
+	typedef OSStatus (*pid_fn)(const ProcessSerialNumber*, pid_t*);
+	static front_fn front;
+	static pid_fn pidOf;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		front = dlsym(RTLD_DEFAULT, "GetFrontProcess");
+		pidOf = dlsym(RTLD_DEFAULT, "GetProcessPID");
+	});
+	ProcessSerialNumber psn = { 0 };
+	return front && pidOf && front(&psn) == noErr && pidOf(&psn, out) == noErr;
+}
+
+static NSInteger drag_count(void)
+{
+	return [NSPasteboard pasteboardWithName:NSPasteboardNameDrag].changeCount;
+}
+
+static BOOL dragging_window(void)
+{
+	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+	for (NSDictionary* w in list)
+		if ([w[(__bridge NSString*)kCGWindowLayer] intValue] == kCGDraggingWindowLevel)
+			return YES;
+	return NO;
+}
+
+static uint32_t top_window(pid_t pid)
+{
+	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(
+	    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+	for (NSDictionary* w in list)
+		if ([w[(__bridge NSString*)kCGWindowOwnerPID] intValue] == pid && [w[(__bridge NSString*)kCGWindowLayer] intValue] == 0)
+			return [w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue];
+	return 0;
+}
+
 @implementation MRDPRemoteApps
 {
 	mrdp_remoteapps_options _options;
@@ -1402,21 +1441,6 @@ static uint32_t window_under(CGPoint p)
 	return number;
 }
 
-static BOOL front_process(pid_t* out)
-{
-	typedef OSStatus (*front_fn)(ProcessSerialNumber*);
-	typedef OSStatus (*pid_fn)(const ProcessSerialNumber*, pid_t*);
-	static front_fn front;
-	static pid_fn pidOf;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		front = dlsym(RTLD_DEFAULT, "GetFrontProcess");
-		pidOf = dlsym(RTLD_DEFAULT, "GetProcessPID");
-	});
-	ProcessSerialNumber psn = { 0 };
-	return front && pidOf && front(&psn) == noErr && pidOf(&psn, out) == noErr;
-}
-
 static BOOL bring_front(pid_t pid, uint32_t window)
 {
 	typedef OSStatus (*psn_fn)(pid_t, ProcessSerialNumber*);
@@ -1656,30 +1680,6 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 // macOS runs a drag and drop session by its own pointer and button, so one
 // that begins in an app ends at once when only the app was told of the press.
 // It is then made again with the pointer, which goes back afterwards.
-
-static NSInteger drag_count(void)
-{
-	return [NSPasteboard pasteboardWithName:NSPasteboardNameDrag].changeCount;
-}
-
-static BOOL dragging_window(void)
-{
-	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
-	for (NSDictionary* w in list)
-		if ([w[(__bridge NSString*)kCGWindowLayer] intValue] == kCGDraggingWindowLevel)
-			return YES;
-	return NO;
-}
-
-static uint32_t top_window(pid_t pid)
-{
-	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(
-	    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-	for (NSDictionary* w in list)
-		if ([w[(__bridge NSString*)kCGWindowOwnerPID] intValue] == pid && [w[(__bridge NSString*)kCGWindowLayer] intValue] == 0)
-			return [w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue];
-	return 0;
-}
 
 - (void)borrow:(uint32_t)number at:(CGPoint)p
 {
