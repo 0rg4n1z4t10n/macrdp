@@ -1,0 +1,635 @@
+// What input sent to one app does, and what it leaves alone.
+//
+//   inputprobe ways|states|parts|keys|latency DIR
+//   inputprobe browser BUNDLE-IDENTIFIER DIR
+//
+// DIR has the logs and layouts of target.swift ("target" and "front", which is
+// the app somebody at this Mac is using) or of a browser showing page.html.
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#include <dlfcn.h>
+#include <math.h>
+
+static void *sky(const char *name) {
+	static void *lib;
+	if (!lib) lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+	void *s = lib ? dlsym(lib, name) : NULL;
+	return s ?: dlsym(RTLD_DEFAULT, name);
+}
+
+typedef enum { HID, SESSION, ANNOTATED, PID, SKY } route;
+typedef enum { NO_PLACE, GLOBAL, LOCAL } place;
+static const char *const routes[] = { "HID tap", "session tap", "annotated tap", "CGEventPostToPid", "SLEventPostToPid" };
+static const char *const places[] = { "no window location", "global window location", "local window location" };
+
+static route g_route = SKY;
+static place g_place = LOCAL;
+static BOOL g_fields = YES;
+static int64_t g_subtype = 0;
+static CGEventSourceRef g_source;
+static NSString *g_dir;
+
+// ---- The two apps ----
+
+@interface App : NSObject
+@property NSString *name;
+@property NSDictionary *layout;
+@property pid_t pid;
+@property uint32_t window;
+@property unsigned long long read;
+@end
+@implementation App
+@end
+static App *g_target, *g_front;
+
+static CGRect frame_of(uint32_t window) {
+	NSArray *l = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, window));
+	CGRect r = CGRectZero;
+	if (l.count) CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)l[0][(__bridge NSString *)kCGWindowBounds], &r);
+	return r;
+}
+
+static App *load(NSString *name) {
+	App *a = [App new];
+	a.name = name;
+	NSString *path = [g_dir stringByAppendingPathComponent:[name stringByAppendingString:@".json"]];
+	for (int i = 0; i < 200 && !a.layout; i++) {
+		NSData *d = [NSData dataWithContentsOfFile:path];
+		if (d) a.layout = [NSJSONSerialization JSONObjectWithData:d options:0 error:NULL];
+		if (!a.layout) usleep(100000);
+	}
+	if (!a.layout) { printf("no layout of %s\n", name.UTF8String); exit(1); }
+	a.pid = [a.layout[@"pid"] intValue];
+	a.window = [a.layout[@"window"] unsignedIntValue];
+	return a;
+}
+
+static NSArray<NSString *> *fresh(App *a, BOOL withTimes) {
+	NSFileHandle *f = [NSFileHandle fileHandleForReadingAtPath:[g_dir stringByAppendingPathComponent:[a.name stringByAppendingString:@".log"]]];
+	[f seekToFileOffset:a.read];
+	NSData *d = [f readDataToEndOfFile];
+	a.read += d.length;
+	[f closeFile];
+	NSMutableArray *out = [NSMutableArray array];
+	for (NSString *line in [[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] componentsSeparatedByString:@"\n"]) {
+		if (!line.length) continue;
+		const NSRange space = [line rangeOfString:@" "];
+		[out addObject:withTimes ? line : [line substringFromIndex:space.location + 1]];
+	}
+	return out;
+}
+
+// The lines without the raw events, and with runs of the same kind shortened.
+static NSString *brief(NSArray<NSString *> *lines, BOOL events) {
+	NSMutableArray *out = [NSMutableArray array];
+	NSString *kind = nil, *last = nil;
+	int run = 0;
+	for (NSString *l in [lines arrayByAddingObject:@""]) {
+		if (!events && [l hasPrefix:@"event "]) continue;
+		NSArray *w = [l componentsSeparatedByString:@" "];
+		NSString *k = [l hasPrefix:@"event"] ? [NSString stringWithFormat:@"%@%@", w[0], w[2]] : w[0];
+		if ([k isEqual:kind]) { run++; last = l; continue; }
+		if (run) [out addObject:[NSString stringWithFormat:@"..+%d %@", run, last]];
+		run = 0;
+		kind = k;
+		if (l.length) [out addObject:[l stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]];
+	}
+	return out.count ? [out componentsJoinedByString:@" | "] : @"NOTHING";
+}
+
+static CGPoint centre(App *a, NSString *part) {
+	NSArray *r = a.layout[part];
+	return CGPointMake([r[0] doubleValue] + [r[2] doubleValue] / 2, [r[1] doubleValue] + [r[3] doubleValue] / 2);
+}
+
+// ---- State of this Mac ----
+
+static CGPoint pointer(void) {
+	CGEventRef e = CGEventCreate(NULL);
+	const CGPoint p = CGEventGetLocation(e);
+	CFRelease(e);
+	return p;
+}
+
+static OSStatus psn_of(pid_t pid, ProcessSerialNumber *psn) {
+	OSStatus (*get)(pid_t, ProcessSerialNumber *) = sky("GetProcessForPID");
+	return get(pid, psn);
+}
+
+static pid_t front_pid(void) {
+	OSStatus (*get)(ProcessSerialNumber *) = sky("_SLPSGetFrontProcess");
+	OSStatus (*pidOf)(const ProcessSerialNumber *, pid_t *) = sky("GetProcessPID");
+	ProcessSerialNumber psn = { 0 };
+	pid_t pid = 0;
+	if (get && pidOf && get(&psn) == noErr) pidOf(&psn, &pid);
+	return pid;
+}
+
+static pid_t key_pid(void) {
+	OSStatus (*get)(ProcessSerialNumber *, uint32_t *) = sky("SLPSGetKeyFocusProcess");
+	OSStatus (*pidOf)(const ProcessSerialNumber *, pid_t *) = sky("GetProcessPID");
+	ProcessSerialNumber psn = { 0 };
+	uint32_t c = 0;
+	pid_t pid = 0;
+	if (get && pidOf && get(&psn, &c) == noErr) pidOf(&psn, &pid);
+	return pid;
+}
+
+static NSArray<NSNumber *> *order(void) {
+	NSArray *l = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+	NSMutableArray *out = [NSMutableArray array];
+	for (NSDictionary *w in l) {
+		const pid_t pid = [w[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+		if ((pid == g_target.pid || pid == g_front.pid) && [w[(__bridge NSString *)kCGWindowLayer] intValue] == 0)
+			[out addObject:w[(__bridge NSString *)kCGWindowNumber]];
+	}
+	return out;
+}
+
+static NSArray<NSDictionary *> *raised_windows(pid_t pid) {
+	NSArray *l = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+	NSMutableArray *out = [NSMutableArray array];
+	for (NSDictionary *w in l) {
+		const int layer = [w[(__bridge NSString *)kCGWindowLayer] intValue];
+		if ([w[(__bridge NSString *)kCGWindowOwnerPID] intValue] == pid && layer > 25 && layer < 1000) [out addObject:w];
+	}
+	return out;
+}
+
+// ---- Events ----
+
+static void set(CGEventRef e, uint32_t field, int64_t value) {
+	static void (*f)(CGEventRef, uint32_t, int64_t);
+	if (!f) f = sky("SLEventSetIntegerValueField");
+	f(e, field, value);
+}
+
+static void deliver(CGEventRef e, App *a, uint32_t window, CGPoint local, BOOL mouse) {
+	static void (*skyPost)(pid_t, CGEventRef);
+	static void (*setPlace)(CGEventRef, CGPoint);
+	if (!skyPost) {
+		skyPost = sky("SLEventPostToPid");
+		setPlace = sky("CGEventSetWindowLocation");
+	}
+	if (mouse && g_route != HID && g_fields) {
+		set(e, 40, a.pid);
+		set(e, 51, window);
+		set(e, 91, window);
+		set(e, 92, window);
+	}
+	if (mouse && g_route != HID && g_place != NO_PLACE) setPlace(e, g_place == LOCAL ? local : CGEventGetLocation(e));
+	switch (g_route) {
+		case HID: CGEventPost(kCGHIDEventTap, e); break;
+		case SESSION: CGEventPost(kCGSessionEventTap, e); break;
+		case ANNOTATED: CGEventPost(kCGAnnotatedSessionEventTap, e); break;
+		case PID: CGEventPostToPid(a.pid, e); break;
+		case SKY: skyPost(a.pid, e); break;
+	}
+}
+
+static int64_t g_group = 1000, g_number = 100;
+
+static uint64_t mouse_in(App *a, uint32_t window, CGEventType type, CGPoint local, int button, int clicks) {
+	const CGRect f = frame_of(window);
+	const CGPoint at = CGPointMake(f.origin.x + local.x, f.origin.y + local.y);
+	CGEventRef e = CGEventCreateMouseEvent(g_source, type, at, (CGMouseButton)button);
+	CGEventSetFlags(e, 0);
+	const BOOL down = type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown;
+	if (down) g_group++, g_number++;
+	if (type != kCGEventMouseMoved) {
+		CGEventSetIntegerValueField(e, kCGMouseEventClickState, clicks);
+		CGEventSetIntegerValueField(e, kCGMouseEventNumber, g_number);
+		CGEventSetDoubleValueField(e, kCGMouseEventPressure, type == kCGEventLeftMouseUp ? 0 : 1);
+	}
+	CGEventSetIntegerValueField(e, kCGMouseEventSubtype, g_subtype);
+	if (g_route != HID) set(e, 58, g_group);
+	const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	deliver(e, a, window, local, YES);
+	CFRelease(e);
+	return now;
+}
+
+static void move(App *a, CGPoint p) { mouse_in(a, a.window, kCGEventMouseMoved, p, 0, 0); usleep(20000); }
+
+static void press(App *a, uint32_t window, CGPoint p, int button, int count) {
+	static const CGEventType downs[] = { kCGEventLeftMouseDown, kCGEventRightMouseDown, kCGEventOtherMouseDown };
+	static const CGEventType ups[] = { kCGEventLeftMouseUp, kCGEventRightMouseUp, kCGEventOtherMouseUp };
+	for (int i = 1; i <= count; i++) {
+		mouse_in(a, window, downs[button], p, button, i);
+		usleep(30000);
+		mouse_in(a, window, ups[button], p, button, i);
+		usleep(40000);
+	}
+}
+
+static void drag(App *a, CGPoint from, CGPoint to) {
+	mouse_in(a, a.window, kCGEventLeftMouseDown, from, 0, 1);
+	usleep(30000);
+	for (int i = 1; i <= 10; i++) {
+		mouse_in(a, a.window, kCGEventLeftMouseDragged, CGPointMake(from.x + (to.x - from.x) * i / 10, from.y + (to.y - from.y) * i / 10), 0, 1);
+		usleep(16000);
+	}
+	mouse_in(a, a.window, kCGEventLeftMouseUp, to, 0, 1);
+}
+
+static uint64_t wheel(App *a, CGPoint local, int dy, int phase, int momentum) {
+	const CGRect f = frame_of(a.window);
+	CGEventRef e = CGEventCreateScrollWheelEvent(g_source, kCGScrollEventUnitPixel, 2, dy, 0);
+	CGEventSetIntegerValueField(e, kCGScrollWheelEventIsContinuous, 1);
+	CGEventSetIntegerValueField(e, kCGScrollWheelEventScrollPhase, phase);
+	CGEventSetIntegerValueField(e, kCGScrollWheelEventMomentumPhase, momentum);
+	CGEventSetIntegerValueField(e, kCGScrollWheelEventPointDeltaAxis1, dy);
+	CGEventSetDoubleValueField(e, kCGScrollWheelEventFixedPtDeltaAxis1, dy / 10.0);
+	CGEventSetLocation(e, CGPointMake(f.origin.x + local.x, f.origin.y + local.y));
+	const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	deliver(e, a, a.window, local, YES);
+	CFRelease(e);
+	return now;
+}
+
+static void scroll(App *a, CGPoint p) {
+	wheel(a, p, -2, kCGScrollPhaseBegan, 0);
+	for (int i = 0; i < 6; i++) usleep(16000), wheel(a, p, -10, kCGScrollPhaseChanged, 0);
+	wheel(a, p, 0, kCGScrollPhaseEnded, 0);
+	usleep(16000);
+	wheel(a, p, -8, 0, kCGMomentumScrollPhaseBegin);
+	for (int i = 0; i < 4; i++) usleep(16000), wheel(a, p, -6, 0, kCGMomentumScrollPhaseContinue);
+	wheel(a, p, 0, 0, kCGMomentumScrollPhaseEnd);
+}
+
+static void key(App *a, CGKeyCode code, CGEventFlags flags) {
+	for (int down = 1; down >= 0; down--) {
+		CGEventRef e = CGEventCreateKeyboardEvent(g_source, code, down);
+		CGEventSetFlags(e, flags);
+		deliver(e, a, a.window, CGPointZero, NO);
+		CFRelease(e);
+		usleep(8000);
+	}
+}
+
+static void text(App *a, NSString *s) {
+	UniChar u[20];
+	[s getCharacters:u range:NSMakeRange(0, s.length)];
+	for (int down = 1; down >= 0; down--) {
+		CGEventRef e = CGEventCreateKeyboardEvent(g_source, 0, down);
+		CGEventKeyboardSetUnicodeString(e, s.length, u);
+		deliver(e, a, a.window, CGPointZero, NO);
+		CFRelease(e);
+	}
+}
+
+static void hid(void (^block)(void)) {
+	const route kept = g_route;
+	g_route = HID;
+	block();
+	g_route = kept;
+}
+
+// The records by which the window server tells an app that it is active (0x0d)
+// and that a window is key (1, 2), to one app alone.
+static void record(App *a, uint32_t window, int kind, int sub) {
+	OSStatus (*post)(ProcessSerialNumber *, uint8_t *) = sky("SLPSPostEventRecordTo");
+	ProcessSerialNumber psn;
+	uint8_t r[0xf8] = { 0 };
+	if (psn_of(a.pid, &psn) != noErr) return;
+	r[0x04] = 0xf8;
+	r[0x08] = (uint8_t)kind;
+	if (kind == 0x0d) r[0x8a] = (uint8_t)sub;
+	else {
+		r[0x3a] = 0x10;
+		memset(r + 0x20, 0xff, 0x10);
+	}
+	memcpy(r + 0x3c, &window, 4);
+	const OSStatus s = post(&psn, r);
+	if (s) printf("  (record %d: %d)\n", kind, (int)s);
+}
+
+static void activate(App *a) {
+	record(a, a.window, 0x0d, 1);
+	usleep(20000);
+	record(a, a.window, 1, 0);
+	record(a, a.window, 2, 0);
+}
+
+// ---- One trial: does the app in use stay as it is? ----
+
+static CGPoint g_rest;
+static NSArray *g_orderBefore;
+
+static void rest(void) {
+	const CGRect f = frame_of(g_front.window);
+	const CGPoint in = centre(g_front, @"field");
+	g_rest = CGPointMake(f.origin.x + in.x, f.origin.y + in.y);
+	const CGPoint now = pointer();
+	if (front_pid() != g_front.pid || key_pid() != g_front.pid || hypot(now.x - g_rest.x, now.y - g_rest.y) > 1) {
+		hid(^{
+			press(g_front, g_front.window, in, 0, 1);
+		});
+		usleep(500000);
+	}
+	g_orderBefore = order();
+	fresh(g_target, NO);
+	fresh(g_front, NO);
+}
+
+static void result(const char *what, BOOL events) {
+	usleep(350000);
+	NSMutableArray *harm = [NSMutableArray array];
+	const CGPoint p = pointer();
+	if (hypot(p.x - g_rest.x, p.y - g_rest.y) > 1) [harm addObject:[NSString stringWithFormat:@"POINTER at %.0f,%.0f", p.x, p.y]];
+	if (front_pid() != g_front.pid) [harm addObject:front_pid() == g_target.pid ? @"FRONT is the target" : @"FRONT is another"];
+	if (key_pid() != g_front.pid) [harm addObject:[NSString stringWithFormat:@"KEYS go to %@", key_pid() == g_target.pid ? @"the target" : @(key_pid())]];
+	if (![order() isEqual:g_orderBefore]) [harm addObject:@"ORDER changed"];
+	NSString *front = brief(fresh(g_front, NO), YES);
+	if (![front isEqual:@"NOTHING"]) [harm addObject:[@"the app in use saw " stringByAppendingString:front]];
+	printf("%s: %s%s%s\n", what, brief(fresh(g_target, NO), events).UTF8String, harm.count ? "\n      ** " : "",
+	       [harm componentsJoinedByString:@"; "].UTF8String);
+	fflush(stdout);
+}
+
+static void trial(const char *what, void (^block)(void)) {
+	rest();
+	block();
+	result(what, NO);
+}
+
+// ---- Modes ----
+
+static void ways(void) {
+	const CGPoint p = centre(g_target, @"always");
+	for (route r = SESSION; r <= SKY; r++) {
+		for (int fields = 0; fields <= 1; fields++) {
+			for (place w = NO_PLACE; w <= LOCAL; w++) {
+				if (!fields && w == GLOBAL) continue;
+				g_route = r;
+				g_fields = fields;
+				g_place = w;
+				rest();
+				move(g_target, p);
+				press(g_target, g_target.window, p, 0, 1);
+				wheel(g_target, p, -5, 0, 0);
+				result([NSString stringWithFormat:@"%s, %s, %s", routes[r], fields ? "fields" : "no fields", places[w]].UTF8String, YES);
+			}
+		}
+	}
+	g_route = SKY;
+	g_fields = YES;
+	g_place = LOCAL;
+	rest();
+	hid(^{
+		move(g_target, p);
+		press(g_target, g_target.window, p, 0, 1);
+		wheel(g_target, p, -5, 0, 0);
+	});
+	result("HID tap", YES);
+}
+
+static void states(void) {
+	void (^typed)(const char *) = ^(const char *when) {
+		hid(^{
+			key(g_front, 7, 0);
+		});
+		result([NSString stringWithFormat:@"  x typed at this Mac %s", when].UTF8String, NO);
+	};
+	trial("told active", ^{
+		record(g_target, g_target.window, 0x0d, 1);
+	});
+	typed("then");
+	trial("told key", ^{
+		record(g_target, g_target.window, 1, 0);
+		record(g_target, g_target.window, 2, 0);
+	});
+	typed("then");
+	trial("told inactive", ^{
+		record(g_target, g_target.window, 0x0d, 2);
+	});
+	typed("then");
+	trial("told key alone, while inactive", ^{
+		record(g_target, g_target.window, 1, 0);
+		record(g_target, g_target.window, 2, 0);
+	});
+	trial("told both", ^{
+		activate(g_target);
+	});
+	trial("told inactive again", ^{
+		record(g_target, g_target.window, 0x0d, 2);
+	});
+}
+
+static void menu_trial(const char *what, void (^open)(void), int item) {
+	rest();
+	open();
+	usleep(400000);
+	NSArray<NSDictionary *> *w = raised_windows(g_target.pid);
+	result([NSString stringWithFormat:@"%s (menu windows %lu)", what, (unsigned long)w.count].UTF8String, NO);
+	if (!w.count) return;
+	const uint32_t menu = [w[0][(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+	const CGPoint at = CGPointMake(40, 5 + 22 * item + 11);
+	g_orderBefore = order();
+	mouse_in(g_target, menu, kCGEventMouseMoved, at, 0, 0);
+	usleep(200000);
+	result("  a move over an item", YES);
+	press(g_target, menu, at, 0, 1);
+	usleep(200000);
+	result("  a click on it", YES);
+	printf("  menu windows left: %lu\n", (unsigned long)raised_windows(g_target.pid).count);
+	if (raised_windows(g_target.pid).count) {
+		key(g_target, 53, 0);
+		result("  Escape", NO);
+	}
+	if (raised_windows(g_target.pid).count) {
+		hid(^{
+			key(g_target, 53, 0);
+		});
+		result("  Escape by the HID tap", NO);
+	}
+}
+
+static void parts(void) {
+	App *t = g_target;
+	const CGPoint sui = CGPointMake([t.layout[@"sui"][0] doubleValue], [t.layout[@"sui"][1] doubleValue]);
+	const CGPoint txt = CGPointMake([t.layout[@"text"][0] doubleValue], [t.layout[@"text"][1] doubleValue]);
+	const CGPoint always = centre(t, @"always"), whenkey = centre(t, @"whenkey");
+	for (int active = 0; active <= 1; active++) {
+		printf("==== the target %s\n", active ? "told that it is active and key" : "left inactive");
+		rest();
+		if (active) activate(t);
+		else record(t, t.window, 0x0d, 2);
+		result("to begin", NO);
+		trial("move over 'always'", ^{ for (int i = 0; i < 4; i++) move(t, CGPointMake(always.x + i * 5, always.y)); });
+		trial("move over 'whenkey'", ^{ for (int i = 0; i < 4; i++) move(t, CGPointMake(whenkey.x + i * 5, whenkey.y)); });
+		trial("move over SwiftUI's", ^{ for (int i = 0; i < 4; i++) move(t, CGPointMake(sui.x + 130 + i * 5, sui.y + 12)); });
+		trial("click button", ^{ press(t, t.window, centre(t, @"button"), 0, 1); });
+		trial("right click", ^{ press(t, t.window, always, 1, 1); });
+		trial("middle click", ^{ press(t, t.window, always, 2, 1); });
+		trial("drag", ^{ drag(t, CGPointMake(always.x - 40, always.y), always); });
+		trial("slider", ^{ drag(t, CGPointMake([t.layout[@"slider"][0] doubleValue] + 12, centre(t, @"slider").y), centre(t, @"slider")); });
+		trial("click in text", ^{ press(t, t.window, CGPointMake(txt.x + 30, txt.y + 40), 0, 1); });
+		trial("double click in text", ^{ press(t, t.window, CGPointMake(txt.x + 60, txt.y + 40), 0, 2); });
+		trial("select by dragging", ^{ drag(t, CGPointMake(txt.x + 20, txt.y + 20), CGPointMake(txt.x + 120, txt.y + 80)); });
+		trial("scroll text", ^{ scroll(t, centre(t, @"text")); });
+		trial("scroll 'always'", ^{ scroll(t, always); });
+		trial("SwiftUI button", ^{ press(t, t.window, CGPointMake(sui.x + 40, sui.y + 12), 0, 1); });
+		trial("SwiftUI drag", ^{ drag(t, CGPointMake(sui.x + 125, sui.y + 12), CGPointMake(sui.x + 175, sui.y + 12)); });
+		trial("SwiftUI scroll", ^{ scroll(t, CGPointMake(sui.x + 60, sui.y + 90)); });
+		trial("SwiftUI text field", ^{
+			press(t, t.window, CGPointMake(sui.x + 60, sui.y + 42), 0, 1);
+			usleep(100000);
+			key(t, 0, 0);
+		});
+		trial("click field and type a", ^{
+			press(t, t.window, centre(t, @"field"), 0, 1);
+			usleep(100000);
+			key(t, 0, 0);
+		});
+		menu_trial("pop-up menu", ^{ press(t, t.window, centre(t, @"popup"), 0, 1); }, 2);
+		menu_trial("context menu", ^{ press(t, t.window, centre(t, @"menued"), 1, 1); }, 2);
+		menu_trial("SwiftUI context menu", ^{ press(t, t.window, CGPointMake(sui.x + 220, sui.y + 12), 1, 1); }, 0);
+		trial("drag and drop", ^{
+			drag(t, centre(t, @"source"), centre(t, @"drop"));
+			usleep(800000);
+		});
+	}
+	record(t, t.window, 0x0d, 2);
+}
+
+static void keys(void) {
+	App *t = g_target;
+	for (int active = 0; active <= 1; active++) {
+		for (route r = PID; r <= SKY; r++) {
+			printf("==== keys by %s, the target %s\n", routes[r], active ? "told that it is active and key" : "inactive");
+			g_route = r;
+			rest();
+			if (active) activate(t);
+			else record(t, t.window, 0x0d, 2);
+			press(t, t.window, centre(t, @"field"), 0, 1);
+			result("click in the field", NO);
+			trial("a, shift b", ^{ key(t, 0, 0); key(t, 11, kCGEventFlagMaskShift); });
+			trial("option-e, e", ^{ key(t, 14, kCGEventFlagMaskAlternate); key(t, 14, 0); });
+			trial("text", ^{ text(t, @"h\u00e9llo"); });
+			trial("left, z", ^{ key(t, 123, kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn); key(t, 6, 0); });
+			trial("command-a, w", ^{ key(t, 0, kCGEventFlagMaskCommand); key(t, 13, 0); });
+			trial("command-j (a menu's)", ^{ key(t, 38, kCGEventFlagMaskCommand); });
+			trial("backspace, tab", ^{ key(t, 51, 0); key(t, 48, 0); });
+		}
+	}
+	record(t, t.window, 0x0d, 2);
+}
+
+static void times(const char *what, NSMutableArray<NSNumber *> *d) {
+	[d sortUsingSelector:@selector(compare:)];
+	if (d.count) printf("%-40s %3lu came, ms: p50 %.2f p95 %.2f max %.2f\n", what, (unsigned long)d.count, d[d.count / 2].doubleValue, d[d.count * 95 / 100].doubleValue, d.lastObject.doubleValue);
+	else printf("%-40s none came\n", what);
+	fflush(stdout);
+}
+
+static void latency(void) {
+	App *t = g_target;
+	const CGPoint p = centre(t, @"always");
+	static const route tried[] = { HID, PID, SKY };
+	for (int round = 0; round < 2; round++) {
+		for (int i = 0; i < 3; i++) {
+			g_route = tried[i];
+			for (int kind = 0; kind < 2; kind++) {
+				rest();
+				if (g_route == HID) press(t, t.window, p, 0, 1);
+				usleep(300000);
+				fresh(t, NO);
+				NSMutableArray<NSNumber *> *sent = [NSMutableArray array];
+				for (int n = 0; n < 60; n++) {
+					[sent addObject:@(kind ? wheel(t, p, -3, 0, 0) : mouse_in(t, t.window, n % 2 ? kCGEventLeftMouseUp : kCGEventLeftMouseDown, p, 0, 1))];
+					usleep(16000);
+				}
+				usleep(300000);
+				NSMutableArray *d = [NSMutableArray array];
+				NSUInteger at = 0;
+				for (NSString *line in fresh(t, YES)) {
+					NSArray *w = [line componentsSeparatedByString:@" "];
+					if (kind ? ![w[1] isEqual:@"always.scroll"] : !([w[1] isEqual:@"always.down"] || [w[1] isEqual:@"always.up"])) continue;
+					if (at < sent.count) [d addObject:@(([w[0] longLongValue] - sent[at++].longLongValue) / 1e6)];
+				}
+				times([NSString stringWithFormat:@"%s, %s", routes[g_route], kind ? "scrolls" : "clicks"].UTF8String, d);
+			}
+		}
+	}
+}
+
+// ---- Browsers ----
+
+static uint32_t main_window(pid_t pid) {
+	NSArray *l = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+	for (NSDictionary *w in l) {
+		CGRect r;
+		CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r);
+		if ([w[(__bridge NSString *)kCGWindowOwnerPID] intValue] == pid && [w[(__bridge NSString *)kCGWindowLayer] intValue] == 0 && r.size.height > 300)
+			return [w[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+	}
+	return 0;
+}
+
+static void browser(NSString *bundle) {
+	g_target = load(@"page");
+	NSRunningApplication *app = [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].firstObject;
+	g_target.pid = app.processIdentifier;
+	g_target.window = main_window(g_target.pid);
+	const CGRect f = frame_of(g_target.window);
+	const double y = f.size.height - [g_target.layout[@"inner"][1] doubleValue];
+	printf("%s: pid %d window %u %gx%g at %g,%g; the page begins at %g\n", bundle.UTF8String, g_target.pid, g_target.window, f.size.width, f.size.height, f.origin.x, f.origin.y, y);
+	NSMutableDictionary *l = [g_target.layout mutableCopy];
+	for (NSString *k in @[ @"pad", @"text", @"in", @"scroll", @"drag", @"drop", @"sel", @"link" ])
+		l[k] = @[ l[k][0], @([l[k][1] doubleValue] + y), l[k][2], l[k][3] ];
+	g_target.layout = l;
+	App *t = g_target;
+	const CGPoint txt = CGPointMake([l[@"text"][0] doubleValue], [l[@"text"][1] doubleValue]);
+	const CGPoint pad = centre(t, @"pad");
+	for (int active = 0; active <= 1; active++) {
+		printf("==== %s %s\n", bundle.UTF8String, active ? "told that it is active and key" : "left inactive");
+		rest();
+		if (active) activate(t);
+		else record(t, t.window, 0x0d, 2);
+		result("to begin", NO);
+		trial("move over the pad and the link", ^{
+			for (int i = 0; i < 4; i++) move(t, CGPointMake(pad.x + 5 * i, pad.y));
+			move(t, centre(t, @"link"));
+		});
+		trial("click", ^{ press(t, t.window, pad, 0, 1); });
+		trial("move, then click", ^{ move(t, pad); press(t, t.window, pad, 0, 1); });
+		trial("double click a word", ^{ press(t, t.window, CGPointMake(txt.x + 70, txt.y + 12), 0, 2); });
+		trial("select by dragging", ^{ drag(t, CGPointMake(txt.x + 5, txt.y + 12), CGPointMake(txt.x + 160, txt.y + 36)); });
+		trial("right click", ^{ press(t, t.window, pad, 1, 1); });
+		trial("middle click", ^{ press(t, t.window, pad, 2, 1); });
+		trial("scroll the page", ^{ scroll(t, CGPointMake(txt.x + 300, txt.y + 60)); });
+		trial("scroll inside", ^{ scroll(t, CGPointMake(centre(t, @"scroll").x, centre(t, @"scroll").y - 60)); });
+		trial("scroll back", ^{ for (int i = 0; i < 6; i++) wheel(t, CGPointMake(txt.x + 300, txt.y + 60), 100, 0, 0), usleep(30000); usleep(300000); });
+		trial("click the field, type a b", ^{
+			press(t, t.window, centre(t, @"in"), 0, 1);
+			usleep(150000);
+			key(t, 0, 0);
+			key(t, 11, 0);
+		});
+		trial("command-a", ^{ key(t, 0, kCGEventFlagMaskCommand); });
+		trial("drag and drop", ^{ drag(t, centre(t, @"drag"), centre(t, @"drop")); usleep(800000); });
+		menu_trial("a list", ^{ press(t, t.window, centre(t, @"sel"), 0, 1); }, 1);
+	}
+	record(t, t.window, 0x0d, 2);
+}
+
+int main(int argc, char **argv) {
+	@autoreleasepool {
+		if (argc < 3) return 2;
+		NSString *mode = @(argv[1]);
+		g_dir = @(argv[argc - 1]);
+		g_source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+		CGEventSourceSetLocalEventsSuppressionInterval(g_source, 0);
+		g_front = load(@"front");
+		if (![mode isEqual:@"browser"]) g_target = load(@"target");
+		printf("trusted %d, target pid %d, front pid %d\n", AXIsProcessTrusted(), g_target.pid, g_front.pid);
+		if ([mode isEqual:@"ways"]) ways();
+		else if ([mode isEqual:@"states"]) states();
+		else if ([mode isEqual:@"parts"]) parts();
+		else if ([mode isEqual:@"keys"]) keys();
+		else if ([mode isEqual:@"latency"]) latency();
+		else if ([mode isEqual:@"browser"]) browser(@(argv[2]));
+	}
+	return 0;
+}
