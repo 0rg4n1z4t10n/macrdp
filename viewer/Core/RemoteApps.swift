@@ -31,6 +31,7 @@ extension Msg {
     static let windowFront: UInt8 = 103
     static let clipboardChanged: UInt8 = 104
     static let sound: UInt8 = 105
+    static let windowStill: UInt8 = 106
 }
 
 public struct RemoteWindowFlags: OptionSet, Sendable {
@@ -314,6 +315,8 @@ public final class RemoteAppSession {
             video(r.u32()).format(r)
         case Msg.windowMask:
             video(r.u32()).mask(r)
+        case Msg.windowStill:
+            video(r.u32()).still(r)
         case Msg.windowPicture:
             video(r.u32()).picture(r, receivedNs: uptimeNs())
         case Msg.windowDrag:
@@ -423,12 +426,14 @@ public final class RemoteAppSession {
 
         private static func image(_ packed: Data, _ w: Int, _ h: Int, compressed: Bool) -> CGImage? {
             guard let alpha = compressed ? unpackLZFSE(packed, size: w * h) : packed, alpha.count == w * h,
-                  let provider = CGDataProvider(data: alpha as CFData) else { return nil }
-            // Alpha alone: what a layer's mask reads.
-            return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: w,
-                           space: CGColorSpaceCreateDeviceGray(),
-                           bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.alphaOnly.rawValue),
-                           provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+                  let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue),
+                  let to = c.data else { return nil }
+            let stride = c.bytesPerRow
+            alpha.withUnsafeBytes { from in
+                for y in 0..<h { memcpy(to + y * stride, from.baseAddress! + y * w, w) }
+            }
+            return c.makeImage()
         }
 
         func picture(_ reader: MessageReader, receivedNs: UInt64) {
@@ -450,6 +455,43 @@ public final class RemoteAppSession {
                 self.needKeyframe = false
                 self.visible[number] = (w, h)
                 self.decoder.decode(payload, info: info)
+            }
+        }
+
+        /// A window's first picture, sent as it is.
+        func still(_ reader: MessageReader) {
+            var r = reader
+            let w = Int(r.u16()), h = Int(r.u16())
+            let captured = r.u64()
+            let kind = r.u8()
+            let packed = Data(r.rest())
+            guard !r.bad, w > 0, h > 0 else { return }
+            queue.async {
+                guard let session = self.session, let pixels = kind == 1 ? unpackLZFSE(packed, size: w * h * 4) : packed,
+                      pixels.count == w * h * 4 else { return }
+                var made: CVPixelBuffer?
+                CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA,
+                                    [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &made)
+                guard let image = made else { return }
+                CVPixelBufferLockBaseAddress(image, [])
+                if let base = CVPixelBufferGetBaseAddress(image) {
+                    let stride = CVPixelBufferGetBytesPerRow(image)
+                    pixels.withUnsafeBytes { from in
+                        for y in 0..<h { memcpy(base + y * stride, from.baseAddress! + y * w * 4, w * 4) }
+                    }
+                    // The mask has the transparency.
+                    for y in 0..<h {
+                        let row = (base + y * stride).assumingMemoryBound(to: UInt32.self)
+                        for x in 0..<w { row[x] |= 0xff00_0000 }
+                    }
+                }
+                CVPixelBufferUnlockBaseAddress(image, [])
+                let p = RemoteWindowPicture(window: self.id, image: image, width: w, height: h, maskChanged: self.maskChanged,
+                                            mask: self.newMask, refresh: true,
+                                            capturedNs: session.clock.valid ? session.clock.toLocal(captured) : 0,
+                                            decodedNs: uptimeNs(), encodeUs: 0, decodeUs: 0)
+                self.maskChanged = false
+                session.onPicture?(p)
             }
         }
 

@@ -175,9 +175,11 @@ static double display_scale(CGDirectDisplayID d)
 // window opened, closed, moved, resized or reordered.
 static os_unfair_lock g_watchLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableDictionary<NSNumber*, void (^)(void)>* g_watchers;
+static atomic_bool g_noted; // macOS 26 sends none
 
 static void window_note(uint32_t type, void* data, size_t length, void* context, int connection)
 {
+	atomic_store(&g_noted, true);
 	os_unfair_lock_lock(&g_watchLock);
 	NSArray* blocks = g_watchers.allValues;
 	os_unfair_lock_unlock(&g_watchLock);
@@ -267,11 +269,14 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	NSRunningApplication* _running;
 	NSMutableDictionary<NSNumber*, MRDPRemoteWindow*>* _windows;
 	uint32_t _front;
+	uint64_t _lookedNs;
 	uint32_t _lastMain; // the window a menu or sheet that opens belongs to
 	BOOL _hidden;
 	dispatch_source_t _timer;
 	NSNumber* _watch;
 	atomic_bool _refreshing;
+	atomic_ullong _busyUntilNs; // something was done to the app: its windows may change
+	BOOL _quick;
 	MRDPVirtualDisplay* _display;
 	MRDPAppAudio* _sound;
 	CGSize _viewerScreen;
@@ -338,6 +343,9 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 
 - (BOOL)handle:(uint8_t)type reader:(reader*)r
 {
+	if (type == MSG_KEY || type == MSG_WINDOW_FOCUS || type == MSG_WINDOW_SIZE || type == MSG_WINDOW_ACTION ||
+	    type == MSG_WINDOW_BUTTON)
+		[self stir];
 	switch (type)
 	{
 		case MSG_APP_OPEN:
@@ -586,6 +594,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 		_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _queue);
 		dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
 		dispatch_source_set_event_handler(_timer, ^{
+			[weak pace];
 			[weak refresh];
 		});
 		dispatch_resume(_timer);
@@ -632,6 +641,25 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 }
 
 // ---- Which windows there are ----
+
+// Any thread: something was sent to the app.
+- (void)stir
+{
+	if (!atomic_load(&g_noted))
+		atomic_store(&_busyUntilNs, mrdp_now_ns() + 700000000ull);
+}
+
+// Queue. Without notes from WindowServer, looks more often while the app is used.
+- (void)pace
+{
+	const BOOL quick = mrdp_now_ns() < atomic_load(&_busyUntilNs);
+	if (!_timer || quick == _quick)
+		return;
+	_quick = quick;
+	const uint64_t ms = quick ? 12 : 50;
+	dispatch_source_set_timer(_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ms * NSEC_PER_MSEC)), ms * NSEC_PER_MSEC,
+	                          ms * NSEC_PER_MSEC / 10);
+}
 
 // Any thread: look again soon, once however many notes come.
 - (void)soon
@@ -681,6 +709,41 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	w.checkedNs = mrdp_now_ns();
 }
 
+// The badge that macOS puts over the title-bar buttons of a window that is
+// captured is a window too, though the captured one's picture has it.
+static NSArray* without_badges(NSArray* list, pid_t pid)
+{
+	NSMutableArray* out = [NSMutableArray array];
+	NSMutableArray<NSValue*>* frames = [NSMutableArray array];
+	for (NSDictionary* info in list)
+	{
+		if ([info[(__bridge NSString*)kCGWindowOwnerPID] intValue] != pid)
+			continue;
+		CGRect r = CGRectZero;
+		CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(__bridge NSString*)kCGWindowBounds], &r);
+		[out addObject:info];
+		[frames addObject:[NSValue valueWithRect:NSRectFromCGRect(r)]];
+	}
+	NSMutableIndexSet* badges = [NSMutableIndexSet indexSet];
+	for (NSUInteger i = 0; i < frames.count; i++)
+	{
+		const NSRect b = frames[i].rectValue;
+		if (b.size.height < 16 || b.size.height > 24 || b.size.width < 44 || b.size.width > 80)
+			continue;
+		for (NSUInteger j = 0; j < frames.count; j++)
+		{
+			const NSRect w = frames[j].rectValue;
+			const double dx = b.origin.x - w.origin.x, dy = b.origin.y - w.origin.y;
+			if (i != j && w.size.width > 100 && dx >= 4 && dx <= 24 && dy >= 2 && dy <= 24 &&
+			    [out[i][(__bridge NSString*)kCGWindowLayer] isEqual:out[j][(__bridge NSString*)kCGWindowLayer]] &&
+			    [out[i][(__bridge NSString*)kCGWindowName] isEqual:@"Window"])
+				[badges addIndex:i];
+		}
+	}
+	[out removeObjectsAtIndexes:badges];
+	return out;
+}
+
 // Queue.
 - (void)refresh
 {
@@ -708,6 +771,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	NSMutableSet<NSNumber*>* seen = [NSMutableSet set];
 	NSMutableArray<MRDPRemoteWindow*>* opened = [NSMutableArray array];
 	NSMutableArray<MRDPRemoteWindow*>* order = [NSMutableArray array]; // front to back
+	list = without_badges(list, _pid);
 	for (NSDictionary* info in list)
 	{
 		if ([info[(__bridge NSString*)kCGWindowOwnerPID] intValue] != _pid)
@@ -747,9 +811,13 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	BOOL look = NO;
 	for (MRDPRemoteWindow* w in order)
 		// An app can take a moment to tell accessibility about a new window.
-		look = look || (!w.ax && w.layer < 100 && (!w.looked || now - w.openedNs < 1500000000ull));
+		look = look || (!w.ax && w.layer < 100 &&
+		                (!w.looked || now - w.openedNs < 1500000000ull || now - _lookedNs > 1000000000ull));
 	if (look)
+	{
+		_lookedNs = now;
 		[self findElements];
+	}
 
 	id focused = ax_value((__bridge AXUIElementRef)_app, kAXFocusedWindowAttribute);
 	const uint32_t front = focused ? ax_window_number((__bridge AXUIElementRef)focused) : 0;
@@ -953,6 +1021,10 @@ static BOOL on_a_space(uint32_t number)
 	NSData* now = [self describe:w flags:w.flags];
 	if (![now isEqualToData:w.told])
 	{
+		if (!w.told)
+			MRDP_DBG("%s: window %u '%s' %gx%g at %g,%g layer %d%s", _name.UTF8String, w.number, w.title.UTF8String,
+			         w.frame.size.width, w.frame.size.height, w.frame.origin.x, w.frame.origin.y, w.layer,
+			         w.kind == KIND_ATTACHED ? ", attached" : "");
 		w.told = now;
 		const BOOL ours = mrdp_now_ns() - w.askedNs < 600000000ull;
 		[self tell:ours ? [self describe:w flags:w.flags | WINDOW_OUR_DOING] : now];
@@ -1522,7 +1594,7 @@ static void app_icon(NSDictionary* args, MRDPAppsReply reply)
 	const NSInteger side = MIN(MAX([args[@"size"] isKindOfClass:NSNumber.class] ? [args[@"size"] integerValue] : 128, 16), 1024);
 	if (!path)
 		return reply(NO, @"Give the app's path.", nil, nil);
-	dispatch_async(dispatch_get_main_queue(), ^{
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
 		NSImage* icon = [NSWorkspace.sharedWorkspace iconForFile:path];
 		NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
 		                                                                pixelsWide:side

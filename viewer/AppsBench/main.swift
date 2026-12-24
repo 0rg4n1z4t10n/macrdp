@@ -214,7 +214,10 @@ func printImage(_ name: String, _ w: Seen, side: Int = 420) {
     let r = CGRect(x: 0, y: 0, width: ow, height: oh)
     out.setFillColor(CGColor(red: 1, green: 0.4, blue: 0.7, alpha: 1))
     out.fill(r)
-    if let m = w.mask { out.clip(to: r, mask: m) }
+    if let m = w.mask, let d = m.dataProvider?.data, let p = CGDataProvider(data: d),
+       let grey = CGImage(width: m.width, height: m.height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: m.bytesPerRow,
+                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [], provider: p, decode: nil, shouldInterpolate: true,
+                          intent: .defaultIntent) { out.clip(to: r, mask: grey) }
     out.draw(src, in: r)
     guard let result = out.makeImage(), let png = NSBitmapImageRep(cgImage: result).representation(using: .png, properties: [:]) else { return }
     print("IMAGE \(name) \(w.width)x\(w.height) \(png.base64EncodedString())")

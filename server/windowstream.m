@@ -10,6 +10,7 @@
 #include <compression.h>
 #include <dlfcn.h>
 #include <math.h>
+#include <objc/message.h>
 #include <stdatomic.h>
 
 #include "encoder.h"
@@ -22,7 +23,11 @@ enum
 	MSG_WINDOW_FORMAT = 99,
 	MSG_WINDOW_PICTURE = 100,
 	MSG_WINDOW_MASK = 101,
+	MSG_WINDOW_STILL = 106,
 };
+
+// The largest first picture sent as it is, pixels.
+#define STILL_MAX 3000000
 
 // The encoder's picture is a multiple of this on each side, and at least
 // CANVAS_MIN: a window being resized then rarely needs a new encoder.
@@ -101,6 +106,7 @@ static int canvas_side(int pixels)
 	int _width, _height; // the window, pixels
 	double _scale;
 	BOOL _live; // ScreenCaptureKit has delivered a picture
+	BOOL _sentStill;
 
 	MRDPViewerEncoder* _encoder;
 	CVPixelBufferPoolRef _pool;
@@ -233,7 +239,7 @@ static int canvas_side(int pixels)
 			{
 				CGContextDrawImage(c, CGRectMake(0, 0, w, h), image);
 				CGContextRelease(c);
-				[self finish:canvas width:w height:h];
+				[self finish:canvas width:w height:h still:!_sentStill && w * h <= STILL_MAX];
 			}
 			else
 				CVPixelBufferUnlockBaseAddress(canvas, 0);
@@ -288,6 +294,11 @@ static int canvas_side(int pixels)
 	NSError* error = nil;
 	if (![stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:_queue error:&error])
 		return [self retry:error.localizedDescription];
+	// To replayd a stream with an output is a window being shared, and the
+	// window's title-bar buttons then make way for a sharing badge.
+	SEL outputs = NSSelectorFromString(@"setClientOutputType:");
+	if ([stream respondsToSelector:outputs])
+		((void (*)(id, SEL, NSUInteger))objc_msgSend)(stream, outputs, 0);
 	_stream = stream;
 	const size_t w = _streamWidth, h = _streamHeight;
 	_starting = YES;
@@ -356,7 +367,7 @@ static int canvas_side(int pixels)
 	CVPixelBufferUnlockBaseAddress(frame, kCVPixelBufferLock_ReadOnly);
 	_live = YES;
 	_startsLeft = 5;
-	[self finish:canvas width:w height:h];
+	[self finish:canvas width:w height:h still:NO];
 	CVPixelBufferRelease(canvas);
 }
 
@@ -490,8 +501,9 @@ static void own_colours(uint8_t* row, int w)
 }
 
 // Queue. The canvas is locked and holds the window at its top left; this
-// fills the rest, reads its transparency and passes it on.
-- (void)finish:(CVPixelBufferRef)canvas width:(int)w height:(int)h
+// fills the rest, reads its transparency and passes it on. As a still it also
+// goes out at once, not as video, whose encoder and decoder take long to start.
+- (void)finish:(CVPixelBufferRef)canvas width:(int)w height:(int)h still:(BOOL)still
 {
 	uint8_t* base = CVPixelBufferGetBaseAddress(canvas);
 	const size_t stride = CVPixelBufferGetBytesPerRow(canvas);
@@ -500,6 +512,14 @@ static void own_colours(uint8_t* row, int w)
 	shot.width = w;
 	shot.height = h;
 	shot.mask = [self maskFrom:base stride:stride width:w height:h];
+	if (still)
+	{
+		_sentStill = YES;
+		if (shot.mask)
+			_send(shot.mask);
+		shot.mask = nil;
+		[self sendStill:base stride:stride width:w height:h];
+	}
 	// Its last column and row go on to the edge: a change of colour right at
 	// the window's edge would blur into it.
 	for (int y = 0; y < h && cw > w; y++)
@@ -522,6 +542,25 @@ static void own_colours(uint8_t* row, int w)
 	_pendingShot = shot;
 	_pendingNs = mrdp_now_ns();
 	[self pump];
+}
+
+// Queue.
+- (void)sendStill:(const uint8_t*)base stride:(size_t)stride width:(int)w height:(int)h
+{
+	const size_t row = (size_t)w * 4, size = row * (size_t)h;
+	NSMutableData* pixels = [NSMutableData dataWithLength:size];
+	for (int y = 0; y < h; y++)
+		memcpy((uint8_t*)pixels.mutableBytes + (size_t)y * row, base + (size_t)y * stride, row);
+	NSMutableData* packed = [NSMutableData dataWithLength:size + 4096];
+	const size_t n = compression_encode_buffer(packed.mutableBytes, packed.length, pixels.bytes, size, NULL, COMPRESSION_LZFSE);
+	NSMutableData* m = message(MSG_WINDOW_STILL);
+	put32(m, _window);
+	put16(m, (uint16_t)w);
+	put16(m, (uint16_t)h);
+	put64(m, mrdp_now_ns());
+	put8(m, n ? 1 : 2);
+	[m appendBytes:n ? packed.bytes : pixels.bytes length:n ? n : size];
+	_send(finish(m));
 }
 
 // ---- Encoding ----

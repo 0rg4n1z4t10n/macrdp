@@ -98,7 +98,13 @@ let pid = local.processIdentifier
 var w: Window?
 check(wait(15) { w = windows(of: pid).first { $0.layer == 0 && $0.title == "Test Window 1" }; return w != nil },
       "its window is here: \(windows(of: pid).map { "\($0.title) \($0.frame) layer \($0.layer)" })")
-guard let first = w else { exit(1) }
+guard let first = w else {
+    for a in NSWorkspace.shared.runningApplications where a.bundleIdentifier == "io.github.t0rr3sp3dr0.macrdp.wintest" {
+        print("there: \(a.processIdentifier) hidden \(a.isHidden) \(windows(of: a.processIdentifier).map { "\($0.title) \($0.frame) layer \($0.layer)" })")
+    }
+    picture("nothing", CGDisplayBounds(CGMainDisplayID()), side: 700)
+    exit(1)
+}
 pause(1.5)
 let remote = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "io.github.t0rr3sp3dr0.macrdp.wintest" }
 let remotePid = remote?.processIdentifier ?? 0
