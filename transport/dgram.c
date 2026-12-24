@@ -22,6 +22,7 @@ enum
 	MAX_WAITING = 128 << 20,
 	MAX_AHEAD = 1 << 16, // messages of a stream past the next one
 	BULK = 256 << 10,
+	KEPT = 2 << 20,
 };
 
 enum
@@ -69,6 +70,17 @@ typedef struct message
 	int references;
 	bool unlinked;
 } message;
+
+// A message that went by TCP. If UDP comes back first, it goes that way too,
+// so that what follows it does not have to wait for TCP.
+typedef struct kept
+{
+	struct kept* next;
+	uint64_t ns;
+	uint32_t stream, number, barrier;
+	size_t n;
+	uint8_t data[];
+} kept;
 
 typedef struct
 {
@@ -156,6 +168,8 @@ struct dg
 	uint64_t firstFlying; // no older one is under way
 	message *head, *tail;
 	streams out;
+	kept *keptFirst, *keptLast;
+	size_t keptBytes;
 	uint64_t flyingBytes;
 	int flyingCount;
 	uint32_t burst;
@@ -179,6 +193,7 @@ struct dg
 	double lossRate, parityLoss;
 	int tried, triedLost;
 	double slowedFor, usualLoss;
+	int queuedFor;
 	uint64_t slowedNs, packetNs; // packetNs: when the last datagram went
 	int resolved, resolvedLost;
 	int lostRun;
@@ -330,24 +345,41 @@ static int parity_rows(const dg* d, int need, bool single)
 	return rows < need / 2 + 1 ? rows : need / 2 + 1;
 }
 
-static void by_tcp(dg* d, uint32_t id, uint32_t number, uint32_t barrier, const uint8_t* data, size_t n)
+static void trim_kept(dg* d, uint64_t now, size_t room)
+{
+	while (d->keptFirst && (d->keptBytes > room || now - d->keptFirst->ns > 3000 * MS))
+	{
+		kept* k = d->keptFirst;
+		d->keptFirst = k->next;
+		if (!k->next)
+			d->keptLast = NULL;
+		d->keptBytes -= k->n;
+		free(k);
+	}
+}
+
+static void by_tcp(dg* d, uint32_t id, uint32_t number, uint32_t barrier, const uint8_t* data, size_t n, bool bulk, uint64_t now)
 {
 	d->stats.messagesByTcp++;
+	if (!bulk && n < KEPT)
+	{
+		trim_kept(d, now, KEPT - n);
+		kept* k = malloc(sizeof(kept) + n);
+		*k = (kept){ NULL, now, id, number, barrier, n };
+		memcpy(k->data, data, n);
+		if (d->keptLast)
+			d->keptLast->next = k;
+		else
+			d->keptFirst = k;
+		d->keptLast = k;
+		d->keptBytes += n;
+	}
 	d->cb.tcp(d->cb.context, id, number, barrier, data, n);
 }
 
-void dg_send(dg* d, uint32_t id, const uint8_t* data, size_t n, bool bulk, uint64_t now)
+// Returns false if it has too many pieces.
+static bool enqueue(dg* d, uint32_t id, uint32_t number, uint32_t barrier, const uint8_t* data, size_t n, uint64_t now)
 {
-	if (!n || n > MAX_MESSAGE)
-		return;
-	const uint32_t barrier = id == DG_CONTROL ? 0 : find_stream(&d->out, DG_CONTROL)->next;
-	const uint32_t number = find_stream(&d->out, id)->next++;
-	d->stats.messages++;
-	if (!d->confirmed || d->down || (bulk && n > BULK))
-	{
-		by_tcp(d, id, number, barrier, data, n);
-		return;
-	}
 	if (!d->flyingCount && !d->head)
 		d->lastProgressNs = now;
 	message* m = calloc(1, sizeof(message));
@@ -375,9 +407,8 @@ void dg_send(dg* d, uint32_t id, const uint8_t* data, size_t n, bool bulk, uint6
 	}
 	if (m->total > 65535)
 	{
-		by_tcp(d, id, number, barrier, data, n);
 		free_message(m);
-		return;
+		return false;
 	}
 	m->state = calloc((size_t)m->total, 1);
 	m->block = calloc((size_t)m->blocks, sizeof(block));
@@ -394,6 +425,31 @@ void dg_send(dg* d, uint32_t id, const uint8_t* data, size_t n, bool bulk, uint6
 	else
 		d->head = m;
 	d->tail = m;
+	return true;
+}
+
+void dg_send(dg* d, uint32_t id, const uint8_t* data, size_t n, bool bulk, uint64_t now)
+{
+	if (!n || n > MAX_MESSAGE)
+		return;
+	const uint32_t barrier = id == DG_CONTROL ? 0 : find_stream(&d->out, DG_CONTROL)->next;
+	const uint32_t number = find_stream(&d->out, id)->next++;
+	bulk = bulk && n > BULK;
+	d->stats.messages++;
+	if (!d->confirmed || d->down || bulk || !enqueue(d, id, number, barrier, data, n, now))
+		by_tcp(d, id, number, barrier, data, n, bulk, now);
+}
+
+static void became_usable(dg* d, uint64_t now)
+{
+	d->confirmed = true;
+	d->down = false;
+	d->lastProgressNs = now;
+	d->timeouts = 0;
+	trim_kept(d, now, KEPT);
+	for (const kept* k = d->keptFirst; k; k = k->next)
+		enqueue(d, k->stream, k->number, k->barrier, k->data, k->n, now);
+	trim_kept(d, now, 0);
 }
 
 // Puts lost pieces in line again where what has arrived and what is under way
@@ -708,7 +764,11 @@ static void judge(dg* d, bool whole)
 	d->queueUs = queue;
 	if (in > d->fastest)
 		d->fastest = in;
-	if (queue > tooLong)
+	// Once can be this Mac or the other one being busy.
+	d->queuedFor = queue > tooLong ? d->queuedFor + 1 : 0;
+	if (d->queuedFor == 1)
+		return;
+	if (d->queuedFor)
 	{
 		d->rate = fmin(d->rate, fmax(in < 0.8 * out ? in * 0.95 : d->rate * 0.92, d->rate * 0.6));
 		d->fastest = fmin(d->fastest, fmax(in, d->rate));
@@ -859,7 +919,7 @@ static void trim_packets(dg* d, uint64_t now)
 		if (p->state == 1)
 			break;
 		// A lost one stays a while: its acknowledgement may only be late.
-		if (p->state == 3 && now - p->sentNs < 500 * MS)
+		if (p->state == 3 && (int64_t)(now - p->sentNs) < (int64_t)(500 * MS))
 			break;
 		forget_packet(p);
 		d->firstPacket++;
@@ -964,7 +1024,8 @@ static void got_ack(dg* d, const uint8_t* p, int count, uint64_t now)
 		d->lastProgressNs = now;
 		d->timeouts = 0;
 		d->probes = 0;
-		d->down = false;
+		if (d->down)
+			became_usable(d, now);
 	}
 	find_lost(d, now);
 	trim_packets(d, now);
@@ -1235,14 +1296,6 @@ static bool same_address(const void* a, size_t an, const void* b, size_t bn)
 	return an == bn && !memcmp(a, b, an);
 }
 
-static void became_usable(dg* d, uint64_t now)
-{
-	d->confirmed = true;
-	d->down = false;
-	d->lastProgressNs = now;
-	d->timeouts = 0;
-}
-
 bool dg_receive(dg* d, const void* address, size_t addressSize, const uint8_t* in, size_t n, uint64_t now)
 {
 	if (dg_connection(in, n) != d->connection || n > DG_MAX_DATAGRAM || addressSize > DG_MAX_ADDRESS)
@@ -1319,7 +1372,8 @@ bool dg_receive(dg* d, const void* address, size_t addressSize, const uint8_t* i
 					d->addressSize = addressSize;
 					if (size >= DG_MIN_DATAGRAM && size <= DG_MAX_DATAGRAM && size > d->datagramSize)
 						d->datagramSize = (uint32_t)size;
-					became_usable(d, now);
+					if (!d->confirmed || d->down)
+						became_usable(d, now);
 					wantsAck = true;
 					d->ackAt = 0;
 				}
@@ -1353,14 +1407,14 @@ bool dg_receive(dg* d, const void* address, size_t addressSize, const uint8_t* i
 
 // ---- Time ----
 
-static void give_up(dg* d)
+static void give_up(dg* d, uint64_t now)
 {
 	d->down = true;
 	d->heard = false;
 	while (d->head)
 	{
 		message* m = d->head;
-		by_tcp(d, m->stream, m->number, m->barrier, m->data, m->n);
+		by_tcp(d, m->stream, m->number, m->barrier, m->data, m->n, false, now);
 		unlink_message(d, m);
 	}
 }
@@ -1419,7 +1473,7 @@ uint64_t dg_poll(dg* d, uint64_t now)
 		next = sooner(next, due);
 		if (!d->down && now - d->lastProgressNs > 500 * MS && d->timeouts > 4)
 		{
-			give_up(d);
+			give_up(d, now);
 			d->probeAt = now;
 			d->helloAt = now;
 			d->hellos = 0;
@@ -1472,13 +1526,18 @@ uint64_t dg_poll(dg* d, uint64_t now)
 		{
 			d->burst++;
 			d->idle = false;
+			if (d->paceNs < now)
+				d->paceNs = now;
 		}
+		// A thread that woke late makes up for it.
+		else if (d->paceNs + 5 * MS < now)
+			d->paceNs = now - 5 * MS;
 		any = build(d, now, false, false);
 		if (any)
 		{
 			d->probes--;
 			const uint64_t cost = (uint64_t)(1e9 * packet_at(d, d->nextPacket - 1)->bytes / d->rate);
-			d->paceNs = (d->paceNs > now ? d->paceNs : now) + cost;
+			d->paceNs += cost;
 		}
 	}
 	if (stuck && d->probes > 0 && !d->flyingCount)
@@ -1540,6 +1599,7 @@ void dg_free(dg* d)
 		forget_packet(packet_at(d, i));
 	while (d->head)
 		unlink_message(d, d->head);
+	trim_kept(d, d->keptLast ? d->keptLast->ns : 0, 0);
 	while (d->waiting)
 	{
 		incoming* next = d->waiting->next;

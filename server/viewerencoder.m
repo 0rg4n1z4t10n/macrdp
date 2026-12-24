@@ -32,6 +32,7 @@ const char* mrdp_codec_name(int codec)
 	VTPixelTransferSessionRef _transfer;
 	CVPixelBufferPoolRef _pool;
 	OSType _inputFormat;
+	int _kbps, _current;
 }
 
 - (instancetype)initWithCodec:(int)codec
@@ -45,6 +46,7 @@ const char* mrdp_codec_name(int codec)
 	_codec = codec;
 	_width = width;
 	_height = height;
+	_kbps = _current = kbps;
 	const CMVideoCodecType type = codec == CODEC_H264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC;
 	_inputFormat = codec == CODEC_HEVC444 ? kCVPixelFormatType_444YpCbCr8BiPlanarFullRange
 	                                      : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
@@ -113,6 +115,18 @@ const char* mrdp_codec_name(int codec)
 	}
 	VTCompressionSessionPrepareToEncodeFrames(_session);
 	return self;
+}
+
+- (void)limitKbps:(int)limit
+{
+	const int kbps = limit > 0 ? MAX(MIN(limit, _kbps), 1000) : _kbps;
+	// Small changes are not worth unsettling the encoder's rate control.
+	if (!_session || (abs(kbps - _current) < _current / 8 && kbps != _kbps) || kbps == _current)
+		return;
+	_current = kbps;
+	VTSessionSetProperty(_session, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef) @(kbps * 1000));
+	VTSessionSetProperty(_session, kVTCompressionPropertyKey_DataRateLimits,
+	                     (__bridge CFTypeRef)(@[ @(kbps * 1000 / 8 * 4), @1 ]));
 }
 
 - (void)dealloc

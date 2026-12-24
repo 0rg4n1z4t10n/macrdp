@@ -15,7 +15,7 @@ typedef struct
 	double burstEvery, burstMs, burstLoss;
 	double gapEvery, gapMs;        // nothing gets through
 	double reorder, duplicate, corrupt;
-	bool blocked;
+	bool blocked, noUDP;
 	uint32_t largest;
 } net;
 
@@ -28,6 +28,7 @@ static const net g_nets[] = {
 	{ .name = "gaps", .mbps = 300, .delayMs = 1.5, .queueKB = 512, .gapEvery = 1.6, .gapMs = 100 },
 	{ .name = "jitter", .mbps = 300, .delayMs = 1, .queueKB = 512, .loss = 0.002, .jitterMs = 10 },
 	{ .name = "narrow", .mbps = 30, .delayMs = 5, .queueKB = 100, .loss = 0.001 },
+	{ .name = "noudp", .mbps = 1000, .delayMs = 0.5, .queueKB = 512, .noUDP = true },
 	{ .name = "shallow", .mbps = 100, .delayMs = 1, .queueKB = 30 },
 };
 #define NETS (int)(sizeof(g_nets) / sizeof(*g_nets))

@@ -63,7 +63,8 @@ void dg_send(dg* d, uint32_t stream, const uint8_t* message, size_t n, bool bulk
 
 // The connection number of a datagram, or 0 if it is not one of ours.
 uint32_t dg_connection(const uint8_t* datagram, size_t n);
-// Returns whether it was genuine.
+// nowNs may be when it arrived rather than when it was read. Returns whether it
+// was genuine.
 bool dg_receive(dg* d, const void* address, size_t addressSize, const uint8_t* datagram, size_t n, uint64_t nowNs);
 void dg_receive_tcp(dg* d, uint32_t stream, uint32_t number, uint32_t barrier, const uint8_t* message, size_t n);
 

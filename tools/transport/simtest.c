@@ -1,7 +1,8 @@
 // macrdp: tests of transport/ over a made-up network on a made-up clock.
 //
 //   simtest [seed]        everything: contents, order, networks, falling back
-//   simtest bench         pictures and input over each network, as linkbench
+//   simtest bench [seconds [Mbit/s [busy]]]
+//                         pictures and input over each network, as linkbench
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +64,7 @@ typedef struct side
 	dg* d;
 	way* out;
 	uint8_t address[8];
+	uint64_t busyUntil;
 	void (*got)(struct side*, uint32_t stream, uint32_t barrier, uint8_t* p, size_t n);
 	void* user;
 } side;
@@ -113,7 +115,7 @@ static void output(void* c, const void* address, size_t addressSize, const uint8
 	const double wire = (n + 28) * 8 / (w->n.mbps * 1e6) * 1e9;
 	if (w->freeAt < g_now)
 		w->freeAt = g_now;
-	if (net_loses(&w->n, g_now, unit()) || n > w->n.largest ||
+	if (w->n.noUDP || net_loses(&w->n, g_now, unit()) || n > w->n.largest ||
 	    (w->freeAt - g_now) / 1e9 * w->n.mbps * 1e6 / 8 > w->n.queueKB * 1000)
 	{
 		w->dropped++;
@@ -166,6 +168,7 @@ typedef struct
 	way there, back; // there: from macrdp to the viewer
 	side host, viewer;
 	uint64_t hostAt, viewerAt;
+	bool busy; // both threads are now and then late, by up to 15 ms
 } world;
 
 static void world_new(world* w, net there, net back)
@@ -213,7 +216,7 @@ static void land(way* v, side* to, const uint8_t* from)
 		if (f->tcp)
 			dg_receive_tcp(to->d, f->stream, f->number, f->barrier, f->data, f->n);
 		else if (dg_connection(f->data, f->n) == 77)
-			dg_receive(to->d, from, 8, f->data, f->n, g_now);
+			dg_receive(to->d, from, 8, f->data, f->n, f->at);
 		free(f);
 	}
 }
@@ -222,25 +225,38 @@ static void land(way* v, side* to, const uint8_t* from)
 static void step(world* w, uint64_t until)
 {
 	uint64_t at = until;
-	if (w->there.head && w->there.head->at < at)
-		at = w->there.head->at;
-	if (w->back.head && w->back.head->at < at)
-		at = w->back.head->at;
-	if (w->hostAt < at)
-		at = w->hostAt;
-	if (w->viewerAt < at)
-		at = w->viewerAt;
-	// Threads wake a little late.
+	const uint64_t hostFrom = w->host.busyUntil, viewerFrom = w->viewer.busyUntil;
+#define SOONER(t, from) \
+	do \
+	{ \
+		const uint64_t x = (t) > (from) ? (t) : (from); \
+		if (x < at) \
+			at = x; \
+	} while (0)
+	if (w->there.head)
+		SOONER(w->there.head->at, viewerFrom);
+	if (w->back.head)
+		SOONER(w->back.head->at, hostFrom);
+	SOONER(w->hostAt, hostFrom);
+	SOONER(w->viewerAt, viewerFrom);
 	if (at > g_now)
 		g_now = at;
-	land(&w->there, &w->viewer, w->host.address);
-	land(&w->back, &w->host, w->viewer.address);
-	w->hostAt = dg_poll(w->host.d, g_now);
-	w->viewerAt = dg_poll(w->viewer.d, g_now);
+	if (g_now >= viewerFrom)
+	{
+		land(&w->there, &w->viewer, w->host.address);
+		w->viewerAt = dg_poll(w->viewer.d, g_now);
+	}
+	if (g_now >= hostFrom)
+	{
+		land(&w->back, &w->host, w->viewer.address);
+		w->hostAt = dg_poll(w->host.d, g_now);
+	}
 	if (w->hostAt <= g_now)
 		w->hostAt = g_now + 1000;
 	if (w->viewerAt <= g_now)
 		w->viewerAt = g_now + 1000;
+	if (w->busy && rnd() % 100 == 0)
+		(rnd() % 2 ? &w->host : &w->viewer)->busyUntil = g_now + rnd() % (15 * MS);
 }
 
 // ---- Pieces and parity ----
@@ -558,10 +574,11 @@ static void show_input(side* h, uint32_t stream, uint32_t barrier, uint8_t* p, s
 	free(p);
 }
 
-static void bench(const char* name, net n, double mbps, double seconds)
+static void bench(const char* name, net n, double mbps, double seconds, bool busy)
 {
 	world w;
 	world_new(&w, n, n);
+	w.busy = busy;
 	show s = { .w = &w, .bytes = mbps * 1e6 / 8 / 60, .junk = calloc(1, 4 << 20), .lastAck = g_now };
 	w.viewer.got = show_picture;
 	w.host.got = show_input;
@@ -615,7 +632,7 @@ int main(int argc, char** argv)
 			if (only && only != (int)r)
 				continue;
 			for (int k = 0; k < NETS; k++)
-				bench(g_nets[k].name, g_nets[k], r, seconds);
+				bench(g_nets[k].name, g_nets[k], r, seconds, argc > 4);
 		}
 		return 0;
 	}

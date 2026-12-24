@@ -90,6 +90,11 @@ const mrdp_setting mrdp_settings[] = {
 	  "has the size and sharpness of the viewer's; it is added beside the Mac's while connected.",
 	  offsetof(mrdp_config, appsDisplay), 0,
 	  CHOICES({ 1, "own", "A Screen of Their Own" }, { 0, "mac", "The Mac's Screen" }) },
+	{ "viewer-transport", "macrdp Viewer's Network",
+	  "By UDP, a lost packet no longer holds up everything behind it. Where UDP does not get "
+	  "through, macrdp Viewer uses TCP by itself.",
+	  offsetof(mrdp_config, viewerUDP), 1,
+	  CHOICES({ 1, "udp", "UDP Where It Works" }, { 0, "tcp", "TCP Only" }) },
 };
 
 const int mrdp_settings_count = (int)(sizeof(mrdp_settings) / sizeof(mrdp_settings[0]));

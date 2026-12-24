@@ -167,7 +167,7 @@ int main(int argc, char** argv)
 			w->count++;
 			if (w->freeAt < now)
 				w->freeAt = now;
-			if (net_loses(n, now, rand_r(&seed) / (RAND_MAX + 1.0)) ||
+			if ((n->noUDP && p[9] == 17) || net_loses(n, now, rand_r(&seed) / (RAND_MAX + 1.0)) ||
 			    (double)(w->freeAt - now) / 1e9 * n->mbps * 1e6 / 8 > n->queueKB * 1000)
 			{
 				w->lost++;

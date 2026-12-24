@@ -28,6 +28,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
+
 #include <openssl/err.h>
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
@@ -53,6 +57,13 @@ static uint64_t now_ns(void)
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+#endif
+}
+
+static void urgent(void)
+{
+#ifdef __APPLE__
+	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
 }
 
@@ -393,6 +404,7 @@ static void source_got(conn* c, uint8_t type, const uint8_t* p, size_t n)
 static void* capture_thread(void* arg)
 {
 	source* s = arg;
+	urgent();
 	uint64_t next = now_ns();
 	while (!s->c->closed)
 	{
@@ -498,6 +510,7 @@ static void sink_got(conn* c, uint8_t type, const uint8_t* p, size_t n)
 static void* input_thread(void* arg)
 {
 	conn* c = arg;
+	urgent();
 	while (!c->closed)
 	{
 		usleep(8000);
@@ -545,6 +558,7 @@ static int view(char** argv)
 int main(int argc, char** argv)
 {
 	signal(SIGPIPE, SIG_IGN);
+	urgent();
 	if (argc >= 6 && !strcmp(argv[1], "serve"))
 		return serve(argc, argv);
 	if (argc >= 6 && !strcmp(argv[1], "view"))

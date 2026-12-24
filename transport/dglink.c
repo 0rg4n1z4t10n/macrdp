@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #ifdef __APPLE__
+#include <mach/mach_time.h>
 #include <pthread/qos.h>
 #endif
 
@@ -60,6 +61,35 @@ static uint64_t now_ns(void)
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 #endif
+}
+
+// When a datagram arrived, which is before now if this thread was busy or late.
+static uint64_t arrival(struct msghdr* m)
+{
+	const uint64_t now = now_ns();
+	for (struct cmsghdr* c = CMSG_FIRSTHDR(m); c; c = CMSG_NXTHDR(m, c))
+	{
+#ifdef __APPLE__
+		if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_TIMESTAMP_MONOTONIC)
+			continue;
+		static mach_timebase_info_data_t base;
+		if (!base.denom)
+			mach_timebase_info(&base);
+		uint64_t at;
+		memcpy(&at, CMSG_DATA(c), sizeof(at));
+		at = at * base.numer / base.denom;
+#else
+		if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_TIMESTAMPNS)
+			continue;
+		struct timespec t, wall;
+		memcpy(&t, CMSG_DATA(c), sizeof(t));
+		clock_gettime(CLOCK_REALTIME, &wall);
+		const int64_t ago = (int64_t)(wall.tv_sec - t.tv_sec) * 1000000000 + wall.tv_nsec - t.tv_nsec;
+		const uint64_t at = now - (uint64_t)(ago > 0 ? ago : 0);
+#endif
+		return at < now && now - at < 1000000000ull ? at : now;
+	}
+	return now;
 }
 
 static void name_thread(const char* name)
@@ -285,8 +315,11 @@ static void* port_thread(void* arg)
 		for (int i = 0; i < 64; i++)
 		{
 			struct sockaddr_storage from;
-			socklen_t size = sizeof(from);
-			const ssize_t n = recvfrom(p->fd, in, sizeof(in), 0, (struct sockaddr*)&from, &size);
+			uint8_t control[128];
+			struct iovec part = { in, sizeof(in) };
+			struct msghdr m = { .msg_name = &from, .msg_namelen = sizeof(from), .msg_iov = &part, .msg_iovlen = 1,
+				                .msg_control = control, .msg_controllen = sizeof(control) };
+			const ssize_t n = recvmsg(p->fd, &m, 0);
 			if (n < 0)
 				break;
 			const uint32_t connection = dg_connection(in, (size_t)n);
@@ -296,7 +329,7 @@ static void* port_thread(void* arg)
 			if (!connection || !l)
 				continue;
 			pthread_mutex_lock(&l->lock);
-			dg_receive(l->d, &from, size, in, (size_t)n, now_ns());
+			dg_receive(l->d, &from, m.msg_namelen, in, (size_t)n, arrival(&m));
 			l->touched = true;
 			hand_over(l);
 			pthread_mutex_unlock(&l->lock);
@@ -326,6 +359,11 @@ dgport* dgport_open(const struct sockaddr* address, socklen_t size)
 		setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tos, sizeof(tos));
 	}
 	setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+#ifdef __APPLE__
+	setsockopt(fd, SOL_SOCKET, SO_TIMESTAMP_MONOTONIC, &one, sizeof(one));
+#else
+	setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &one, sizeof(one));
+#endif
 #ifdef IP_DONTFRAG
 	setsockopt(fd, IPPROTO_IP, IP_DONTFRAG, &one, sizeof(one));
 #endif

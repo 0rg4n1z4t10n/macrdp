@@ -9,6 +9,9 @@ on:
       os:
         description: Runners, as a JSON list
         default: '["macos-15-intel"]'
+      viewer:
+        description: Runners for macrdp Viewer's benchmark, as a JSON list
+        default: '["macos-15"]'
       seconds:
         description: Seconds for each network
         default: '15'
@@ -16,6 +19,9 @@ on:
     branches: [claude/project-thread-cfyuul]
     paths:
       - transport/**
+      - server/viewer*
+      - viewer/Core/**
+      - tools/build-viewer.sh
       - tools/transport/**
       - .github/workflows/transport.yml
 
@@ -35,3 +41,34 @@ jobs:
       - uses: actions/checkout@v4
       - name: Pictures and input over each network
         run: tools/transport/ci.sh "${{ inputs.seconds || '15' }}"
+
+  # The Intel Macs have no video encoder: an app's windows come as stills.
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: macrdp's side
+        run: tools/remoteapps/build-viewerhost.sh build/viewerhost
+      - name: macrdp Viewer for the Mac, the iPhone and the iPad
+        run: tools/build-viewer.sh 0.0.0 dist && mkdir -p build/viewer && cp dist/macrdp-apps-bench dist/macrdp-bench build/viewer/
+      - name: macrdp-mcp
+        run: tools/build-mcp.sh 0.0.0 build/mcp binary
+      - name: An app's windows through macrdp
+        env:
+          MACRDP_PASSWORD: ci-secret
+          TOUR: 0
+          GUI: 0
+        run: tools/remoteapps/ci.sh out/apps || true
+
+  viewer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.viewer || '["macos-15"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: The viewer over each network, by TCP and by UDP
+        run: tools/transport/viewer.sh 12

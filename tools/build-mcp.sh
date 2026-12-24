@@ -22,15 +22,26 @@ printf '// Written by tools/build-mcp.sh.\nlet macrdpMCPVersion = "%s"\n' "$vers
 sources=(viewer/Core/*.swift mcp/*.swift "$tmp/Version.swift")
 swiftflags=(-swift-version 5 -O -whole-module-optimization)
 
+transport() { # arch: compiles what viewer/Core needs of transport/ and sets "c" to what swiftc needs of it
+	c=(-import-objc-header viewer/Core/transport.h)
+	local f
+	for f in dgram dglink fec; do
+		xcrun -sdk macosx clang -target "$1-apple-macos14.0" -O2 -Wall -Wextra -c "transport/$f.c" -o "$tmp/$f-$1.o"
+		c+=("$tmp/$f-$1.o")
+	done
+}
+
 if [ "$what" = binary ]; then
-	xcrun -sdk macosx swiftc "${swiftflags[@]}" -target "$(uname -m)-apple-macos14.0" "${sources[@]}" -o "$out/macrdp-mcp"
+	transport "$(uname -m)"
+	xcrun -sdk macosx swiftc "${swiftflags[@]}" -target "$(uname -m)-apple-macos14.0" "${c[@]}" "${sources[@]}" -o "$out/macrdp-mcp"
 	codesign --force --sign - --identifier io.github.t0rr3sp3dr0.macrdp.mcp "$out/macrdp-mcp"
 	rm -rf "$tmp"
 	exit 0
 fi
 
 for arch in arm64 x86_64; do
-	xcrun -sdk macosx swiftc "${swiftflags[@]}" -target "$arch-apple-macos14.0" "${sources[@]}" -o "$tmp/macrdp-mcp-$arch"
+	transport "$arch"
+	xcrun -sdk macosx swiftc "${swiftflags[@]}" -target "$arch-apple-macos14.0" "${c[@]}" "${sources[@]}" -o "$tmp/macrdp-mcp-$arch"
 done
 pkgroot="$tmp/root"
 mkdir -p "$pkgroot/usr/local/bin"

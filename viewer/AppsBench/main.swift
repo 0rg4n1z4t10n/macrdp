@@ -269,6 +269,7 @@ var options = RemoteAppSession.Options()
 options.user = arg("--user") ?? NSUserName()
 options.password = ProcessInfo.processInfo.environment["MACRDP_PASSWORD"] ?? ""
 options.trustNewCertificate = true
+options.udp = !flag("--tcp")
 let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(arg("--host") ?? "127.0.0.1"), port: NWEndpoint.Port(rawValue: port)!)
 let session = RemoteAppSession(endpoint: endpoint, hostKey: "apps-bench:\(port)", options: options)
 session.onWelcome = { welcome = $0 }

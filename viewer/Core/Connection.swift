@@ -1,5 +1,6 @@
 // macrdp viewer: TLS over TCP to macrdp, with the server's certificate
-// remembered the first time (as RDP clients do) and checked after that.
+// remembered the first time (as RDP clients do) and checked after that, and
+// UDP beside it once macrdp offers it (Link.swift).
 
 import CryptoKit
 import Foundation
@@ -40,6 +41,11 @@ final class ViewerConnection {
     private let trustNewCertificate: Bool
     private var seenFingerprint: String?
     private var closed = false
+
+    private let linkLock = NSLock()
+    private var link: ViewerLink?
+    private var controlMessages: UInt32 = 0
+    private var gone: [UInt32: UInt32] = [:] // a window, and the number of the message that it had closed
 
     /// Called on `queue` for every message (type, fields).
     var onMessage: ((UInt8, Data) -> Void)?
@@ -118,6 +124,7 @@ final class ViewerConnection {
         if closed { return }
         closed = true
         connection?.cancel()
+        currentLink?.stop()
         onClose?(error)
     }
 
@@ -126,7 +133,54 @@ final class ViewerConnection {
     }
 
     func send(_ data: Data) {
+        linkLock.lock()
+        defer { linkLock.unlock() }
+        if let link { link.send(data) } else { sendTCP(data) }
+    }
+
+    private func sendTCP(_ data: Data) {
         connection?.send(content: data, completion: .idempotent)
+    }
+
+    // MARK: By UDP
+
+    private var currentLink: ViewerLink? {
+        linkLock.lock()
+        defer { linkLock.unlock() }
+        return link
+    }
+
+    var linkStats: LinkStats? { currentLink?.stats }
+
+    private func startLink(_ body: Data) {
+        guard currentLink == nil, let offer = LinkOffer(body), case .hostPort(let host, _)? = connection?.currentPath?.remoteEndpoint else { return }
+        guard let l = ViewerLink(offer: offer, host: host, received: { [weak self] stream, barrier, message in
+            guard let self else { return }
+            self.queue.async { self.numbered(stream, barrier, message) }
+        }, tcp: { [weak self] in self?.sendTCP($0) }) else { return }
+        // Goes over TCP, as UDP isn't up yet, and so after everything that had no number.
+        linkLock.lock()
+        defer { linkLock.unlock() }
+        l.send(MessageWriter(Msg.linked).finished())
+        link = l
+    }
+
+    private func numbered(_ stream: UInt32, _ barrier: UInt32, _ message: Data) {
+        guard !closed, let type = message.first else { return }
+        let body = message.dropFirst()
+        if stream == 0 { controlMessages += 1 }
+        switch type {
+        case Msg.windowGone:
+            var r = MessageReader(body)
+            gone[r.u32()] = controlMessages
+        case Msg.windowFormat, Msg.windowPicture, Msg.windowMask, Msg.windowStill:
+            // Sent before the window closed, but overtaken by that.
+            var r = MessageReader(body)
+            if let at = gone[r.u32()], barrier <= at { return }
+        default:
+            break
+        }
+        onMessage?(type, body)
     }
 
     private func receiveHeader() {
@@ -154,7 +208,11 @@ final class ViewerConnection {
                 return
             }
             let type = data[data.startIndex]
-            self.onMessage?(type, data.dropFirst())
+            switch type {
+            case Msg.linkOffer: self.startLink(data.dropFirst())
+            case Msg.numberedBack: self.currentLink?.receive(data.dropFirst())
+            default: self.onMessage?(type, data.dropFirst())
+            }
             self.receiveHeader()
         }
     }
