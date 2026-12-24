@@ -28,6 +28,8 @@ typedef struct
                            send:(void (^)(NSData* message))send;
 // One message from the viewer. NO when it is not one of ours.
 - (BOOL)handle:(uint8_t)type reader:(reader*)r;
+// What the network carries, for each window; 0: no limit.
+- (void)limitKbps:(int)kbps;
 - (void)stop; // waits; nothing is sent after it returns
 @end
 

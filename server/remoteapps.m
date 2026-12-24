@@ -259,6 +259,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 @implementation MRDPRemoteApps
 {
 	mrdp_remoteapps_options _options;
+	int _limitKbps;
 	NSString* _name;
 	void (^_send)(NSData*);
 	atomic_bool _stopped;
@@ -1108,6 +1109,7 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 			                                               [self tell:data];
 		                                               }];
 		[w.stream setSize:w.frame.size scale:w.scale];
+		[w.stream limitKbps:_limitKbps];
 		[w.stream start];
 	}
 	else
@@ -1708,6 +1710,15 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 	NSMutableData* m = message(MSG_CLIPBOARD_CHANGED);
 	[m appendData:packed];
 	[self tell:finish(m)];
+}
+
+- (void)limitKbps:(int)kbps
+{
+	dispatch_async(_queue, ^{
+		self->_limitKbps = kbps;
+		for (MRDPRemoteWindow* w in self->_windows.allValues)
+			[w.stream limitKbps:kbps];
+	});
 }
 
 // ---- The end ----

@@ -325,7 +325,6 @@ int mrdp_viewer_sessions(void)
 	else
 		return;
 
-	[self fitNetwork:now];
 	MRDPViewerPicture* picture = [MRDPViewerPicture new];
 	picture.number = ++_nextNumber;
 	picture.captureNs = captureNs;
@@ -649,15 +648,18 @@ int mrdp_viewer_sessions(void)
 	}
 }
 
-// Encode queue: no more than the network carries, so that pictures get
-// smaller rather than fewer.
+// Pictures get smaller rather than fewer when the network carries less than
+// they would take. Connection thread.
 - (void)fitNetwork:(uint64_t)now
 {
 	if (!_link || now - _rateNs < 250000000ull)
 		return;
 	_rateNs = now;
-	const int kbps = _link.kbps;
-	[_encoder limitKbps:kbps ? (int)(kbps * 0.7) : 0];
+	const int kbps = (int)(_link.kbps * 0.7);
+	[_apps limitKbps:kbps];
+	dispatch_async(_encodeQueue, ^{
+		[self->_encoder limitKbps:kbps];
+	});
 }
 
 // Reads and writes until the connection closes. Returns when it does.
@@ -746,6 +748,7 @@ int mrdp_viewer_sessions(void)
 		if (atomic_exchange(&_cursorChanged, false))
 			[self sendCursor];
 		[self logStats:mrdp_now_ns()];
+		[self fitNetwork:mrdp_now_ns()];
 
 		os_unfair_lock_lock(&_outLock);
 		const BOOL more = _out.count > 0 || _writing != nil;

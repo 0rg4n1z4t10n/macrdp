@@ -125,7 +125,7 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	void (^_send)(NSData*);
 	dispatch_queue_t _queue;
 	atomic_bool _stopped;
-	int _codec, _fps, _maxInflight, _kbps;
+	int _codec, _fps, _maxInflight, _kbps, _limitKbps;
 
 	SCStream* _stream;
 	SCStream* _keeper;
@@ -769,6 +769,7 @@ static void own_colours(uint8_t* row, int w)
 		_encoder = [[MRDPViewerEncoder alloc] initWithCodec:codec width:w height:h fps:_fps bitrateKbps:kbps];
 		if (_encoder)
 			_codec = codec;
+		[_encoder limitKbps:_limitKbps];
 	}
 	_needKeyframe = YES;
 	_outstanding = 0;
@@ -962,6 +963,14 @@ static void own_colours(uint8_t* row, int w)
 			self->_outstanding--;
 		self->_lastAckNs = mrdp_now_ns();
 		[self pump];
+	});
+}
+
+- (void)limitKbps:(int)kbps
+{
+	dispatch_async(_queue, ^{
+		self->_limitKbps = kbps;
+		[self->_encoder limitKbps:kbps];
 	});
 }
 
