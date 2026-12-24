@@ -498,6 +498,11 @@ jobs:
         env:
           MACRDP_PASSWORD: ci-secret
         run: tools/mcp-ci.sh out/mcp
+      - name: An app's windows, each on its own
+        env:
+          MACRDP_PASSWORD: ci-secret
+          GUI: 0
+        run: tools/remoteapps/ci.sh out/apps
       - name: Sign in with NLA
         env:
           MACRDP_PASSWORD: ci-secret

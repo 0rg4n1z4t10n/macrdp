@@ -1,6 +1,7 @@
 #!/bin/bash
 # CI: works an app's windows through macrdp (built in build/) as macrdp
-# Viewer does. MACRDP_PASSWORD is the password macrdp checks.
+# Viewer does, then with the viewer itself (unless GUI=0). MACRDP_PASSWORD is
+# the password macrdp checks.
 #
 #   tools/remoteapps/ci.sh [OUTDIR] [macrdp options...]
 set -uo pipefail
@@ -37,7 +38,7 @@ perl -e 'alarm 150; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --use
 	--json "$out/results.json" --images || rc=1
 pkill -x WinTestApp
 gui="dist/macrdp Viewer.app/Contents/MacOS/macrdp-viewer"
-if [ -x "$gui" ]; then
+if [ -x "$gui" ] && [ "${GUI:-1}" = 1 ]; then
 	echo "---- macrdp Viewer's own windows"
 	xcrun -sdk macosx swiftc -O tools/remoteapps/guitest.swift -o build/guitest 2>&1 | grep -v warning
 	perl -e 'alarm 100; exec @ARGV' build/guitest "$gui" "$PWD/$app" 3402 runner || rc=1

@@ -71,6 +71,12 @@ jobs:
         env:
           MACRDP_PASSWORD: ci-secret
         run: tools/remoteapps/ci.sh out/apps
+      - name: The same on a screen of the app's own
+        if: always()
+        env:
+          MACRDP_PASSWORD: ci-secret
+          GUI: 0
+        run: tools/remoteapps/ci.sh out/apps-own --set apps-screen=own
       - name: Upload test output
         if: always()
         uses: actions/upload-artifact@v4

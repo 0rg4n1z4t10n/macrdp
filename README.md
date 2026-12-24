@@ -17,6 +17,12 @@ protocol on port 3399. Each release has `macrdp-viewer-VERSION.dmg` for the Mac 
 which also shows how to compare it with Windows App using macrdp's latency clock, and
 [docs/viewer-protocol.md](docs/viewer-protocol.md).
 
+### Single apps, in windows of their own
+
+macrdp Viewer for Mac can also show single apps of the remote Mac, as RemoteApp does for Windows
+apps: each window of the app is a window on your Mac, with the app's own Dock icon and menu bar.
+See [docs/remote-apps.md](docs/remote-apps.md).
+
 ## AI agents: macrdp-mcp
 
 `macrdp-mcp` is an MCP server that connects AI agents to Macs running macrdp, so they can see the
