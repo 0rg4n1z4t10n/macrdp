@@ -13,6 +13,7 @@
 
 #import "viewer.h"
 
+#import <AppKit/AppKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <Foundation/Foundation.h>
 
@@ -1027,9 +1028,16 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
 		MRDP_INFO("viewer: announced on Bonjour as '%s'", name);
 }
 
-// Remote apps' hovering needs to know about when each window was made.
+// Remote apps' hovering needs to know about when each window was made and each app started.
 static void keep_count(void)
 {
+	mrdp_direct_count_programs();
+	[NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceDidLaunchApplicationNotification
+	                                                            object:nil
+	                                                             queue:nil
+	                                                        usingBlock:^(NSNotification* n) {
+		                                                        mrdp_direct_count_programs();
+	                                                        }];
 	static dispatch_source_t timer;
 	timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
 	dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC, 2 * NSEC_PER_SEC);

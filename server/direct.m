@@ -13,7 +13,9 @@
 
 #include <dlfcn.h>
 #include <libproc.h>
+#include <math.h>
 #include <os/lock.h>
+#include <sys/time.h>
 #include <time.h>
 
 #include "log.h"
@@ -137,14 +139,17 @@ void mrdp_direct_cross(pid_t pid, uint32_t window, uint64_t region, bool in, CGP
 
 // ---- The numbers of windows' regions ----
 
-// The window server numbers windows, and the regions in them that it watches
-// the pointer for, each with one counter for the whole Mac. Each region adds 1
-// to its counter, and each program that connects to it 1000. A window's region
-// is made with it or as it is first shown, so its number is between those
-// counted before the window and shortly after.
+// The window server numbers windows with one counter for the whole Mac, and
+// the regions in them that it watches the pointer for with another. To a
+// region's it adds 1000 for each program that connected to it before the
+// region's own did. So the number of a region of another program is one that a
+// region of ours would have had at that time, and a multiple of 1000: as many
+// as programs that connected between that one and us. A window's region is made
+// with it.
 
 #define FOR_A_PROGRAM 1000
 #define SHORTLY_NS 400000000ull
+#define TO_CONNECT_NS (3 * NSEC_PER_SEC)
 
 typedef struct
 {
@@ -153,10 +158,17 @@ typedef struct
 	uint64_t ns;
 } count;
 
+typedef struct
+{
+	int64_t after; // how many connected after us
+	uint64_t ns;
+} program;
+
 static os_unfair_lock g_countLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableData* g_counts;
+static NSMutableData* g_programs;
 
-static bool count_now(count* out)
+static bool count_now(int connection, count* out)
 {
 	typedef CGError (*make_fn)(int, int, float, float, CFTypeRef, uint32_t*);
 	typedef CGError (*release_fn)(int, uint32_t);
@@ -176,16 +188,12 @@ static bool count_now(count* out)
 		drop = mrdp_skylight("SLSRemoveStructuralRegion");
 		area = mrdp_skylight("CGSNewRegionWithRect") ?: dlsym(RTLD_DEFAULT, "CGSNewRegionWithRect");
 	});
-	if (!make || !release || !add || !drop || !area)
-		return false;
-	out->ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-	const int connection = mrdp_skylight_connection(), buffered = 2;
+	*out = (count){ .ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) };
+	const int buffered = 2;
 	const CGRect dot = CGRectMake(0, 0, 1, 1);
 	CFTypeRef shape = NULL;
-	if (area(&dot, &shape) != kCGErrorSuccess || !shape)
+	if (!make || !release || !add || !drop || !area || area(&dot, &shape) != kCGErrorSuccess || !shape)
 		return false;
-	out->window = 0;
-	out->region = 0;
 	if (make(connection, buffered, 0, 0, shape, &out->window) == kCGErrorSuccess && out->window)
 	{
 		out->region = add(connection, out->window, 0, shape);
@@ -200,10 +208,8 @@ static bool count_now(count* out)
 void mrdp_direct_count(void)
 {
 	os_unfair_lock_lock(&g_countLock);
-	count now = { 0 };
-	if (!count_now(&now))
-		MRDP_DBG("the window server's counters aren't known: window %u, region %llu", now.window, (unsigned long long)now.region);
-	else
+	count now;
+	if (count_now(mrdp_skylight_connection(), &now))
 	{
 		if (!g_counts)
 			g_counts = [NSMutableData data];
@@ -218,10 +224,53 @@ void mrdp_direct_count(void)
 	os_unfair_lock_unlock(&g_countLock);
 }
 
-size_t mrdp_direct_regions(uint32_t window, uint64_t* out, size_t max)
+void mrdp_direct_count_programs(void)
 {
-	count before = { 0 }, after = { 0 };
+	typedef CGError (*new_fn)(int, int*);
+	typedef CGError (*drop_fn)(int);
+	static new_fn connect;
+	static drop_fn disconnect;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		connect = mrdp_skylight("SLSNewConnection");
+		disconnect = mrdp_skylight("SLSReleaseConnection");
+	});
+	int connection = 0;
+	os_unfair_lock_lock(&g_countLock);
+	count ours, newest;
+	if (connect && disconnect && connect(0, &connection) == kCGErrorSuccess && connection)
+	{
+		if (count_now(mrdp_skylight_connection(), &ours) && count_now(connection, &newest))
+		{
+			const program now = { ((int64_t)newest.region - (int64_t)ours.region) / FOR_A_PROGRAM, newest.ns };
+			if (!g_programs)
+				g_programs = [NSMutableData data];
+			[g_programs appendBytes:&now length:sizeof(now)];
+		}
+		disconnect(connection);
+	}
+	os_unfair_lock_unlock(&g_countLock);
+}
+
+// On the clock that counts are timed by. 0: not known.
+static uint64_t start_of(pid_t pid)
+{
+	struct proc_bsdinfo info;
+	struct timeval now;
+	if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) < (int)sizeof(info) || gettimeofday(&now, NULL) != 0)
+		return 0;
+	const double ago = (double)now.tv_sec - (double)info.pbi_start_tvsec + ((double)now.tv_usec - (double)info.pbi_start_tvusec) / 1e6;
+	const uint64_t uptime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), before = (uint64_t)(fmax(ago, 0) * 1e9);
+	return before < uptime ? uptime - before : 1;
+}
+
+size_t mrdp_direct_regions(pid_t pid, uint32_t window, uint64_t* out, size_t max)
+{
 	mrdp_direct_count();
+	mrdp_direct_count_programs();
+	const uint64_t start = start_of(pid);
+	count before = { 0 }, after = { 0 };
+	int64_t first = 0, last = 0;
 	os_unfair_lock_lock(&g_countLock);
 	const count* all = g_counts.bytes;
 	const size_t n = g_counts.length / sizeof(count);
@@ -238,19 +287,39 @@ size_t mrdp_direct_regions(uint32_t window, uint64_t* out, size_t max)
 		if (after.ns >= seen + SHORTLY_NS)
 			break;
 	}
+	const program* programs = g_programs.bytes;
+	const size_t m = g_programs.length / sizeof(program);
+	BOOL older = YES;
+	for (size_t i = 0; i < m; i++)
+	{
+		if (programs[i].ns < start)
+		{
+			first = programs[i].after + 1;
+			older = NO;
+			continue;
+		}
+		last = programs[i].after - 1;
+		if (programs[i].ns >= start + TO_CONNECT_NS)
+			break;
+	}
 	os_unfair_lock_unlock(&g_countLock);
-	MRDP_DBG("window %u: between window %u, region %llu and window %u, region %llu", window, before.window,
-	         (unsigned long long)before.region, after.window, (unsigned long long)after.region);
-	if (!before.window || !after.window || after.region <= before.region)
+	if (older)
+		first = -(int64_t)(before.region / FOR_A_PROGRAM);
+	MRDP_DBG("window %u: its region is between %llu and %llu, and %lld to %lld programs after us", window, (unsigned long long)before.region,
+	         (unsigned long long)after.region, (long long)first, (long long)last);
+	if (!before.window || !after.window || !start || !m || after.region <= before.region || last < first)
 		return 0;
-	const uint64_t apart = after.region - before.region - 1;
-	const uint64_t programs = apart / FOR_A_PROGRAM, regions = apart % FOR_A_PROGRAM;
-	if ((programs + 1) * regions > max)
+	const uint64_t regions = after.region - before.region - 1;
+	if (regions * (uint64_t)(last - first + 1) > max)
 		return 0;
 	size_t found = 0;
-	for (uint64_t p = 0; p <= programs; p++)
+	for (int64_t p = first; p <= last; p++)
 		for (uint64_t r = 1; r <= regions; r++)
-			out[found++] = before.region + p * FOR_A_PROGRAM + r;
+		{
+			const int64_t region = (int64_t)(before.region + r) + p * FOR_A_PROGRAM;
+			if (region > 0)
+				out[found++] = (uint64_t)region;
+		}
 	return found;
 }
 

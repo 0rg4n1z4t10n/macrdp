@@ -31,10 +31,12 @@ void mrdp_direct_cross(pid_t pid, uint32_t window, uint64_t region, bool in, CGP
 
 // What that number can be, for a window that opened after the first call of
 // mrdp_direct_count. Fewer than max; 0 when it isn't known.
-size_t mrdp_direct_regions(uint32_t window, uint64_t* out, size_t max);
+size_t mrdp_direct_regions(pid_t pid, uint32_t window, uint64_t* out, size_t max);
 // Notes how far the window server has counted. The more often around a new
 // window, the fewer numbers its region can have.
 void mrdp_direct_count(void);
+// The same of programs, around the start of an app.
+void mrdp_direct_count_programs(void);
 
 // Tells the app, and only the app, that it is active or no longer is.
 void mrdp_direct_set_active(pid_t pid, uint32_t window, bool active);

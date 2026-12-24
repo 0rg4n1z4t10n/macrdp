@@ -88,7 +88,7 @@ enum
 #define CLIPBOARD_MAX (12u << 20)
 #define TITLE_ZONE 90.0
 #define DOUBLE_CLICK_NS 500000000ull
-#define MOST_REGIONS 400
+#define MOST_REGIONS 1500
 
 // ---- Accessibility ----
 
@@ -661,7 +661,10 @@ static uint32_t top_window(pid_t pid)
 			NSWorkspaceOpenConfiguration* c = [NSWorkspaceOpenConfiguration configuration];
 			c.activates = !self->_direct;
 			if (self->_direct)
+			{
 				mrdp_direct_count();
+				mrdp_direct_count_programs();
+			}
 			c.addsToRecentItems = NO;
 			[ws openApplicationAtURL:url
 			           configuration:c
@@ -1302,7 +1305,7 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 	if (_inside != number)
 	{
 		[self leave];
-		_insideCount = mrdp_direct_regions(number, _insideRegions, MOST_REGIONS);
+		_insideCount = mrdp_direct_regions(_pid, number, _insideRegions, MOST_REGIONS);
 		_inside = number;
 		_insideAt = p;
 		[self cross:YES];
