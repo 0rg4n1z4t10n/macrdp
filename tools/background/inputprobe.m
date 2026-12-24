@@ -557,6 +557,14 @@ static void hover(void) {
 	printf("the pointer goes into the target's window, by the HID tap: %s\n", brief(fresh(t, NO), YES).UTF8String);
 	g_rest = CGPointMake(f.origin.x + 400, f.origin.y + 400);
 	over("active, the pointer in its window");
+	// The real event that told AppKit so: its fields are in the log.
+	int64_t region = 0;
+	CGEventRef real = NULL;
+	NSString *all = [NSString stringWithContentsOfFile:[g_dir stringByAppendingPathComponent:@"target.log"] encoding:NSUTF8StringEncoding error:NULL];
+	for (NSString *line in [all componentsSeparatedByString:@"\n"])
+		if ([line containsString:@" fields "]) printf("  %s\n", [line substringFromIndex:[line rangeOfString:@" "].location].UTF8String);
+	(void)real;
+	(void)region;
 	record(t, t.window, 0x0d, 2);
 	usleep(200000);
 	fresh(t, NO);

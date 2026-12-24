@@ -174,7 +174,7 @@ final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextField
             }
             say("event", line)
             if [.mouseEntered, .mouseExited, .cursorUpdate].contains(e.type), let c = e.cgEvent {
-                let fields = (0..<200).compactMap { f -> String? in
+                let fields = (0..<UInt32(200)).compactMap { f -> String? in
                     let v = c.getIntegerValueField(CGEventField(rawValue: f)!)
                     return v == 0 ? nil : "\(f)=\(v)"
                 }
