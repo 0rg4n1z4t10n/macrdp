@@ -10,7 +10,6 @@ on:
       - server/**
       - viewer/**
       - tools/remoteapps/**
-      - tools/badge/**
       - tools/build-viewer.sh
       - CMakeLists.txt
       - .github/workflows/remote-apps.yml
@@ -40,13 +39,6 @@ jobs:
           GUI: 0
           TOUR: 0
         run: tools/remoteapps/ci.sh out/apps-own --set apps-screen=own
-      - name: How macOS hears an app and hides its windows
-        if: always()
-        run: |
-          clang -fobjc-arc -O2 -mmacosx-version-min=14.0 -Wno-deprecated-declarations -o build/badgeprobe tools/badge/badgeprobe.m \
-            -framework AppKit -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit -framework QuartzCore
-          perl -e 'alarm 60; exec @ARGV' build/badgeprobe build/WinTestApp.app/Contents/MacOS/WinTestApp sound
-          perl -e 'alarm 60; exec @ARGV' build/badgeprobe build/WinTestApp.app/Contents/MacOS/WinTestApp occlusion
       - name: Upload test output
         if: always()
         uses: actions/upload-artifact@v4
