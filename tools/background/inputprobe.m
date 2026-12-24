@@ -664,6 +664,20 @@ static void regions(void) {
 			spin(0.1);
 		}
 	}
+	// What the window server says of regions of others, and of none.
+	CGError (*clip)(int, uint64_t, int) = sky("SLSStructuralRegionSetClippedByWindow");
+	const long own = number_member([kept.lastObject valueForKey:@"trackingAreaManager"], "_structuralRegionID");
+	printf("clipped by window: own %d", clip(connection, (uint64_t)own, 1));
+	const uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	NSMutableDictionary<NSNumber *, NSNumber *> *answers = [NSMutableDictionary dictionary];
+	NSMutableArray *odd = [NSMutableArray array];
+	for (long id = 1; id <= own + 5; id++) {
+		const CGError e = clip(connection, (uint64_t)id, 1);
+		answers[@(e)] = @(answers[@(e)].intValue + 1);
+		if (answers[@(e)].intValue < 40 && id > 5) [odd addObject:[NSString stringWithFormat:@"%ld:%d", id, e]];
+	}
+	printf(", %ld asked in %.0f ms: %s\n  %s\n", own + 5, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from) / 1e6,
+	       [answers.description stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String, [odd componentsJoinedByString:@" "].UTF8String);
 	fflush(stdout);
 }
 
