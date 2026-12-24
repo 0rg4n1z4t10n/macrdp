@@ -14,7 +14,11 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
-**What's new in 0.0.11:**
+**What's new in 0.0.12:**
+- **Remote apps:** macrdp Viewer for Mac can show single apps of a remote Mac, each window as a window of its own on yours, with the app's icon in your Dock and its menu bar at the top of your screen. Windows move and resize, menus, sheets and dialogs open where they belong, the clipboard goes both ways and the app's sound plays. Under **Show** in macrdp Viewer, choose **Single apps, in windows of their own**; the whole screen in one window stays as it was. The remote Mac needs this version of macrdp. [How to use it, and what still gives it away](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/remote-apps.md).
+- **Screen for Apps Opened from macrdp Viewer,** in the Picture and Speed menu: puts such apps on a virtual screen of your screen's size and sharpness, for a remote Mac with a smaller display or none.
+
+**In 0.0.11:**
 - **macrdp-mcp**, for AI agents: an MCP server that connects Claude Code (or any MCP client) to Macs running macrdp, so an agent can work them on its own. It finds Macs nearby, signs in, takes lossless screenshots of any display, clicks, drags, scrolls, types and presses key combinations, reads and sets the clipboard (text and pictures), copies files both ways, waits for the screen to change or settle, finds and clicks text on screen, reads and works apps' accessibility trees, and opens apps and URLs, with several sessions at once. Install `macrdp-mcp-0.0.11.pkg` (unsigned) on the agent's Mac, store each Mac's password once with `macrdp-mcp set-password HOST USER`, then `claude mcp add macrdp -- /usr/local/bin/macrdp-mcp`. [Setup and the list of tools](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/mcp.md).
 - The Macs being controlled need this version of macrdp for screenshots, the clipboard, files, the accessibility tree and opening apps; older ones give agents the picture, keyboard and mouse only.
 
