@@ -1184,24 +1184,29 @@ static void settings(void) {
 	behind();
 	const CGRect f = frame_of(t.window);
 	printf("System Settings: pid %d window %u %gx%g at %g,%g\n", t.pid, t.window, f.size.width, f.size.height, f.origin.x, f.origin.y);
-	NSMutableArray<App *> *others = [NSMutableArray array];
-	for (NSDictionary *o in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID))) {
-		CGRect r;
-		CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)o[(__bridge NSString *)kCGWindowBounds], &r);
-		const pid_t p = [o[(__bridge NSString *)kCGWindowOwnerPID] intValue];
-		char path[4096] = { 0 };
-		proc_pidpath(p, path, sizeof(path));
-		if (p != t.pid && !strstr(path, ".appex")) continue;
-		printf("  window %s of %d %s, %.0fx%.0f at %.0f,%.0f layer %s, on screen %s\n", [o[(__bridge NSString *)kCGWindowNumber] description].UTF8String, p,
-		       strrchr(path, '/') ?: "", r.size.width, r.size.height, r.origin.x, r.origin.y, [o[(__bridge NSString *)kCGWindowLayer] description].UTF8String,
-		       [o[(__bridge NSString *)kCGWindowIsOnscreen] description].UTF8String);
-		if (p == t.pid) continue;
-		App *own = [App new], *in = [App new];
-		own.pid = in.pid = p;
-		own.window = [o[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
-		in.window = t.window;
-		if (others.count < 4 && r.size.height > 200) [others addObjectsFromArray:@[ own, in ]];
-	}
+	__block BOOL told = NO;
+	App *(^drawer)(void) = ^App * {
+		pid_t (*responsible)(pid_t) = dlsym(RTLD_DEFAULT, "responsibility_get_pid_responsible_for_pid");
+		App *found = nil;
+		for (NSDictionary *o in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID))) {
+			CGRect r;
+			CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)o[(__bridge NSString *)kCGWindowBounds], &r);
+			const pid_t p = [o[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+			char path[4096] = { 0 };
+			proc_pidpath(p, path, sizeof(path));
+			if (p == t.pid || !strstr(path, ".appex")) continue;
+			if (!told)
+				printf("  window %s of %d %s, for %d, %.0fx%.0f at %.0f,%.0f layer %s, alpha %s\n", [o[(__bridge NSString *)kCGWindowNumber] description].UTF8String, p,
+				       strrchr(path, '/') ?: "", responsible ? responsible(p) : -1, r.size.width, r.size.height, r.origin.x, r.origin.y,
+				       [o[(__bridge NSString *)kCGWindowLayer] description].UTF8String, [o[(__bridge NSString *)kCGWindowAlpha] description].UTF8String);
+			if (found || r.size.height < 200) continue;
+			found = [App new];
+			found.pid = p;
+			found.window = [o[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+		}
+		told = YES;
+		return found;
+	};
 	NSString *(^state)(void) = ^NSString * {
 		NSMutableArray *bars = [NSMutableArray array], *seen = [NSMutableArray array];
 		collect(w, @"AXScrollBar", 9, bars);
@@ -1228,34 +1233,45 @@ static void settings(void) {
 		printf("    %s%s\n", after.UTF8String, [before isEqual:after] ? " (NOTHING)" : "");
 		result(what, NO);
 	};
-	for (int active = 0; active < 2; active++) {
-		printf("==== %s\n", active ? "told that it is active and key" : "left inactive");
+	CGPoint (^row)(App *, NSString *) = ^CGPoint(App *a, NSString *name) {
+		id b = ax_find(w, @"AXButton", name, 12);
+		const CGRect r = ax_frame(b), g = frame_of(a.window);
+		if (!b) printf("    (no '%s')\n", name.UTF8String);
+		return CGPointMake(CGRectGetMidX(r) - g.origin.x, CGRectGetMidY(r) - g.origin.y);
+	};
+	void (^again)(BOOL) = ^(BOOL active) {
+		[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.systempreferences.GeneralSettings"]];
+		sleep(4);
+		behind();
 		rest();
 		if (active) activate(t);
-		else record(t, t.window, 0x0d, 2);
-		for (NSUInteger way = 0; way <= others.count; way++) {
-			App *to = way ? others[way - 1] : t;
-			printf("-- to %d in window %u\n", to.pid, to.window);
-			try("  scroll as a trackpad", ^{ scroll(to, pane); });
-			try("  scroll as a wheel", ^{ for (int i = 0; i < 6; i++) wheel(to, pane, i & 1 ? 40 : -60, 0, 0), usleep(100000); });
-			try("  move, then scroll", ^{
-				for (int i = 0; i < 6; i++) move(to, CGPointMake(pane.x + 4 * i, pane.y));
-				scroll(to, pane);
-			});
-			if (way == 0) try("  scroll the list", ^{ scroll(to, list); });
-			try("  scroll up", ^{ for (int i = 0; i < 12; i++) wheel(to, pane, 100, 0, 0), usleep(30000); });
-			id about = ax_find(w, @"AXButton", @"About", 12);
-			CGPoint at = CGPointMake(pane.x, 285);
-			if (about) at = CGPointMake(CGRectGetMidX(ax_frame(about)) - f.origin.x, CGRectGetMidY(ax_frame(about)) - f.origin.y);
-			try("  click a row", ^{ press(to, to.window, at, 0, 1); usleep(1500000); });
-			if (![ax_get(w, @"AXTitle") isEqual:@"General"]) {
-				[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.systempreferences.GeneralSettings"]];
-				sleep(3);
-				behind();
-				rest();
-				if (active) activate(t);
-			}
-		}
+		told = NO;
+	};
+	for (int active = 1; active >= 0; active--) {
+		printf("==== %s\n", active ? "told that it is active and key" : "left inactive");
+		record(t, t.window, 0x0d, 2);
+		again(active);
+		App *d = drawer();
+		if (!d) break;
+		const CGPoint in = CGPointMake(250, 380);
+		try("  scroll as a trackpad", ^{ scroll(d, in); });
+		try("  scroll as a wheel", ^{ for (int i = 0; i < 6; i++) wheel(d, in, i & 1 ? 40 : -60, 0, 0), usleep(100000); });
+		try("  scroll up", ^{ for (int i = 0; i < 12; i++) wheel(d, in, 100, 0, 0), usleep(30000); });
+		try("  move over rows", ^{ for (int i = 0; i < 6; i++) move(d, CGPointMake(in.x, in.y + 10 * i)); });
+		try("  click a row by accessibility", ^{
+			id b = ax_find(w, @"AXButton", @"About", 12);
+			if (b) AXUIElementPerformAction((__bridge AXUIElementRef)b, kAXPressAction);
+			usleep(1500000);
+		});
+		again(active);
+		d = drawer();
+		try("  click a row", ^{ press(d, d.window, row(d, @"About"), 0, 1); usleep(1500000); });
+		again(active);
+		d = drawer();
+		try("  click a row, the time real", ^{ g_real = YES; press(d, d.window, row(d, @"About"), 0, 1); g_real = NO; usleep(1500000); });
+		again(active);
+		d = drawer();
+		try("  click a row of the list", ^{ press(t, t.window, list, 0, 1); usleep(1500000); });
 	}
 	record(t, t.window, 0x0d, 2);
 }
