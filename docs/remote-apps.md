@@ -83,13 +83,16 @@ refresh.
 
 | From | To | macOS 15 | macOS 26 |
 | --- | --- | --- | --- |
-| the app draws | its picture here, one window | 26 to 28 ms | 36 ms |
-| the same, two windows at once | | 24 to 32 ms | 45 ms |
-| a key typed here in TextEdit | the letter here | 31 to 33 ms | 22 ms |
-| a click here | the menu here | 64 to 170 ms | 145 to 340 ms |
-| an edge dragged here | the contents at that size | 52 to 75 ms | 274 ms |
+| the app draws | its picture here, one window | 20 to 29 ms | 20 to 29 ms |
+| the same, two windows at once | | 36 to 47 ms | 34 to 37 ms |
+| a key typed here in TextEdit | the letter here | 32 to 37 ms | 20 ms |
+| a turn of the wheel here in Finder | the list moved here | 30 to 39 ms | 49 ms |
+| a click here | the menu here | 75 to 230 ms | 120 to 170 ms |
+| an edge dragged here | the contents at that size | 45 to 99 ms | 56 to 93 ms |
 
-Those are medians. macOS 26 draws slowly in these virtual machines.
+Those are medians, over several runs. With six windows all moving at once these
+virtual machines take about 0.1 second; a real Mac's video encoder has more to
+give.
 
 ## Why not RDP's RemoteApp
 
