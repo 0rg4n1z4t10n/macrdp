@@ -1896,13 +1896,24 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		usleep(8000);
 		mrdp_input_move_to(_input, _press.x + (p.x - _press.x) * i / 6, _press.y + (p.y - _press.y) * i / 6);
 	}
+	for (int i = 0; i < 150 && !dragging_window(); i++)
+		usleep(10000);
 }
 
 - (void)returnPointerAfter:(int)ms
 {
-	const uint64_t errand = ++_errand;
+	[self returnPointerAfter:ms errand:++_errand latest:clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 3 * NSEC_PER_SEC];
+}
+
+// Not while what was dropped is still on its way.
+- (void)returnPointerAfter:(int)ms errand:(uint64_t)errand latest:(uint64_t)latest
+{
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * (int64_t)NSEC_PER_MSEC), _inputQueue, ^{
-		if (self->_errand == errand && !self->_buttonDown)
+		if (self->_errand != errand || self->_buttonDown)
+			return;
+		if (dragging_window() && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < latest)
+			[self returnPointerAfter:50 errand:errand latest:latest];
+		else
 			[self returnPointer];
 	});
 }
