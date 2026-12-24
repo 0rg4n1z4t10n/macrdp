@@ -71,6 +71,24 @@ cover it on the remote Mac, and it is where you put it on yours.
   screen, above, makes that your screen's size.
 - **Mac only.** macrdp Viewer for iPhone and iPad shows the whole screen.
 
+## How fast it is
+
+Measured on GitHub's test Macs, which are virtual machines without a screen,
+with macrdp and the viewer on the same Mac, so without a network. Real Macs
+should do better, and a cable or good Wi-Fi adds a millisecond or a few. The
+times end when the picture is decoded; your screen then shows it at its next
+refresh.
+
+| From | To | macOS 15 | macOS 26 |
+| --- | --- | --- | --- |
+| the app draws | its picture here, one window | 26 to 28 ms | 36 ms |
+| the same, two windows at once | | 24 to 32 ms | 45 ms |
+| a key typed here in TextEdit | the letter here | 31 to 33 ms | 22 ms |
+| a click here | the menu here | 64 to 170 ms | 145 to 340 ms |
+| an edge dragged here | the contents at that size | 52 to 75 ms | 274 ms |
+
+Those are medians. macOS 26 draws slowly in these virtual machines.
+
 ## Why not RDP's RemoteApp
 
 RDP has this built in (RemoteApp, or RAIL), and Windows App and Windows'
