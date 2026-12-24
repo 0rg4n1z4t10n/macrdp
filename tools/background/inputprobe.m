@@ -667,6 +667,72 @@ static void regions(void) {
 	fflush(stdout);
 }
 
+// ---- The button held at the HID level, over a window of this program ----
+
+static NSPanel *g_anchor;
+
+static void hold(BOOL down) {
+	const CGPoint p = pointer();
+	if (!g_anchor) {
+		[NSApplication sharedApplication];
+		NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
+		[NSApp finishLaunching];
+		g_anchor = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 8, 8) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+		g_anchor.level = NSScreenSaverWindowLevel;
+		g_anchor.backgroundColor = [NSColor colorWithWhite:0.5 alpha:0.02];
+		g_anchor.opaque = NO;
+		g_anchor.hasShadow = NO;
+		g_anchor.ignoresMouseEvents = NO;
+		g_anchor.hidesOnDeactivate = NO;
+	}
+	if (down) {
+		[g_anchor setFrameOrigin:NSMakePoint(p.x - 4, NSMaxY(NSScreen.screens[0].frame) - p.y - 4)];
+		[g_anchor orderFrontRegardless];
+		spin(0.1);
+	}
+	CGEventRef e = CGEventCreateMouseEvent(g_source, down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp, p, kCGMouseButtonLeft);
+	CGEventSetIntegerValueField(e, kCGMouseEventClickState, 1);
+	CGEventPost(kCGHIDEventTap, e);
+	CFRelease(e);
+	usleep(30000);
+	if (!down) {
+		spin(0.05);
+		[g_anchor orderOut:nil];
+		spin(0.05);
+	}
+	printf("  (button %s: apps see %lu)\n", down ? "held" : "released", (unsigned long)NSEvent.pressedMouseButtons);
+}
+
+static void held(void) {
+	App *t = g_target;
+	NSArray *s = t.layout[@"slider"], *x = t.layout[@"text"], *v = t.layout[@"split"];
+	const CGPoint knob = CGPointMake([s[0] doubleValue] + 12, centre(t, @"slider").y);
+	const CGPoint bar = CGPointMake([x[0] doubleValue] + [x[2] doubleValue] - 8, [x[1] doubleValue] + 12);
+	const CGPoint divider = CGPointMake([v[0] doubleValue] + [v[2] doubleValue] / 2, centre(t, @"split").y);
+	rest();
+	activate(t);
+	result("told active", NO);
+	for (int how = 0; how < 3; how++) {
+		printf("==== %s\n", how == 0 ? "to the app" : how == 1 ? "to the app, the button held at the HID level" : "by the HID tap");
+		void (^go)(const char *, CGPoint, CGPoint) = ^(const char *what, CGPoint from, CGPoint to) {
+			rest();
+			if (how == 1) hold(YES);
+			if (how == 2) hid(^{ drag(t, from, to); });
+			else drag(t, from, to);
+			if (how == 1) hold(NO);
+			result(what, NO);
+			drag(t, to, from);
+			usleep(300000);
+		};
+		go("slider", knob, centre(t, @"slider"));
+		go("scroll bar", bar, CGPointMake(bar.x, bar.y + 60));
+		go("split view", divider, CGPointMake(divider.x + 40, divider.y));
+		go("always", CGPointMake(centre(t, @"always").x - 40, centre(t, @"always").y), centre(t, @"always"));
+		go("drag and drop", centre(t, @"source"), centre(t, @"drop"));
+	}
+	record(t, t.window, 0x0d, 2);
+}
+
 static void parts(void) {
 	App *t = g_target;
 	const CGPoint sui = CGPointMake([t.layout[@"sui"][0] doubleValue], [t.layout[@"sui"][1] doubleValue]);
@@ -853,6 +919,7 @@ int main(int argc, char **argv) {
 		else if ([mode isEqual:@"menus"]) menus();
 		else if ([mode isEqual:@"hover"]) hover();
 		else if ([mode isEqual:@"regions"]) regions();
+		else if ([mode isEqual:@"held"]) held();
 		else if ([mode isEqual:@"latency"]) latency();
 		else if ([mode isEqual:@"browser"]) browser(@(argv[2]));
 	}

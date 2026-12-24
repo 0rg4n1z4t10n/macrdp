@@ -31,6 +31,6 @@ jobs:
       - name: Probe
         if: always()
         env:
-          MODES: ${{ inputs.modes || 'regions menus parts' }}
+          MODES: ${{ inputs.modes || 'regions held menus' }}
           NO_PAGES: ${{ github.event_name == 'push' && '1' || '' }}
         run: tools/background/probe.sh out/background

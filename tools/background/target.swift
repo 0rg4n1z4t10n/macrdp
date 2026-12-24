@@ -95,6 +95,9 @@ final class Menued: NSView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let m = NSMenu(title: "Context")
         for i in 1...6 { m.addItem(withTitle: "Context \(i)", action: #selector(picked), keyEquivalent: "").target = self }
+        let more = m.addItem(withTitle: "More", action: nil, keyEquivalent: "")
+        more.submenu = NSMenu(title: "More")
+        more.submenu!.addItem(withTitle: "Deep", action: #selector(picked), keyEquivalent: "").target = self
         m.delegate = MenuLog.shared
         return m
     }
@@ -136,7 +139,7 @@ final class Flipped: NSView {
     override var isFlipped: Bool { true }
 }
 
-final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate {
+final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, NSTextViewDelegate, NSSplitViewDelegate {
     var window: NSWindow!
     var named: [String: NSView] = [:]
     var text: NSTextView!
@@ -218,6 +221,14 @@ final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextField
                 say("text.scrolled", "\(Int(scroll.contentView.bounds.minY))")
             }
             add("text", scroll)
+            scroll.scrollerStyle = .legacy
+            let split = NSSplitView(frame: NSRect(x: 320, y: 170, width: 300, height: 60))
+            split.isVertical = true
+            split.dividerStyle = .thick
+            for _ in 0..<2 { split.addArrangedSubview(NSTextField(labelWithString: "side")) }
+            split.delegate = self
+            split.setPosition(146, ofDividerAt: 0)
+            add("split", split)
             let host = NSHostingView(rootView: Sui())
             host.frame = NSRect(x: 320, y: 20, width: 300, height: 130)
             add("sui", host)
@@ -240,6 +251,7 @@ final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextField
     func controlTextDidChange(_ n: Notification) { say("field.text", (n.object as! NSTextField).stringValue) }
     func textDidChange(_ n: Notification) { say("text.changed") }
     func textViewDidChangeSelection(_ n: Notification) { say("text.selected", "\(text.selectedRange().location)+\(text.selectedRange().length)") }
+    func splitViewDidResizeSubviews(_ n: Notification) { say("split.at", "\(Int((n.object as! NSSplitView).arrangedSubviews[0].frame.width))") }
     func applicationDidBecomeActive(_ n: Notification) { say("app.active") }
     func applicationDidResignActive(_ n: Notification) { say("app.inactive") }
     func windowDidBecomeKey(_ n: Notification) { say("window.key") }
