@@ -415,7 +415,20 @@ func tour(_ id: String) -> Never {
             check(n != nil, "\(what): \(n.map(describe) ?? "nothing")" + (n.map { String(format: " after %.0f ms", Double($0.firstNs - t) / 1e6) } ?? ""))
             pump(1.2)
             if let n { printImage(what.replacingOccurrences(of: " ", with: "-"), n, side: 560) }
-            if code == 0x1F { strike(0x35); if let n { wait(3) { gone.contains(n.state.id) } } }
+            if code == 0x1F, let n {
+                strike(0x35)
+                check(wait(3) { gone.contains(n.state.id) }, "Escape closes it")
+                let again = Set(windows.keys)
+                strike(code, command: true)
+                wait(6) { windows.values.contains { !again.contains($0.state.id) && $0.pictures > 0 } }
+                pump(1.2)
+                if let m = windows.values.first(where: { !again.contains($0.state.id) }) {
+                    let cancel = CGPoint(x: m.state.frame.width - 136, y: m.state.frame.height - 32)
+                    session.button(0, down: true, m.state.id, at: cancel); session.button(0, down: false, m.state.id, at: cancel)
+                    check(wait(3) { gone.contains(m.state.id) }, "and a click on Cancel")
+                    pump(1)
+                }
+            }
         }
         strike(0x33, command: true)
         pump(1.5)

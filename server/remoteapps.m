@@ -6,6 +6,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 
 #include <dlfcn.h>
+#include <libproc.h>
 #include <math.h>
 #include <os/lock.h>
 #include <stdatomic.h>
@@ -295,6 +296,13 @@ static BOOL dragging_window(void)
 	return NO;
 }
 
+static pid_t owner_of(uint32_t window)
+{
+	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, window));
+	NSDictionary* w = list.firstObject;
+	return [w[(__bridge NSString*)kCGWindowOwnerPID] intValue];
+}
+
 static uint32_t top_window(pid_t pid)
 {
 	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(
@@ -370,7 +378,7 @@ static uint32_t top_window(pid_t pid)
 	uint32_t _inside;    // the window told that the pointer is in it
 	NSMutableDictionary<NSNumber*, NSValue*>* _entered; // and where this Mac's own pointer was then
 	NSInteger _dragCount; // of the drag pasteboard, at the press
-	BOOL _borrowed;       // this Mac's pointer is in use, for a drag and drop
+	BOOL _borrowed;       // this Mac's pointer is in use, for a drag and drop or a panel
 	uint64_t _errand;
 	CGPoint _home;        // where it was
 	pid_t _homeFront;     // what was in front
@@ -379,6 +387,8 @@ static uint32_t top_window(pid_t pid)
 	uint64_t _pressNs;
 	int _pressButton;
 	BOOL _pressInMenu;
+	NSMutableDictionary<NSNumber*, NSNumber*>* _panels; // whose process draws them (0: the app does)
+	NSMutableDictionary<NSNumber*, NSNumber*>* _panelChecks;
 	MRDPSlider* _slider; // that the press took hold of
 
 	dispatch_queue_t _sizeQueue; // apps can take long to resize
@@ -415,6 +425,8 @@ static uint32_t top_window(pid_t pid)
 	_attached = [NSMutableDictionary dictionary];
 	_menus = [NSMutableSet set];
 	_entered = [NSMutableDictionary dictionary];
+	_panels = [NSMutableDictionary dictionary];
+	_panelChecks = [NSMutableDictionary dictionary];
 	_streams = [NSMutableDictionary dictionary];
 	_wanted = [NSMutableDictionary dictionary];
 	_frameLock = OS_UNFAIR_LOCK_INIT;
@@ -532,13 +544,19 @@ static uint32_t top_window(pid_t pid)
 					CGPoint p;
 					if ([self point:&p in:n x:x y:y])
 					{
+						const BOOL panel = self->_direct && [self panel:n];
 						if (!self->_direct)
 							[self uncover:n at:p];
-						else
+						else if (panel)
+							[self borrow:n at:p];
+						else if (!self->_borrowed)
 							[self enter:n at:p];
 						mrdp_input_move_to(self->_input, p.x, p.y);
 						mrdp_input_scroll_pixels_there(self->_input, dx, dy, phase, momentum);
-						[self giveBackSoon];
+						if (panel)
+							[self returnPointerAfter:600];
+						else
+							[self giveBackSoon];
 					}
 				});
 			return YES;
@@ -580,8 +598,7 @@ static uint32_t top_window(pid_t pid)
 				self->_buttonDown = NO;
 				self->_swallow = NO;
 				self->_slider = nil;
-				if (self->_borrowed)
-					[self returnPointer];
+				[self returnPointer];
 			});
 			return YES;
 		}
@@ -1292,8 +1309,49 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 // For keys: which window matters only to the app.
 - (void)aimAt:(uint32_t)number
 {
-	if (_direct)
-		mrdp_input_aim(_input, _pid, number, CGPointZero);
+	if (_direct && !_borrowed)
+		mrdp_input_aim(_input, [self panel:number] ?: _pid, number, CGPointZero);
+}
+
+// ---- Open and save panels ----
+
+// Their frame is the app's and what is in it another process's, in a window
+// just over it: that one takes the keys, and no clicks but the pointer's. 0:
+// not such a panel.
+static pid_t panel_service(CGRect frame)
+{
+	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
+	for (NSDictionary* w in list)
+	{
+		CGRect r;
+		char path[4096] = { 0 };
+		const pid_t pid = [w[(__bridge NSString*)kCGWindowOwnerPID] intValue];
+		if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString*)kCGWindowBounds], &r) &&
+		    CGRectEqualToRect(r, frame) && proc_pidpath(pid, path, sizeof(path)) > 0 && strstr(path, "/com.apple.appkit.xpc.openAndSavePanelService"))
+			return pid;
+	}
+	return 0;
+}
+
+- (pid_t)panel:(uint32_t)number
+{
+	NSNumber* known = _panels[@(number)];
+	if (known)
+		return known.intValue;
+	os_unfair_lock_lock(&_frameLock);
+	NSValue* v = _frames[@(number)];
+	os_unfair_lock_unlock(&_frameLock);
+	if (!number || !v)
+		return 0;
+	const pid_t service = panel_service(NSRectToCGRect(v.rectValue));
+	const uint64_t now = mrdp_now_ns();
+	NSNumber* first = _panelChecks[@(number)];
+	if (!first)
+		_panelChecks[@(number)] = @(now);
+	// The other process can take a moment to come.
+	if (service || (first && now - first.unsignedLongLongValue > 3 * NSEC_PER_SEC))
+		_panels[@(number)] = @(service);
+	return service;
 }
 
 static CGPoint own_pointer(void)
@@ -1773,7 +1831,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		}
 		else if (_pressButton == 0 && !drags_take_events() && drag_count() != _dragCount)
 		{
-			[self borrow:number at:p];
+			[self dragAgain:number to:p];
 			return;
 		}
 	}
@@ -1794,50 +1852,81 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 
 - (void)borrow:(uint32_t)number at:(CGPoint)p
 {
+	_errand++;
+	if (!_borrowed)
+	{
+		_home = own_pointer();
+		_homeFront = 0;
+		front_process(&_homeFront);
+		_homeWindow = top_window(_homeFront);
+		[self leave];
+		_borrowed = YES;
+		mrdp_input_aim(_input, 0, 0, CGPointZero);
+		MRDP_DBG("%s: this Mac's pointer is in use for window %u", _name.UTF8String, number);
+	}
+	const pid_t service = [self panel:number];
+	if (!service)
+	{
+		[self focus:number];
+		[self wait:200 forUncovered:number at:p];
+		return;
+	}
+	const CGRect all = desktop();
+	const CGPoint at = CGPointMake(p.x + all.origin.x, p.y + all.origin.y);
+	for (int i = 0; i < 40; i++)
+	{
+		const uint32_t under = window_under(at);
+		if (under == number || owner_of(under) == service)
+			return;
+		if (i == 0)
+			bring_front(_pid, [self owner:number] ?: number);
+		usleep(5000);
+	}
+}
+
+- (void)dragAgain:(uint32_t)number to:(CGPoint)p
+{
 	mrdp_input_button_at(_input, 0, false, p.x, p.y);
 	for (int i = 0; i < 40 && dragging_window(); i++)
 		usleep(10000);
-	_home = own_pointer();
-	_homeFront = 0;
-	front_process(&_homeFront);
-	_homeWindow = top_window(_homeFront);
-	[self leave];
-	_borrowed = YES;
-	mrdp_input_aim(_input, 0, 0, CGPointZero);
-	[self focus:number];
-	[self wait:200 forUncovered:number at:_press];
+	[self borrow:number at:_press];
 	mrdp_input_button_at(_input, 0, true, _press.x, _press.y);
 	for (int i = 1; i <= 6; i++)
 	{
 		usleep(8000);
 		mrdp_input_move_to(_input, _press.x + (p.x - _press.x) * i / 6, _press.y + (p.y - _press.y) * i / 6);
 	}
-	MRDP_DBG("%s: a drag and drop from window %u: this Mac's pointer is in use for it", _name.UTF8String, number);
+}
+
+- (void)returnPointerAfter:(int)ms
+{
+	const uint64_t errand = ++_errand;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * (int64_t)NSEC_PER_MSEC), _inputQueue, ^{
+		if (self->_errand == errand && !self->_buttonDown)
+			[self returnPointer];
+	});
 }
 
 - (void)returnPointer
 {
-	const uint64_t errand = ++_errand;
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), _inputQueue, ^{
-		if (!self->_borrowed || self->_errand != errand || self->_buttonDown)
-			return;
-		self->_borrowed = NO;
-		// By an event, so that it comes after those of the drag.
-		const CGRect all = desktop();
-		mrdp_input_move_to(self->_input, self->_home.x - all.origin.x, self->_home.y - all.origin.y);
-		if (self->_homeFront && self->_homeFront != self->_pid)
-		{
-			bring_front(self->_homeFront, self->_homeWindow);
-			id app = CFBridgingRelease(AXUIElementCreateApplication(self->_homeFront));
-			AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, 0.5f);
-			id window = ax_value((__bridge AXUIElementRef)app, kAXFocusedWindowAttribute);
-			if (window && ax_window_number((__bridge AXUIElementRef)window) == self->_homeWindow)
-				AXUIElementPerformAction((__bridge AXUIElementRef)window, kAXRaiseAction);
-			self->_told = NO;
-			self->_toldKey = 0;
-			[self hold];
-		}
-	});
+	if (!_borrowed)
+		return;
+	// By an event, so that it comes after those of the drag.
+	const CGRect all = desktop();
+	mrdp_input_move_to(_input, _home.x - all.origin.x, _home.y - all.origin.y);
+	_borrowed = NO;
+	pid_t now = 0;
+	if (!_homeFront || _homeFront == _pid || !front_process(&now) || now == _homeFront)
+		return;
+	bring_front(_homeFront, _homeWindow);
+	id app = CFBridgingRelease(AXUIElementCreateApplication(_homeFront));
+	AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, 0.5f);
+	id window = ax_value((__bridge AXUIElementRef)app, kAXFocusedWindowAttribute);
+	if (window && ax_window_number((__bridge AXUIElementRef)window) == _homeWindow)
+		AXUIElementPerformAction((__bridge AXUIElementRef)window, kAXRaiseAction);
+	_told = NO;
+	_toldKey = 0;
+	[self hold];
 }
 
 // Whether a press there would only move the window: the title bar, or a
@@ -1894,6 +1983,8 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 			mrdp_input_release_all(_input);
 		_swallow = _swallow && down;
 		_buttonDown = NO;
+		if (_borrowed)
+			[self returnPointerAfter:150];
 		return;
 	}
 	if (down)
@@ -1915,10 +2006,13 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		if (_borrowed)
 		{
 			// What is under the pointer has to hear of the drag before the drop.
-			mrdp_input_move_to(_input, p.x, p.y);
-			usleep(120000);
+			if (hypot(p.x - _press.x, p.y - _press.y) > 4)
+			{
+				mrdp_input_move_to(_input, p.x, p.y);
+				usleep(120000);
+			}
 			mrdp_input_button_at(_input, button, false, p.x, p.y);
-			[self returnPointer];
+			[self returnPointerAfter:[self panel:number] ? 600 : 150];
 			return;
 		}
 		// The release of the click that opened a menu, over it by now, picks nothing.
@@ -1935,6 +2029,12 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		return;
 	}
 	[self keep];
+	const BOOL panel = _direct && [self panel:number];
+	if (_borrowed && !panel)
+	{
+		[self returnPointer];
+		[self point:&p in:number x:x y:y];
+	}
 	_press = p;
 	_pressNs = mrdp_now_ns();
 	_pressButton = button;
@@ -1944,7 +2044,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		return;
 	if (_direct)
 	{
-		if (![self attached:number])
+		if (![self attached:number] && !panel)
 			[self wake:number];
 	}
 	else if (![self attached:number] && [self soonCovered:number at:p])
@@ -1977,8 +2077,10 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 			mrdp_input_button_at(_input, 0, false, p.x, p.y);
 		}
 	}
+	if (panel)
+		[self borrow:number at:p];
 	_buttonDown = YES;
-	if (_direct && button == 0)
+	if (_direct && !panel && button == 0)
 	{
 		const CGRect all = desktop();
 		_slider = [MRDPSlider at:CGPointMake(p.x + all.origin.x, p.y + all.origin.y) of:(__bridge AXUIElementRef)_app];
