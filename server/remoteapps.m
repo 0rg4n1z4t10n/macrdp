@@ -299,6 +299,8 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	atomic_uint _lentTo; // the window made key only to be scrolled, or 0
 	uint32_t _lender;    // the window that was key before, or 0: another app was in front
 	uint64_t _loan;
+	uint32_t _stuck;
+	uint64_t _stuckNs;
 
 	dispatch_queue_t _sizeQueue; // apps can take long to resize
 	NSMutableDictionary<NSNumber*, NSValue*>* _wanted;
@@ -624,6 +626,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	if (_options.sound)
 	{
 		_sound = [[MRDPAppAudio alloc] initWithProcess:_pid
+		                                       display:_display ? _display.displayID : 0
 		                                       onSound:^(const int16_t* samples, size_t frames) {
 			                                       NSMutableData* m = message(MSG_SOUND);
 			                                       [m appendBytes:samples length:frames * 4];
@@ -1288,6 +1291,9 @@ static BOOL front_process(pid_t* out)
 	if (!el)
 		return;
 	const uint64_t from = mrdp_now_ns();
+	// Something stays above it: scroll what is there rather than wait each time.
+	if (number == _stuck && from - _stuckNs < 2000000000ull)
+		return;
 	if (!atomic_load(&_lentTo))
 	{
 		pid_t pid = 0;
@@ -1303,8 +1309,15 @@ static BOOL front_process(pid_t* out)
 		[self focus:number];
 		done = [self wait:100 forUncovered:number at:p];
 	}
-	MRDP_DBG("%s: window %u uncovered to scroll it: %d, %.0f ms", _name.UTF8String, number, done,
-	         (double)(mrdp_now_ns() - from) / 1e6);
+	if (!done)
+	{
+		_stuck = number;
+		_stuckNs = mrdp_now_ns();
+	}
+	const uint32_t over = done ? 0 : window_under(CGPointMake(p.x + desktop().origin.x, p.y + desktop().origin.y));
+	NSArray* what = over ? CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, over)) : nil;
+	MRDP_DBG("%s: window %u uncovered to scroll it: %d, %.0f ms %s", _name.UTF8String, number, done,
+	         (double)(mrdp_now_ns() - from) / 1e6, over ? what.firstObject ? [what.firstObject description].UTF8String : "unlisted" : "");
 }
 
 // Keys go to whichever app is in front: this one, before a key of its own.
@@ -1530,6 +1543,10 @@ static BOOL front_process(pid_t* out)
 		if (!CGPointEqualToPoint(o, f.origin))
 			ax_set_position((__bridge AXUIElementRef)el, o);
 		ax_set_size((__bridge AXUIElementRef)el, s);
+		// Now and then one comes out a point short.
+		if (ax_frame((__bridge AXUIElementRef)el, &f) && !CGSizeEqualToSize(f.size, s) && fabs(f.size.width - s.width) < 2 &&
+		    fabs(f.size.height - s.height) < 2)
+			ax_set_size((__bridge AXUIElementRef)el, s);
 		[self soon];
 	});
 }

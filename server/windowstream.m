@@ -226,7 +226,7 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 		// resized until it next draws.
 		__weak MRDPWindowStream* weak = self;
 		const uint64_t resize = ++self->_resizes;
-		for (int ms = 150; self->_lastShot && ms <= 750; ms += 600)
+		for (int ms = 60; self->_lastShot && ms <= 960; ms *= 4)
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * (int64_t)NSEC_PER_MSEC), self->_queue, ^{
 				[weak catchUp:resize];
 			});

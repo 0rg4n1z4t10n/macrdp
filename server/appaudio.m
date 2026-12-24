@@ -19,6 +19,7 @@
 @implementation MRDPAppAudio
 {
 	pid_t _pid;
+	CGDirectDisplayID _display;
 	void (^_onSound)(const int16_t*, size_t);
 	dispatch_queue_t _queue;
 	SCStream* _stream;
@@ -29,11 +30,12 @@
 	NSMutableData* _samples;
 }
 
-- (instancetype)initWithProcess:(pid_t)pid onSound:(void (^)(const int16_t*, size_t))onSound
+- (instancetype)initWithProcess:(pid_t)pid display:(CGDirectDisplayID)display onSound:(void (^)(const int16_t*, size_t))onSound
 {
 	if (!(self = [super init]))
 		return nil;
 	_pid = pid;
+	_display = display;
 	_onSound = [onSound copy];
 	_tries = 5;
 	_silent = SILENCE_FRAMES;
@@ -62,7 +64,10 @@
 	for (SCRunningApplication* a in content.applications)
 		if (a.processID == _pid)
 			app = a;
-	SCDisplay* display = content.displays.firstObject;
+	SCDisplay* display = _display ? nil : content.displays.firstObject;
+	for (SCDisplay* d in content.displays)
+		if (d.displayID == _display)
+			display = d;
 	if (!app || !display)
 		return [self again:error];
 	SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:display
