@@ -86,7 +86,11 @@ func newLog() -> String {
 func expect(_ what: String, _ title: String, within: Double = 2) {
     let ok = wait(within) { logged(what) }
     check(ok, ok ? title : "\(title): the app logged [\(newLog())], not [\(what)]")
+    let now = MacState().others
+    if now != lastOrder { print("          the windows there are \(now) now, not \(lastOrder)") }
+    lastOrder = now
 }
+var lastOrder: [Int] = []
 func command(_ c: String) {
     if let f = FileHandle(forWritingAtPath: "/tmp/wintestapp.cmd") {
         f.write(Data((c + "\n").utf8))

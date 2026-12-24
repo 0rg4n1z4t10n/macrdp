@@ -394,7 +394,7 @@ typedef struct
 	int _paneCount;
 	CGRect _panesOf;
 	uint64_t _panesNs;
-	NSMutableDictionary<NSNumber*, NSValue*>* _entered; // and where this Mac's own pointer was then
+	NSMutableDictionary<NSNumber*, NSValue*>* _entered; // this Mac's own pointer then, and the window's size
 	NSInteger _dragCount; // of the drag pasteboard, at the press
 	BOOL _borrowed;       // this Mac's pointer is in use, for a drag and drop or a panel
 	uint64_t _errand;
@@ -1464,10 +1464,11 @@ static CGPoint own_pointer(void)
 	mrdp_input_aim(_input, to.pid, to.window, to.frame.origin);
 	_inside = to;
 	const CGPoint own = own_pointer();
+	const CGRect now = { own, to.frame.size };
 	NSValue* then = _entered[@(to.window)];
-	if (then && CGPointEqualToPoint(NSPointToCGPoint(then.pointValue), own))
+	if (then && CGRectEqualToRect(NSRectToCGRect(then.rectValue), now))
 		return;
-	_entered[@(to.window)] = [NSValue valueWithPoint:NSPointFromCGPoint(own)];
+	_entered[@(to.window)] = [NSValue valueWithRect:NSRectFromCGRect(now)];
 	const CGRect all = desktop();
 	const CGPoint at = CGPointMake(p.x + all.origin.x, p.y + all.origin.y);
 	NSMutableData* regions = [NSMutableData dataWithLength:MOST_REGIONS * sizeof(uint64_t)];

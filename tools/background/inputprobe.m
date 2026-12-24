@@ -47,6 +47,10 @@ static App *g_target, *g_front;
 static CGRect frame_of(uint32_t window) {
 	NSArray *l = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, window));
 	CGRect r = CGRectZero;
+	if (!l.count) { // not on screen
+		NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
+		l = [all filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"%K = %u", (__bridge NSString *)kCGWindowNumber, window]];
+	}
 	if (l.count) CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)l[0][(__bridge NSString *)kCGWindowBounds], &r);
 	return r;
 }
@@ -1288,7 +1292,7 @@ static void settings(void) {
 			hid(^{ press(d, d.window, at, 0, 1); });
 		} else press(d, d.window, at, 0, 1);
 		if (kind == 1) usleep(900000), press(d, d.window, at, 0, 1);
-		usleep(2000000);
+		usleep(3500000);
 		NSString *after = shown();
 		printf("%s on a row: %s\n", kinds[kind], [before isEqual:after] ? "NOTHING" : after.UTF8String);
 		result("  and", NO);
