@@ -1,6 +1,7 @@
 #!/bin/bash
 # CI: works an app's windows through macrdp (build/macrdp, else viewerhost) as macrdp
-# Viewer does, then with the viewer itself (unless GUI=0). MACRDP_PASSWORD is
+# Viewer does, then some of the Mac's own apps (unless TOUR=0), then with the
+# viewer itself (unless GUI=0). MACRDP_PASSWORD is
 # the password macrdp checks.
 #
 #   tools/remoteapps/ci.sh [OUTDIR] [macrdp options...]
@@ -44,6 +45,13 @@ rc=0
 perl -e 'alarm 150; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --app "$PWD/$app" \
 	--json "$out/results.json" --images || rc=1
 pkill -x WinTestApp
+if [ "${TOUR:-1}" = 1 ]; then
+	for id in com.apple.TextEdit com.apple.Safari com.apple.finder com.apple.systempreferences com.apple.Notes; do
+		echo "---- $id"
+		perl -e 'alarm 60; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --tour "$id" --images \
+			--json "$out/tour-$id.json" || rc=1
+	done
+fi
 gui="dist/macrdp Viewer.app/Contents/MacOS/macrdp-viewer"
 if [ -x "$gui" ] && [ "${GUI:-1}" = 1 ]; then
 	echo "---- macrdp Viewer's own windows"

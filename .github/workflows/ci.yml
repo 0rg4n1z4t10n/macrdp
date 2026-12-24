@@ -502,6 +502,7 @@ jobs:
         env:
           MACRDP_PASSWORD: ci-secret
           GUI: 0
+          TOUR: 0
         run: tools/remoteapps/ci.sh out/apps
       - name: Sign in with NLA
         env:

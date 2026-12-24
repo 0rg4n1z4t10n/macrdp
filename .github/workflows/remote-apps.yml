@@ -37,6 +37,7 @@ jobs:
         env:
           MACRDP_PASSWORD: ci-secret
           GUI: 0
+          TOUR: 0
         run: tools/remoteapps/ci.sh out/apps-own --set apps-screen=own
       - name: How macOS captures single windows
         if: always()

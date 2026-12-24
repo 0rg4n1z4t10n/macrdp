@@ -3,9 +3,11 @@
 //
 //   macrdp-apps-bench --app PATH-TO-WinTestApp.app [--host H] [--port P]
 //                     [--user U] [--json FILE] [--images]
+//   macrdp-apps-bench --tour BUNDLE-IDENTIFIER [the same options]
 //
 // The app is tools/remoteapps/wintestapp.m, on this same Mac. The password
-// comes from MACRDP_PASSWORD. --images prints pictures as base64 PNGs.
+// comes from MACRDP_PASSWORD. --images prints pictures as base64 PNGs. --tour
+// opens one of the Mac's own apps, resizes it and, in TextEdit, types.
 
 import AppKit
 import CoreVideo
@@ -126,6 +128,7 @@ var counts: [UInt32: Int] = [:]
 var encodeUs: [Double] = [], decodeUs: [Double] = []
 var lastLevel: [UInt32: Int] = [:]
 var sizes: [(ns: UInt64, window: UInt32, width: Int, height: Int)] = []
+var fresh: [(ns: UInt64, window: UInt32)] = [] // pictures that show something new
 var shm: Shm?
 
 func level(_ grey: Int) -> Int? {
@@ -150,6 +153,7 @@ func received(_ p: RemoteWindowPicture) {
     encodeUs.append(Double(p.encodeUs))
     decodeUs.append(Double(p.decodeUs))
     sizes.append((p.decodedNs, p.window, p.width, p.height))
+    if !p.refresh { fresh.append((p.decodedNs, p.window)) }
     if let n = measured[p.window], let shm {
         let at = shm.patch(n), size = shm.size(n)
         let k = Double(p.width) / max(size.width, 1)
@@ -178,7 +182,7 @@ func percentile(_ v: [Double], _ p: Double) -> Double {
 
 func resetMeasures() {
     lock.lock()
-    pixelMs = [:]; stampMs = []; counts = [:]; encodeUs = []; decodeUs = []; sizes = []
+    pixelMs = [:]; stampMs = []; counts = [:]; encodeUs = []; decodeUs = []; sizes = []; fresh = []
     lock.unlock()
 }
 
@@ -276,10 +280,105 @@ func finishUp() -> Never {
     exit(failures == 0 ? 0 : 1)
 }
 
+// MARK: One of the Mac's own apps
+
+func strike(_ code: UInt16, command: Bool = false) {
+    if command { session.key(0x37, down: true) }
+    session.key(code, down: true)
+    session.key(code, down: false)
+    if command { session.key(0x37, down: false) }
+}
+
+func describe(_ w: Seen) -> String {
+    "'\(w.state.title)' \(Int(w.state.frame.width))x\(Int(w.state.frame.height))\(w.state.attached ? " attached" : "")\(w.state.flags.contains(.onTop) ? " on top" : "")"
+}
+
+/// Milliseconds from sending each event to the next new picture of the window.
+func answers(_ window: UInt32, _ count: Int, _ send: (Int) -> Void) -> [Double] {
+    var ms: [Double] = []
+    for i in 0..<count {
+        resetMeasures()
+        let t = uptimeNs()
+        send(i)
+        var hit: UInt64?
+        wait(1) {
+            lock.lock()
+            hit = fresh.first { $0.window == window && $0.ns > t }?.ns
+            lock.unlock()
+            return hit != nil
+        }
+        if let hit { ms.append(Double(hit - t) / 1e6) }
+        pump(0.12)
+    }
+    return ms
+}
+
+func tour(_ id: String) -> Never {
+    let short = id.split(separator: ".").last.map(String.init) ?? id
+    let asked = uptimeNs()
+    session.open(app: id, screen: CGSize(width: 1440, height: 900), scale: 2)
+    check(wait(20) { app != nil }, "\(short) opened: \(app?.name ?? lastApp?.why ?? "no answer")")
+    guard app != nil else { finishUp() }
+    var w = newWindow(attached: false, after: [], within: 6)
+    if w == nil { strike(0x2D, command: true); w = newWindow(attached: false, after: [], within: 6) }
+    guard let w else {
+        check(false, "\(short) shows a window: \(windows.values.map(describe))")
+        finishUp()
+    }
+    check(true, String(format: "its window came %.0f ms after asking", Double(w.firstNs - asked) / 1e6))
+    pump(2)
+    check(true, "its windows: \(windows.values.map(describe).joined(separator: ", "))")
+    printImage(short, w, side: 640)
+    let one = w.state.id
+    if w.state.flags.contains(.resizable) {
+        let t = uptimeNs()
+        let size = CGSize(width: 760, height: 520)
+        session.resize(one, to: size)
+        wait(2) { abs(w.state.frame.width - size.width) < 1 && abs(Double(w.width) / w.state.scale - size.width) < 1 }
+        check(abs(Double(w.width) / w.state.scale - Double(w.state.frame.width)) < 1.5,
+              String(format: "asked for 760x520, it is %.0fx%.0f, its picture %dx%d, %.0f ms after", w.state.frame.width, w.state.frame.height,
+                     w.width, w.height, Double(uptimeNs() - t) / 1e6))
+    }
+    if short == "TextEdit" {
+        session.focus(one)
+        pump(0.5)
+        let letters: [UInt16] = [0x04, 0x0E, 0x25, 0x25, 0x1F, 0x31, 0x0D, 0x1F, 0x0F, 0x25, 0x02, 0x31]
+        let ms = answers(one, 24) { strike(letters[$0 % letters.count]) }
+        results["typing"] = ["p50": percentile(ms, 0.5), "p95": percentile(ms, 0.95)]
+        check(ms.count > 18, String(format: "typing: key sent to picture shown p50 %.1f p95 %.1f ms (%d of 24)", percentile(ms, 0.5), percentile(ms, 0.95), ms.count))
+        session.text("Olá, こんにちは 👋 — typed as text")
+        pump(0.6)
+        printImage("TextEdit-typed", w, side: 640)
+        for (what, code) in [("an open panel", UInt16(0x1F)), ("a save question", UInt16(0x0D))] {
+            let known = Set(windows.keys)
+            let t = uptimeNs()
+            strike(code, command: true)
+            var n: Seen?
+            wait(6) { n = windows.values.first { !known.contains($0.state.id) && $0.pictures > 0 }; return n != nil }
+            check(n != nil, "\(what): \(n.map(describe) ?? "nothing")" + (n.map { String(format: " after %.0f ms", Double($0.firstNs - t) / 1e6) } ?? ""))
+            pump(1.2)
+            if let n { printImage(what.replacingOccurrences(of: " ", with: "-"), n, side: 560) }
+            if code == 0x1F { strike(0x35); if let n { wait(3) { gone.contains(n.state.id) } } }
+        }
+        strike(0x02, command: true)
+        pump(1)
+    } else {
+        let middle = CGPoint(x: w.state.frame.width * 0.6, y: w.state.frame.height * 0.6)
+        let ms = answers(one, 12) { session.scroll(one, at: middle, dx: 0, dy: $0 % 2 == 0 ? -60 : 40, phase: 0, momentum: 0) }
+        check(true, String(format: "scrolling: sent to picture shown p50 %.1f p95 %.1f ms (%d of 12)", percentile(ms, 0.5), percentile(ms, 0.95), ms.count))
+        printImage(short + "-resized", w, side: 640)
+    }
+    if short == "finder" { finishUp() }
+    session.act(.quit)
+    check(wait(6) { lastApp?.state == .gone }, "it quits: \(windows.values.map(describe))")
+    finishUp()
+}
+
 // MARK: The apps there
 
 check(wait(10) { welcome != nil || closed != nil } && welcome != nil, "signed in (\(closed ?? "protocol \(welcome?.version ?? 0)"))")
 if welcome == nil { finishUp() }
+if let id = arg("--tour") { tour(id) }
 var list: [[String: Any]] = []
 session.request("apps.list") { r in
     if case .success(let (j, _)) = r { DispatchQueue.main.async { list = j["apps"] as? [[String: Any]] ?? [] } }
