@@ -1,4 +1,4 @@
-// macrdp: sliders, scroll bars and dividers by accessibility. See handle.h.
+// macrdp: sliders and dividers by accessibility. See handle.h.
 
 #import "handle.h"
 
@@ -69,18 +69,17 @@ static BOOL in_a_page(id el)
 		role = value_of(el, kAXRoleAttribute);
 	}
 	const BOOL divider = [role isEqual:(__bridge NSString*)kAXSplitterRole];
-	const BOOL bar = [role isEqual:(__bridge NSString*)kAXScrollBarRole];
-	if (!divider && !bar && ![role isEqual:(__bridge NSString*)kAXSliderRole])
+	if (!divider && ![role isEqual:(__bridge NSString*)kAXSliderRole])
 		return nil;
 	Boolean settable = false;
 	if (AXUIElementIsAttributeSettable((__bridge AXUIElementRef)el, kAXValueAttribute, &settable) != kAXErrorSuccess ||
 	    !settable || in_a_page(el))
 		return nil;
 	MRDPHandle* h = [MRDPHandle new];
-	return [h take:el divider:divider bar:bar at:point] ? h : nil;
+	return [h take:el divider:divider at:point] ? h : nil;
 }
 
-- (BOOL)take:(id)el divider:(BOOL)divider bar:(BOOL)bar at:(CGPoint)point
+- (BOOL)take:(id)el divider:(BOOL)divider at:(CGPoint)point
 {
 	CGRect track;
 	if (!number_of(el, kAXValueAttribute, &_from) || !frame_of(el, &track))
@@ -91,13 +90,10 @@ static BOOL in_a_page(id el)
 	const BOOL upright = [value_of(el, kAXOrientationAttribute) isEqual:(__bridge NSString*)kAXVerticalOrientationValue];
 	_across = divider ? upright : !upright;
 	_start = _across ? point.x : point.y;
-	_least = bar ? 0 : -HUGE_VAL;
-	_most = bar ? 1 : HUGE_VAL;
-	if (!bar)
-	{
-		number_of(el, kAXMinValueAttribute, &_least);
-		number_of(el, kAXMaxValueAttribute, &_most);
-	}
+	_least = -HUGE_VAL;
+	_most = HUGE_VAL;
+	number_of(el, kAXMinValueAttribute, &_least);
+	number_of(el, kAXMaxValueAttribute, &_most);
 	if (divider)
 	{
 		_perPoint = 1;
@@ -114,12 +110,11 @@ static BOOL in_a_page(id el)
 	const double room = length - knobLength;
 	if (room < 1)
 		return NO;
-	const BOOL up = !_across && !bar;
-	_perPoint = (_most - _least) / room * (up ? -1 : 1);
+	_perPoint = (_most - _least) / room * (_across ? 1 : -1);
 	if (!CGRectContainsPoint(CGRectInset(knob, -1, -1), point))
 	{
 		const double along = _start - (_across ? track.origin.x : track.origin.y) - knobLength / 2;
-		_from = up ? _most + along * _perPoint : _least + along * _perPoint;
+		_from = (_across ? _least : _most) + along * _perPoint;
 		[self want:_from];
 	}
 	return YES;

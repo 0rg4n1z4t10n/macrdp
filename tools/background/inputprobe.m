@@ -818,10 +818,23 @@ static void switching(void) {
 
 static void held(void) {
 	App *t = g_target;
-	NSArray *s = t.layout[@"slider"], *x = t.layout[@"text"], *v = t.layout[@"split"];
+	NSArray *s = t.layout[@"slider"], *x = t.layout[@"text"];
 	const CGPoint knob = CGPointMake([s[0] doubleValue] + 12, centre(t, @"slider").y);
 	const CGPoint bar = CGPointMake([x[0] doubleValue] + [x[2] doubleValue] - 8, [x[1] doubleValue] + 12);
-	const CGPoint divider = CGPointMake([v[0] doubleValue] + [v[2] doubleValue] / 2, centre(t, @"split").y);
+	const CGPoint divider = centre(t, @"divider");
+	const CGRect f = frame_of(t.window);
+	for (NSString *part in @[ @"slider", @"divider" ]) {
+		const CGPoint c = centre(t, part);
+		id el = ax_at(CGPointMake(f.origin.x + c.x, f.origin.y + c.y));
+		printf("%s at %.0f,%.0f: %s, value %s of %s to %s, %s\n", part.UTF8String, c.x, c.y, [ax_get(el, @"AXRole") description].UTF8String,
+		       [ax_get(el, @"AXValue") description].UTF8String, [ax_get(el, @"AXMinValue") description].UTF8String,
+		       [ax_get(el, @"AXMaxValue") description].UTF8String, [ax_get(el, @"AXOrientation") description].UTF8String);
+		rest();
+		const double now = [ax_get(el, @"AXValue") doubleValue];
+		const int e = ax_set(el, kAXValueAttribute, (__bridge CFTypeRef) @(now + 20));
+		result([NSString stringWithFormat:@"  20 more by accessibility (%d)", e].UTF8String, NO);
+		ax_set(el, kAXValueAttribute, (__bridge CFTypeRef) @(now));
+	}
 	rest();
 	activate(t);
 	result("told active", NO);

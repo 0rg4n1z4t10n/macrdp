@@ -179,7 +179,7 @@ static void say(const char* fmt, ...)
 }
 @end
 
-@interface TestWindow : NSWindow <NSWindowDelegate, NSTextFieldDelegate>
+@interface TestWindow : NSWindow <NSWindowDelegate, NSTextFieldDelegate, NSSplitViewDelegate>
 @property(nonatomic) int number;
 @property(nonatomic) CALayer* patch;
 @property(nonatomic) NSView* patchView;
@@ -259,6 +259,16 @@ static void write_layout(void);
 	slider.autoresizingMask = NSViewMinYMargin;
 	[c addSubview:slider];
 	_named[@"slider"] = slider;
+	NSSplitView* split = [[NSSplitView alloc] initWithFrame:NSMakeRect(20, 6, 420, 24)];
+	split.vertical = YES;
+	split.dividerStyle = NSSplitViewDividerStyleThick;
+	split.delegate = self;
+	split.autoresizingMask = NSViewMaxYMargin;
+	for (int i = 0; i < 2; i++)
+		[split addArrangedSubview:[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 24)]];
+	[c addSubview:split];
+	[split setPosition:206 ofDividerAtIndex:0];
+	_named[@"split"] = split;
 	for (int i = 0; i < 2; i++)
 	{
 		Card* card = [[Card alloc] initWithFrame:NSMakeRect(320 + 60 * i, top - 256, 40, 24)];
@@ -276,6 +286,11 @@ static void write_layout(void);
 - (void)popped:(NSPopUpButton*)b
 {
 	say("popup w%d '%s'", _number, b.titleOfSelectedItem.UTF8String);
+}
+- (void)splitViewDidResizeSubviews:(NSNotification*)n
+{
+	NSSplitView* s = n.object;
+	say("split w%d %.0f", _number, s.arrangedSubviews[0].frame.size.width);
 }
 - (void)slid:(NSSlider*)s
 {

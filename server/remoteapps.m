@@ -329,7 +329,7 @@ static uint32_t top_window(pid_t pid)
 	os_unfair_lock _frameLock;
 	NSMutableDictionary<NSNumber*, NSValue*>* _frames;
 	NSMutableDictionary<NSNumber*, id>* _elements;
-	NSMutableSet<NSNumber*>* _attached;
+	NSMutableDictionary<NSNumber*, NSNumber*>* _attached; // to which window
 	NSMutableSet<NSNumber*>* _menus;
 	NSMutableDictionary<NSNumber*, MRDPWindowStream*>* _streams;
 	uint32_t _key; // the app's key window
@@ -357,6 +357,7 @@ static uint32_t top_window(pid_t pid)
 	BOOL _looked;        // for that, queue
 	BOOL _told;         // the app was told that it is active
 	uint32_t _toldKey;  // and that this window is key
+	uint64_t _toldNs;
 	atomic_bool _active; // it says that it is
 	id _lit;             // the menu item that the pointer is over
 	uint32_t _inside;    // the window told that the pointer is in it
@@ -406,7 +407,7 @@ static uint32_t top_window(pid_t pid)
 	_windows = [NSMutableDictionary dictionary];
 	_frames = [NSMutableDictionary dictionary];
 	_elements = [NSMutableDictionary dictionary];
-	_attached = [NSMutableSet set];
+	_attached = [NSMutableDictionary dictionary];
 	_menus = [NSMutableSet set];
 	_streams = [NSMutableDictionary dictionary];
 	_wanted = [NSMutableDictionary dictionary];
@@ -544,7 +545,7 @@ static uint32_t top_window(pid_t pid)
 				dispatch_async(_inputQueue, ^{
 					if (down)
 						[self hold];
-					[self aimAt:self->_toldKey];
+					[self aimAt:[self keyWindow]];
 					mrdp_input_mac_key(self->_input, key, down != 0);
 				});
 			return YES;
@@ -558,7 +559,7 @@ static uint32_t top_window(pid_t pid)
 			if (n)
 				dispatch_async(_inputQueue, ^{
 					[self hold];
-					[self aimAt:self->_toldKey];
+					[self aimAt:[self keyWindow]];
 					unichar* u = malloc(n * sizeof(unichar));
 					[s getCharacters:u range:NSMakeRange(0, n)];
 					mrdp_input_text(self->_input, u, n);
@@ -989,7 +990,7 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 		if (w.ax)
 			_elements[@(w.number)] = w.ax;
 		if (w.kind == KIND_ATTACHED)
-			[_attached addObject:@(w.number)];
+			_attached[@(w.number)] = @(w.parent);
 	}
 	for (MRDPRemoteWindow* w in _windows.allValues)
 		if (w.ax)
@@ -1382,21 +1383,49 @@ static NSCursor* cursor_over(AXUIElementRef app, CGPoint p)
 // at that Mac.
 - (void)wake:(uint32_t)number
 {
-	if (_pid <= 0 || ![self elementOf:number])
+	if (_pid <= 0 || !number || ![self elementOf:number])
 		return;
 	pid_t front = 0;
 	const BOOL inFront = front_process(&front) && front == _pid;
+	const uint32_t key = [self keyWindow];
 	if (!inFront && (!_told || !atomic_load(&_active)))
 	{
 		mrdp_direct_set_active(_pid, number, true);
-		_told = YES;
-		_toldKey = 0;
 		atomic_store(&_active, true);
 	}
-	if (_toldKey == number)
+	else if (key == number || [self owner:key] == number)
 		return;
+	else
+	{
+		// AppKit only takes another key window with a new start, and some apps
+		// miss one that comes at once.
+		mrdp_direct_set_active(_pid, key, false);
+		usleep(40000);
+		mrdp_direct_set_active(_pid, number, true);
+	}
 	mrdp_direct_make_key(_pid, number);
+	_told = YES;
 	_toldKey = number;
+	_toldNs = mrdp_now_ns();
+}
+
+- (uint32_t)owner:(uint32_t)number
+{
+	os_unfair_lock_lock(&_frameLock);
+	const uint32_t owner = _attached[@(number)].unsignedIntValue;
+	os_unfair_lock_unlock(&_frameLock);
+	return owner;
+}
+
+// The app's own word for it is some 50 ms old.
+- (uint32_t)keyWindow
+{
+	if (_toldKey && mrdp_now_ns() - _toldNs < 300 * NSEC_PER_MSEC)
+		return _toldKey;
+	os_unfair_lock_lock(&_frameLock);
+	const uint32_t key = _key;
+	os_unfair_lock_unlock(&_frameLock);
+	return key;
 }
 
 - (id)elementOf:(uint32_t)number
@@ -1418,7 +1447,7 @@ static NSCursor* cursor_over(AXUIElementRef app, CGPoint p)
 - (BOOL)attached:(uint32_t)number
 {
 	os_unfair_lock_lock(&_frameLock);
-	const BOOL yes = [_attached containsObject:@(number)];
+	const BOOL yes = _attached[@(number)] != nil;
 	os_unfair_lock_unlock(&_frameLock);
 	return yes;
 }
@@ -1653,10 +1682,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 {
 	if (_direct)
 	{
-		os_unfair_lock_lock(&_frameLock);
-		const uint32_t window = _key;
-		os_unfair_lock_unlock(&_frameLock);
-		[self wake:_toldKey && [self elementOf:_toldKey] ? _toldKey : window];
+		[self wake:[self keyWindow]];
 		return;
 	}
 	if (atomic_load(&_lentTo))
@@ -1779,10 +1805,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 			bring_front(self->_homeFront, self->_homeWindow);
 			self->_told = NO;
 			self->_toldKey = 0;
-			os_unfair_lock_lock(&self->_frameLock);
-			const uint32_t key = self->_key;
-			os_unfair_lock_unlock(&self->_frameLock);
-			[self wake:key];
+			[self wake:[self keyWindow]];
 		}
 	});
 }

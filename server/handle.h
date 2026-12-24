@@ -1,5 +1,5 @@
-// macrdp: a slider's knob, a scroll bar's or a divider between panes, dragged
-// by accessibility. AppKit follows one by this Mac's own mouse button, so
+// macrdp: a slider's knob, or a divider between panes, dragged by
+// accessibility. AppKit follows one by this Mac's own mouse button, so
 // events that only the app gets don't move it.
 #pragma once
 

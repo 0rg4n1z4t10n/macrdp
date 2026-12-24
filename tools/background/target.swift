@@ -250,6 +250,10 @@ final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextField
             let r = v.convert(v.bounds, to: nil)
             layout[k] = [r.minX, window.frame.height - r.maxY, r.width, r.height]
         }
+        if let split = named["split"] as? NSSplitView {
+            let r = split.convert(split.arrangedSubviews[0].frame, to: nil)
+            layout["divider"] = [r.maxX, window.frame.height - r.maxY, split.dividerThickness, r.height]
+        }
         try! JSONSerialization.data(withJSONObject: layout).write(to: URL(fileURLWithPath: layoutPath), options: .atomic)
         say("ready")
     }
