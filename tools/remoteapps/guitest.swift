@@ -165,6 +165,8 @@ pause(0.5)
 here = windows(of: pid).first { $0.number == first.number }?.frame ?? here
 picture("viewer-window", here.insetBy(dx: -50, dy: -50))
 
+command("unsheet 1")
+pause(0.8)
 command("quit")
 check(wait(6) { local.isTerminated }, "it ends when the remote app does")
 print(failures == 0 ? "all passed" : "\(failures) failed")

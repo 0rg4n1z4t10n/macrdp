@@ -355,6 +355,7 @@ static int canvas_side(int pixels)
 		memcpy(to + (size_t)row * ts, from + (size_t)(y + row) * fs + (size_t)x * 4, (size_t)w * 4);
 	CVPixelBufferUnlockBaseAddress(frame, kCVPixelBufferLock_ReadOnly);
 	_live = YES;
+	_startsLeft = 5;
 	[self finish:canvas width:w height:h];
 	CVPixelBufferRelease(canvas);
 }
@@ -625,8 +626,9 @@ static void own_colours(uint8_t* row, int w)
 // Queue: the encoder dropped a picture.
 - (void)lost:(MRDPViewerEncoder*)encoder mask:(NSData*)mask shot:(MRDPWindowShot*)shot
 {
-	if (!shot.mask)
-		shot.mask = mask;
+	MRDPWindowShot* next = _pendingShot ?: shot;
+	if (!next.mask)
+		next.mask = mask;
 	if (_encoder != encoder)
 		return;
 	if (_outstanding > 0)

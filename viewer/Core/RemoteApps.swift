@@ -50,6 +50,8 @@ public struct RemoteWindowState: Equatable, Sendable {
     public var id: UInt32
     /// The window it belongs to (a sheet, popover, menu or tooltip), or 0.
     public var parent: UInt32
+    /// The window whose place it takes (another tab of it), or 0.
+    public var instead: UInt32
     public var attached: Bool
     public var flags: RemoteWindowFlags
     /// Points, from the top left of the remote screen.
@@ -127,6 +129,8 @@ public final class RemoteAppSession {
 
     /// Why it closed, when the Mac's certificate is not the one it had: its new fingerprint.
     public private(set) var changedCertificate: String?
+
+    public private(set) var signInRefused = false
 
     private let connection: ViewerConnection
     private let options: Options
@@ -212,6 +216,9 @@ public final class RemoteAppSession {
         send(Msg.windowAction) { w in w.u32(window); w.u8(action.rawValue) }
     }
 
+    /// A whole new picture of a window.
+    public func wantPicture(_ window: UInt32) { send(Msg.windowKeyframe) { $0.u32(window) } }
+
     public func act(_ action: RemoteAppAction) { send(Msg.appAction) { $0.u8(action.rawValue) } }
 
     /// Points from the window's top left.
@@ -272,6 +279,7 @@ public final class RemoteAppSession {
             var w = ViewerWelcome(width: width, height: height, codec: codec, displayWidth: dw, displayHeight: dh, hostName: r.str())
             w.version = version
             if !ok || version < 3 {
+                signInRefused = !ok
                 let message = !ok ? (why.isEmpty ? "Sign-in failed." : why)
                     : "\(w.hostName) runs an older macrdp, which can't show single apps. Update macrdp on it."
                 onMain { self.onClose?(message); self.onClose = nil }
@@ -289,14 +297,14 @@ public final class RemoteAppSession {
             let info = RemoteAppInfo(state: state, pid: Int(Int32(bitPattern: r.u32())), name: r.str(), bundleId: r.str(), why: r.str())
             onMain { self.onApp?(info) }
         case Msg.window:
-            let id = r.u32(), parent = r.u32()
+            let id = r.u32(), parent = r.u32(), instead = r.u32()
             let attached = r.u8() == 1
             let flags = RemoteWindowFlags(rawValue: r.u16())
             let frame = CGRect(x: Double(r.f32()), y: Double(r.f32()), width: Double(r.f32()), height: Double(r.f32()))
             let scale = Double(r.f32())
             let title = r.str()
             guard !r.bad else { return }
-            let state = RemoteWindowState(id: id, parent: parent, attached: attached, flags: flags, frame: frame, scale: scale, title: title)
+            let state = RemoteWindowState(id: id, parent: parent, instead: instead, attached: attached, flags: flags, frame: frame, scale: scale, title: title)
             onMain { self.onWindow?(state) }
         case Msg.windowGone:
             let id = r.u32()

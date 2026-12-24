@@ -136,7 +136,7 @@ the window into one on its screen.
 | --- | --- | --- |
 | 68 | pointer shape | as above, in the viewer's pixels |
 | 96 | app | u8 state (1 running, 2 quit, 3 could not open, 4 hidden, 5 shown), u32 process, str name, str bundle identifier, str why not |
-| 97 | window | u32 window, u32 parent (or 0), u8 kind (0 stands on its own; 1 belongs to its parent: a sheet, popover, menu or tooltip), u16 flags, f32 x, f32 y, f32 width, f32 height, f32 pixels a point, str title. Sent when a window opens and whenever any of it changes. |
+| 97 | window | u32 window, u32 parent (or 0), u32 the window it takes the place of (a tab of it, or 0), u8 kind (0 stands on its own; 1 belongs to its parent: a sheet, popover, menu or tooltip), u16 flags, f32 x, f32 y, f32 width, f32 height, f32 pixels a point, str title. Sent when a window opens and whenever any of it changes. |
 | 98 | window gone | u32 window |
 | 99 | window format | u32 window, then as format |
 | 100 | window picture | u32 window, u16 width, u16 height (pixels: the window is this top left part of the picture), then as picture |

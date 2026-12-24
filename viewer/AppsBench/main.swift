@@ -515,7 +515,7 @@ if let second = newWindow(attached: false, after: known, within: 4) {
     command("title 2 Renamed")
     check(wait(2) { second.state.title == "Renamed" }, "a new title: \(second.state.title)")
     let before = second.state.frame
-    command("move 2 \(Int(before.minX) + 50) \(Int(before.minY) + 40)")
+    command("shift 2 50 40")
     check(wait(2) { second.state.frame.minX - before.minX == 50 && !second.state.flags.contains(.ourDoing) }, "it moves by itself: \(second.state.frame.origin)")
     mark()
     session.act(.minimise, on: two)

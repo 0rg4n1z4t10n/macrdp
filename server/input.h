@@ -4,6 +4,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 typedef struct mrdp_input mrdp_input;
 
@@ -31,6 +32,9 @@ void mrdp_input_button_at(mrdp_input* in, int button, bool down, double x, doubl
 // moves down). phase: 0 none (a wheel), 1 began, 2 changed, 3 ended,
 // 4 cancelled, 5 may begin. momentum: 0 none, 1 began, 2 changed, 3 ended.
 void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int momentum);
+// Pointer events go to one window of a process from now on, whatever covers
+// it and without the pointer moving. pid 0: back to what is under the pointer.
+void mrdp_input_set_target(mrdp_input* in, pid_t pid, uint32_t window);
 // A Mac virtual key code (kVK_*).
 void mrdp_input_mac_key(mrdp_input* in, uint16_t keycode, bool down);
 // Types text that has no key, as the iPhone's on-screen keyboard sends it.

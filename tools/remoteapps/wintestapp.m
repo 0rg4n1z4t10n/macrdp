@@ -124,7 +124,7 @@ static void say(const char* fmt, ...)
 {
 	NSMenu* m = [[NSMenu alloc] initWithTitle:@"Context"];
 	for (int i = 1; i <= 6; i++)
-		[m addItemWithTitle:[NSString stringWithFormat:@"Context %d", i] action:@selector(picked:) keyEquivalent:@""];
+		[m addItemWithTitle:[NSString stringWithFormat:@"Context %d", i] action:@selector(picked:) keyEquivalent:@""].target = self;
 	return m;
 }
 - (void)picked:(NSMenuItem*)item
@@ -481,6 +481,10 @@ static void write_layout(void)
 		[w setFrameTopLeftPoint:NSMakePoint(x, NSScreen.screens[0].frame.size.height - y)];
 	else if ([c isEqualToString:@"sheet"])
 		[w showSheet:nil];
+	else if ([c isEqualToString:@"unsheet"])
+		[w endSheet:w.attachedSheet returnCode:NSModalResponseCancel];
+	else if ([c isEqualToString:@"shift"])
+		[w setFrameOrigin:NSMakePoint(w.frame.origin.x + x, w.frame.origin.y - y)];
 	else if ([c isEqualToString:@"popover"])
 		[w showPopover:nil];
 	else if ([c isEqualToString:@"openpanel"])

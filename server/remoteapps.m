@@ -232,6 +232,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 @interface MRDPRemoteWindow : NSObject
 @property(nonatomic) uint32_t number;
 @property(nonatomic) uint32_t parent;
+@property(nonatomic) uint32_t instead; // the window it took the place of (a tab), or 0
 @property(nonatomic) CGRect frame;
 @property(nonatomic) double scale;
 @property(nonatomic) CGPoint corner; // the top left of the display it is on
@@ -281,6 +282,8 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	NSMutableDictionary<NSNumber*, NSValue*>* _frames;
 	NSMutableDictionary<NSNumber*, id>* _elements;
 	NSMutableSet<NSNumber*>* _attached;
+	NSMutableDictionary<NSNumber*, MRDPWindowStream*>* _streams;
+	uint32_t _key; // the app's key window
 
 	dispatch_queue_t _inputQueue; // events, in order
 	mrdp_input* _input;
@@ -316,6 +319,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	_frames = [NSMutableDictionary dictionary];
 	_elements = [NSMutableDictionary dictionary];
 	_attached = [NSMutableSet set];
+	_streams = [NSMutableDictionary dictionary];
 	_wanted = [NSMutableDictionary dictionary];
 	_frameLock = OS_UNFAIR_LOCK_INIT;
 	_viewerScale = 2;
@@ -374,17 +378,13 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 		case MSG_WINDOW_ACK:
 		{
 			const uint32_t n = get32(r), number = get32(r), us = get32(r);
-			dispatch_async(_queue, ^{
-				[self->_windows[@(n)].stream acknowledged:number decodeUs:us];
-			});
+			[[self streamOf:n] acknowledged:number decodeUs:us];
 			return YES;
 		}
 		case MSG_WINDOW_KEYFRAME:
 		{
 			const uint32_t n = get32(r);
-			dispatch_async(_queue, ^{
-				[self->_windows[@(n)].stream needKeyframe];
-			});
+			[[self streamOf:n] needKeyframe];
 			return YES;
 		}
 		case MSG_WINDOW_MOVE:
@@ -418,9 +418,13 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 					CGPoint p;
 					if ([self point:&p in:n x:x y:y])
 					{
-						[self reach:n at:p];
+						// The wheel turns what is under the pointer without
+						// bringing it to the front.
+						const BOOL covered = ![self attached:n] && [self covered:n at:p];
+						mrdp_input_set_target(self->_input, covered ? self->_pid : 0, n);
 						mrdp_input_move_to(self->_input, p.x, p.y);
 						mrdp_input_scroll_pixels(self->_input, dx, dy, phase, momentum);
+						mrdp_input_set_target(self->_input, 0, 0);
 					}
 				});
 			return YES;
@@ -431,6 +435,8 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 			const uint8_t down = get8(r);
 			if (!r->bad)
 				dispatch_async(_inputQueue, ^{
+					if (down)
+						[self hold];
 					mrdp_input_mac_key(self->_input, key, down != 0);
 				});
 			return YES;
@@ -443,6 +449,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 			const NSUInteger n = MIN(s.length, (NSUInteger)4096);
 			if (n)
 				dispatch_async(_inputQueue, ^{
+					[self hold];
 					unichar* u = malloc(n * sizeof(unichar));
 					[s getCharacters:u range:NSMakeRange(0, n)];
 					mrdp_input_text(self->_input, u, n);
@@ -789,6 +796,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	for (MRDPRemoteWindow* w in _windows.allValues)
 		if (w.ax)
 			_elements[@(w.number)] = w.ax;
+	_key = _windows[@(front)] ? front : _lastMain;
 	os_unfair_lock_unlock(&_frameLock);
 
 	// Back to front, so that a window is there before what is attached to it.
@@ -798,6 +806,12 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	for (MRDPRemoteWindow* w in order.reverseObjectEnumerator)
 		if (w.kind == KIND_ATTACHED)
 			[self announce:w];
+	os_unfair_lock_lock(&_frameLock);
+	[_streams removeAllObjects];
+	for (MRDPRemoteWindow* w in _windows.allValues)
+		if (w.stream)
+			_streams[@(w.number)] = w.stream;
+	os_unfair_lock_unlock(&_frameLock);
 	if (opened.count)
 	{
 		NSMutableArray* numbers = [NSMutableArray array];
@@ -814,8 +828,24 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	}
 }
 
-// Queue. Windows that are no longer on the screen: closed, minimised, or
-// (a tab) replaced by another in the same place.
+// Whether a window that is not on the screen is on another space of it.
+static BOOL on_a_space(uint32_t number)
+{
+	typedef CFArrayRef (*spaces)(int, int, CFArrayRef);
+	static spaces copy;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		copy = mrdp_skylight("SLSCopySpacesForWindows");
+	});
+	if (!copy)
+		return NO;
+	const int allSpaces = 7;
+	NSArray* found = CFBridgingRelease(copy(mrdp_skylight_connection(), allSpaces, (__bridge CFArrayRef) @[ @(number) ]));
+	return found.count > 0;
+}
+
+// Queue. Windows that are no longer on the screen: closed, minimised, on
+// another space, or (a tab) replaced by another in the same place.
 - (void)missing:(NSSet<NSNumber*>*)seen now:(uint64_t)now opened:(NSArray<MRDPRemoteWindow*>*)opened
 {
 	for (NSNumber* n in _windows.allKeys)
@@ -832,8 +862,18 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 			}
 			continue;
 		}
+		if (w.kind == KIND_WINDOW && on_a_space(w.number))
+			continue;
 		if (!w.missingNs)
+		{
 			w.missingNs = now;
+			for (MRDPRemoteWindow* o in opened)
+				if (w.kind == KIND_WINDOW && o.kind == KIND_WINDOW && !o.instead && CGRectEqualToRect(o.frame, w.frame))
+				{
+					o.instead = w.number;
+					break;
+				}
+		}
 		// Its successor, when it is a tab, comes at once.
 		if (w.kind == KIND_WINDOW && now - w.missingNs < 80000000ull)
 			continue;
@@ -884,6 +924,8 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 		CGRect f;
 		if (ax_frame((__bridge AXUIElementRef)w.ax, &f))
 			w.frame = f;
+		w.corner = d.origin;
+		w.scale = display_scale(_display.displayID);
 	}
 }
 
@@ -892,6 +934,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	NSMutableData* m = message(MSG_WINDOW);
 	put32(m, w.number);
 	put32(m, w.parent);
+	put32(m, w.instead);
 	put8(m, (uint8_t)w.kind);
 	put16(m, (uint16_t)flags);
 	putf(m, (float)(w.frame.origin.x - w.corner.x));
@@ -962,6 +1005,14 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	return el;
 }
 
+- (MRDPWindowStream*)streamOf:(uint32_t)number
+{
+	os_unfair_lock_lock(&_frameLock);
+	MRDPWindowStream* s = _streams[@(number)];
+	os_unfair_lock_unlock(&_frameLock);
+	return s;
+}
+
 - (BOOL)attached:(uint32_t)number
 {
 	os_unfair_lock_lock(&_frameLock);
@@ -1027,15 +1078,35 @@ static uint32_t window_under(CGPoint p)
 	AXUIElementPerformAction((__bridge AXUIElementRef)el, kAXRaiseAction);
 }
 
-// Something else covers the window where the event goes: bring it up.
-- (void)reach:(uint32_t)number at:(CGPoint)p
+// Whether another window is over this one where the event goes.
+- (BOOL)covered:(uint32_t)number at:(CGPoint)p
 {
-	if (_buttonDown || [self attached:number])
-		return;
 	const CGRect all = desktop();
 	const uint32_t under = window_under(CGPointMake(p.x + all.origin.x, p.y + all.origin.y));
-	if (under && under != number)
-		[self focus:number];
+	return under && under != number;
+}
+
+// Keys go to whichever app is in front: this one, before a key of its own.
+- (void)hold
+{
+	typedef OSStatus (*front_fn)(ProcessSerialNumber*);
+	typedef OSStatus (*pid_fn)(const ProcessSerialNumber*, pid_t*);
+	static front_fn front;
+	static pid_fn pidOf;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		front = dlsym(RTLD_DEFAULT, "GetFrontProcess");
+		pidOf = dlsym(RTLD_DEFAULT, "GetProcessPID");
+	});
+	ProcessSerialNumber psn = { 0 };
+	pid_t pid = 0;
+	if (!front || !pidOf || front(&psn) != noErr || pidOf(&psn, &pid) != noErr || pid == _pid)
+		return;
+	os_unfair_lock_lock(&_frameLock);
+	const uint32_t key = _key;
+	os_unfair_lock_unlock(&_frameLock);
+	if (key)
+		[self focus:key];
 }
 
 - (void)move:(uint32_t)number x:(double)x y:(double)y
@@ -1043,7 +1114,10 @@ static uint32_t window_under(CGPoint p)
 	CGPoint p;
 	if (_swallow || ![self point:&p in:number x:x y:y])
 		return;
+	const BOOL covered = !_buttonDown && ![self attached:number] && [self covered:number at:p];
+	mrdp_input_set_target(_input, covered ? _pid : 0, number);
 	mrdp_input_move_to(_input, p.x, p.y);
+	mrdp_input_set_target(_input, 0, 0);
 }
 
 // Whether a press there would only move the window: the title bar, or a
@@ -1115,7 +1189,8 @@ static uint32_t window_under(CGPoint p)
 		mrdp_input_button_at(_input, button, false, p.x, p.y);
 		return;
 	}
-	[self reach:number at:p];
+	if (![self attached:number] && [self covered:number at:p])
+		[self focus:number];
 	if (button == 0 && ![self attached:number])
 	{
 		const CGRect all = desktop();

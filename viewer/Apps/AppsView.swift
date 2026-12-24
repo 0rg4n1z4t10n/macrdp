@@ -86,6 +86,7 @@ final class AppsModel: ObservableObject {
         guard var c = config else { return }
         c.app = app.bundleId
         c.name = app.name
+        c.certificate = CertificateStore.fingerprint(for: c.hostKey)
         fetchIcon(app, size: 512) { [weak self] png in
             do { try RemoteAppBundle.launch(c, icon: png) }
             catch { self?.error = "\(app.name) could not be opened: \(error.localizedDescription)" }

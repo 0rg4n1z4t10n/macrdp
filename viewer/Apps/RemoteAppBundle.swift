@@ -137,7 +137,6 @@ enum RemoteAppBundle {
         a.addButton(withTitle: "Open")
         a.addButton(withTitle: "Cancel")
         guard a.runModal() == .alertFirstButtonReturn else { exit(0) }
-        Keychain.save(field.stringValue, for: config.account)
         return field.stringValue
     }
 }

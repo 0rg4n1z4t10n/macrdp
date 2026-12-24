@@ -16,6 +16,8 @@ struct RemoteAppConfig: Codable {
     var name: String
     var codec: UInt8
     var fps: Int
+    /// The certificate the viewer trusts that Mac by (its SHA-256).
+    var certificate: String?
 
     init(host: String, port: UInt16 = 3399, bonjour: Bool = false, user: String, password: String? = nil, app: String, name: String,
          codec: UInt8 = 0, fps: Int = 60) {
@@ -30,6 +32,7 @@ struct RemoteAppConfig: Codable {
                   password: try c.decodeIfPresent(String.self, forKey: .password), app: try c.decode(String.self, forKey: .app),
                   name: try c.decode(String.self, forKey: .name), codec: try c.decodeIfPresent(UInt8.self, forKey: .codec) ?? 0,
                   fps: try c.decodeIfPresent(Int.self, forKey: .fps) ?? 60)
+        certificate = try c.decodeIfPresent(String.self, forKey: .certificate)
     }
 
     var hostKey: String { bonjour ? "bonjour:" + host : host + ":\(port)" }
@@ -46,6 +49,8 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     private var windows: [UInt32: RemoteWindow] = [:]
     private let shownLock = NSLock()
     private var views: [UInt32: RemotePictureView] = [:]
+    /// Pictures of windows not made here yet.
+    private var waiting: [UInt32: RemoteWindowPicture] = [:]
     private var app: RemoteAppInfo?
     private var menu: RemoteMenu?
     private var front: UInt32 = 0
@@ -76,6 +81,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
         o.fps = config.fps
         session = RemoteAppSession(endpoint: config.endpoint, hostKey: config.hostKey, options: o)
         super.init()
+        if let c = config.certificate { CertificateStore.remember(c, for: config.hostKey) }
     }
 
     // MARK: Life
@@ -90,6 +96,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
 
         session.onWelcome = { [weak self] _ in
             guard let self else { return }
+            if let p = self.config.password, !p.isEmpty { Keychain.save(p, for: self.config.account) }
             let screens = NSScreen.screens
             let largest = screens.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height } ?? NSScreen.main
             self.session.open(app: self.config.app, screen: largest?.frame.size ?? CGSize(width: 1440, height: 900),
@@ -137,6 +144,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
         guard !ending else { return }
         ending = true
         for w in windows.values { w.orderOut(nil) }
+        if session.signInRefused { Keychain.forget(config.account) }
         if let message {
             let a = NSAlert()
             a.messageText = "\(config.name) can’t be shown."
@@ -182,6 +190,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
             session.key(0x35, down: false)
         }
         releaseKeys()
+        focusSent = 0
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -201,6 +210,9 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
             let top = p.frame.maxY - (s.frame.minY - p.state.frame.minY)
             return NSRect(x: x, y: top - size.height, width: size.width, height: size.height)
         }
+        if let w = windows[s.instead] {
+            return NSRect(x: w.frame.minX, y: w.frame.maxY - size.height, width: size.width, height: size.height)
+        }
         let screen = NSScreen.main ?? NSScreen.screens[0]
         var r = NSRect(x: screen.frame.minX + s.frame.minX, y: screen.frame.maxY - s.frame.minY - size.height,
                        width: size.width, height: size.height)
@@ -214,12 +226,16 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
 
     private func windowChanged(_ s: RemoteWindowState) {
         guard let w = windows[s.id], w.state.attached == s.attached else {
+            let rebuilt = windows[s.id] != nil
             if let old = windows[s.id] { remove(old) }
             let w = RemoteWindow(state: s, frame: place(s), events: self)
             windows[s.id] = w
             shownLock.lock()
             views[s.id] = w.view
+            let early = waiting.removeValue(forKey: s.id)
             shownLock.unlock()
+            if let early { show(early) }
+            if rebuilt { session.wantPicture(s.id) }
             if s.flags.contains(.minimised) { w.miniaturize(nil) }
             return
         }
@@ -238,7 +254,11 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
         if w.inLiveResize { return }
         if s.flags.contains(.ourDoing) {
             // The app settled for another size than the one asked for.
-            if let wanted = w.wantedSize, wanted != s.frame.size { settle(w) }
+            if let wanted = w.wantedSize {
+                if wanted != s.frame.size { settle(w) }
+            } else {
+                w.apply(NSRect(x: w.frame.minX, y: w.frame.maxY - s.frame.height, width: s.frame.width, height: s.frame.height))
+            }
             return
         }
         var r = w.frame
@@ -274,6 +294,9 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     }
 
     private func windowGone(_ id: UInt32) {
+        shownLock.lock()
+        waiting.removeValue(forKey: id)
+        shownLock.unlock()
         guard let w = windows[id] else { return }
         remove(w)
         if focusSent == id { focusSent = 0 }
@@ -283,6 +306,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     private func show(_ p: RemoteWindowPicture) {
         shownLock.lock()
         let view = views[p.window]
+        if view == nil { waiting[p.window] = p }
         shownLock.unlock()
         guard let view else { return }
         let first = view.pictures == 0
@@ -319,6 +343,8 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     private func drag(_ id: UInt32) {
         guard let w = windows[id], NSEvent.pressedMouseButtons & 1 != 0, let down = w.view.lastDown else { return }
         w.performDrag(with: down)
+        // The release goes to the window server, not to the view.
+        session.button(0, down: false, id, at: remotePoint(w, down))
     }
 
     // MARK: Events
@@ -418,6 +444,11 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
             session.resize(w.state.id, to: size)
         }
         if !live { settle(w) }
+    }
+
+    func minimised(_ w: RemoteWindow, _ now: Bool) {
+        guard now != w.state.flags.contains(.minimised) else { return }
+        session.act(now ? .minimise : .restore, on: w.state.id)
     }
 
     func cursor() -> NSCursor { arrow }

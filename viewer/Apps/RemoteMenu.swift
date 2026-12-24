@@ -111,6 +111,12 @@ final class RemoteMenu: NSObject, NSMenuDelegate {
         0x6F: NSF12FunctionKey,
     ]
 
+    private var chosen: NSMenuItem?
+    @objc private func picked(_ sender: Any?) {
+        if let i = chosen { pick(i) }
+        chosen = nil
+    }
+
     @objc private func pick(_ sender: NSMenuItem) {
         guard let path = sender.representedObject as? String else { return }
         session.request("menu.press", ["pid": pid, "path": path, "title": sender.title]) { [weak self] result in
@@ -132,8 +138,21 @@ final class RemoteMenu: NSObject, NSMenuDelegate {
         fill(menu, ["path": path, "items": fresh])
     }
 
-    /// A shortcut goes to the remote app as a key, never through this menu.
+    /// A shortcut goes to the remote app as a key, from its window. With no
+    /// window open there is none to send it, so the menu takes it.
     func menuHasKeyEquivalent(_ menu: NSMenu, for event: NSEvent, target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
-                              action: UnsafeMutablePointer<Selector?>) -> Bool { false }
+                              action: UnsafeMutablePointer<Selector?>) -> Bool {
+        guard !(NSApp.keyWindow is RemoteWindow) else { return false }
+        let wanted = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        for item in menu.items where item.isEnabled && item.submenu == nil && !item.keyEquivalent.isEmpty {
+            if item.keyEquivalent == event.charactersIgnoringModifiers?.lowercased(), item.keyEquivalentModifierMask == wanted {
+                target.pointee = self
+                action.pointee = #selector(picked(_:))
+                chosen = item
+                return true
+            }
+        }
+        return false
+    }
 }
 #endif

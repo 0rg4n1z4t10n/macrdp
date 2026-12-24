@@ -16,6 +16,7 @@ protocol RemoteWindowEvents: AnyObject {
     func becameKey(_ window: RemoteWindow)
     func resignedKey(_ window: RemoteWindow)
     func resized(_ window: RemoteWindow, live: Bool)
+    func minimised(_ window: RemoteWindow, _ now: Bool)
     func cursor() -> NSCursor
 }
 
@@ -86,7 +87,7 @@ final class RemotePictureView: NSView {
         part = CGSize(width: Double(p.width) / Double(CVPixelBufferGetWidth(p.image)),
                       height: Double(p.height) / Double(CVPixelBufferGetHeight(p.image)))
         picture.contents = surface
-        if p.maskChanged {
+        if p.maskChanged || pictures == 0 {
             shape.contents = p.mask
             holder.mask = p.mask == nil ? nil : shape
         }
@@ -171,6 +172,8 @@ final class RemoteWindow: NSPanel, NSWindowDelegate {
         view.remote = self
         delegate = self
         title = state.title
+        initialFirstResponder = view
+        makeFirstResponder(view)
         levelFromState()
     }
 
@@ -232,6 +235,8 @@ final class RemoteWindow: NSPanel, NSWindowDelegate {
         if !applying { events?.resized(self, live: inLiveResize) }
     }
     func windowDidEndLiveResize(_ n: Notification) { events?.resized(self, live: false) }
+    func windowDidMiniaturize(_ n: Notification) { events?.minimised(self, true) }
+    func windowDidDeminiaturize(_ n: Notification) { events?.minimised(self, false) }
     func windowDidBecomeKey(_ n: Notification) { events?.becameKey(self) }
     func windowDidResignKey(_ n: Notification) { events?.resignedKey(self) }
 }
