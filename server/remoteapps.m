@@ -398,6 +398,8 @@ typedef struct
 	NSInteger _dragCount; // of the drag pasteboard, at the press
 	BOOL _borrowed;       // this Mac's pointer is in use, for a drag and drop or a panel
 	uint64_t _errand;
+	atomic_bool _ordering; // the order of this Mac's windows is looked after
+	atomic_ullong _orderUntil;
 	CGPoint _home;        // where it was
 	pid_t _homeFront;     // what was in front
 	uint32_t _homeWindow;
@@ -467,7 +469,11 @@ typedef struct
 {
 	if (type == MSG_KEY || type == MSG_WINDOW_FOCUS || type == MSG_WINDOW_SIZE || type == MSG_WINDOW_ACTION ||
 	    type == MSG_WINDOW_BUTTON)
+	{
 		[self stir];
+		if (_direct)
+			[self keepOrder];
+	}
 	switch (type)
 	{
 		case MSG_APP_OPEN:
@@ -1292,7 +1298,7 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 	mrdp_input_set_geometry(_input, all, (uint32_t)all.size.width, (uint32_t)all.size.height);
 	const CGRect f = NSRectToCGRect(v.rectValue);
 	*out = CGPointMake(f.origin.x + x - all.origin.x, f.origin.y + y - all.origin.y);
-	if (_direct && !_borrowed)
+	if (_direct)
 	{
 		// A drag stays with what was pressed.
 		if (!_buttonDown || _aim.host != number)
@@ -1303,7 +1309,8 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 		}
 		else if (_aim.window == number)
 			_aim.frame = f;
-		mrdp_input_aim(_input, _aim.pid, _aim.window, _aim.frame.origin);
+		if (!_borrowed)
+			mrdp_input_aim(_input, _aim.pid, _aim.window, _aim.frame.origin);
 	}
 	return YES;
 }
@@ -1393,7 +1400,8 @@ static pid_t panel_service(CGRect frame)
 }
 
 // System Settings' panes are other processes', each in a window of its own that
-// is not on screen. Events sent to the app reach only what it draws itself.
+// is not on screen. Scrolling and typing sent to the app reach only what it
+// draws itself.
 - (void)lookForPanesIn:(CGRect)host
 {
 	const uint64_t now = mrdp_now_ns();
@@ -1687,6 +1695,15 @@ static uint32_t window_under(CGPoint p)
 	return number;
 }
 
+static void raise_focused(pid_t pid, uint32_t number)
+{
+	id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+	AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, 0.5f);
+	id window = ax_value((__bridge AXUIElementRef)app, kAXFocusedWindowAttribute);
+	if (window && ax_window_number((__bridge AXUIElementRef)window) == number)
+		AXUIElementPerformAction((__bridge AXUIElementRef)window, kAXRaiseAction);
+}
+
 static BOOL bring_front(pid_t pid, uint32_t window)
 {
 	typedef OSStatus (*psn_fn)(pid_t, ProcessSerialNumber*);
@@ -1718,6 +1735,61 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		[_running activateWithOptions:0];
 	AXUIElementPerformAction((__bridge AXUIElementRef)el, kAXRaiseAction);
 	[self raised:number];
+}
+
+// Whether a window of the app covers some of this one of another.
+- (BOOL)isOver:(uint32_t)other
+{
+	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(
+	    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+	NSMutableArray<NSValue*>* ours = [NSMutableArray array];
+	for (NSDictionary* w in list)
+	{
+		CGRect f;
+		if ([w[(__bridge NSString*)kCGWindowLayer] intValue] != 0 ||
+		    !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString*)kCGWindowBounds], &f))
+			continue;
+		if ([w[(__bridge NSString*)kCGWindowOwnerPID] intValue] == _pid)
+			[ours addObject:[NSValue valueWithRect:NSRectFromCGRect(f)]];
+		if ([w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue] != other)
+			continue;
+		for (NSValue* v in ours)
+			if (CGRectIntersectsRect(NSRectToCGRect(v.rectValue), f))
+				return YES;
+		return NO;
+	}
+	return NO;
+}
+
+// Now and then macOS brings a window up over the app in use at this Mac, though
+// the app was only told of a click. It goes back under.
+- (void)keepOrder
+{
+	atomic_store(&_orderUntil, mrdp_now_ns() + NSEC_PER_SEC);
+	if (atomic_exchange(&_ordering, true))
+		return;
+	pid_t front = 0;
+	const uint32_t top = front_process(&front) && front != _pid ? top_window(front) : 0;
+	if (top && ![self isOver:top])
+		[self keep:top of:front];
+	else
+		atomic_store(&_ordering, false);
+}
+
+- (void)keep:(uint32_t)top of:(pid_t)front
+{
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC), _shapeQueue, ^{
+		pid_t now = 0;
+		if (front_process(&now) && now == front && top_window(front) == top && [self isOver:top])
+		{
+			raise_focused(front, top);
+			MRDP_DBG("%s: window %u goes back on top", self->_name.UTF8String, top);
+		}
+		if (mrdp_now_ns() < atomic_load(&self->_orderUntil) && !atomic_load(&self->_stopped))
+			[self keep:top of:front];
+		else
+			atomic_store(&self->_ordering, false);
+	});
 }
 
 - (void)raised:(uint32_t)number
@@ -2018,11 +2090,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	if (!_homeFront || _homeFront == _pid || !front_process(&now) || now == _homeFront)
 		return;
 	bring_front(_homeFront, _homeWindow);
-	id app = CFBridgingRelease(AXUIElementCreateApplication(_homeFront));
-	AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, 0.5f);
-	id window = ax_value((__bridge AXUIElementRef)app, kAXFocusedWindowAttribute);
-	if (window && ax_window_number((__bridge AXUIElementRef)window) == _homeWindow)
-		AXUIElementPerformAction((__bridge AXUIElementRef)window, kAXRaiseAction);
+	raise_focused(_homeFront, _homeWindow);
 	_told = NO;
 	_toldKey = 0;
 	[self hold];
@@ -2073,6 +2141,12 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	return NO;
 }
 
+// What another process draws takes no clicks sent to it.
+- (BOOL)clicksNeedPointer:(uint32_t)number
+{
+	return (_aim.host == number && _aim.pid != _pid) || [self panel:number] != 0;
+}
+
 - (void)button:(int)button down:(BOOL)down on:(uint32_t)number x:(double)x y:(double)y
 {
 	CGPoint p;
@@ -2111,7 +2185,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 				usleep(120000);
 			}
 			mrdp_input_button_at(_input, button, false, p.x, p.y);
-			[self returnPointerAfter:[self panel:number] ? 600 : 150];
+			[self returnPointerAfter:[self clicksNeedPointer:number] ? 600 : 150];
 			return;
 		}
 		// The release of the click that opened a menu, over it by now, picks nothing.
@@ -2128,8 +2202,8 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		return;
 	}
 	[self keep];
-	const BOOL panel = _direct && [self panel:number];
-	if (_borrowed && !panel)
+	const BOOL lent = _direct && [self clicksNeedPointer:number];
+	if (_borrowed && !lent)
 	{
 		[self returnPointer];
 		[self point:&p in:number x:x y:y];
@@ -2144,7 +2218,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		return;
 	if (_direct)
 	{
-		if (![self attached:number] && !panel)
+		if (![self attached:number] && !lent)
 			[self wake:number];
 	}
 	else if (![self attached:number] && [self soonCovered:number at:p])
@@ -2177,10 +2251,10 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 			mrdp_input_button_at(_input, 0, false, p.x, p.y);
 		}
 	}
-	if (panel)
+	if (lent)
 		[self borrow:number at:p];
 	_buttonDown = YES;
-	if (_direct && !panel && button == 0)
+	if (_direct && !lent && button == 0)
 	{
 		const CGRect all = desktop();
 		_slider = [MRDPSlider at:CGPointMake(p.x + all.origin.x, p.y + all.origin.y) of:(__bridge AXUIElementRef)_app];
