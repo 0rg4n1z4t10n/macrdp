@@ -21,10 +21,11 @@ static void *sky(const char *name) {
 	return lib ? dlsym(lib, name) : NULL;
 }
 
+static NSString *const names[] = { @"", @"fields", @"HID", @"both" };
 static CGEventSourceRef g_source;
 static CGPoint g_at;
 
-static void send(CGEventRef e, CGEventTapLocation tap) {
+static void deliver(CGEventRef e, CGEventTapLocation tap) {
 	if (!e) return;
 	CGEventSetLocation(e, g_at);
 	CGEventPost(tap, e);
@@ -33,8 +34,8 @@ static void send(CGEventRef e, CGEventTapLocation tap) {
 
 static void post(uint8_t kind, uint8_t phase, double value, double vx, double vy, int how, CGEventTapLocation tap) {
 	mrdp_gesture g = { kind, phase, value, vx, vy };
-	send(mrdp_gesture_event(g_source, &g, how), tap);
-	if (kind >= MRDP_GESTURE_DOCK_SIDEWAYS) send(mrdp_gesture_companion(g_source), tap);
+	deliver(mrdp_gesture_event(g_source, &g, how), tap);
+	if (kind >= MRDP_GESTURE_DOCK_SIDEWAYS) deliver(mrdp_gesture_companion(g_source), tap);
 }
 
 static NSString *describe(NSEvent *e) {
@@ -145,11 +146,10 @@ static void take(const char *label) {
 }
 
 static void app(void) {
-	const char *names[] = { "", "fields", "HID", "both" };
 	for (int tap = 0; tap < 2; tap++) {
 		for (int how = 1; how <= 3; how++) {
 			const char *(^label)(const char *) = ^(const char *what) {
-				return [NSString stringWithFormat:@"%s, %s, %s tap:", what, names[how], tap ? "session" : "HID"].UTF8String;
+				return [NSString stringWithFormat:@"%s, %@, %s tap:", what, names[how], tap ? "session" : "HID"].UTF8String;
 			};
 			for (uint8_t kind = MRDP_GESTURE_MAGNIFY; kind <= MRDP_GESTURE_ROTATE; kind++) {
 				post(kind, 1, 0, 0, 0, how, tap);
@@ -297,20 +297,19 @@ static void system_gestures(void) {
 	printf("Show Desktop itself: %s\n", state().UTF8String);
 	mission(@"1");
 	usleep(1200000);
-	const char *names[] = { "", "fields", "HID", "both" };
 	for (int how = 1; how <= 3; how++) {
 		for (int sign = 1; sign >= -1; sign -= 2) {
 			const uint64_t before = active_space();
 			swipe(MRDP_GESTURE_DOCK_SIDEWAYS, sign * 0.6, sign * 2, how, kCGHIDEventTap);
 			usleep(1500000);
-			printf("sideways %+d as %s: space %llu to %llu\n", sign, names[how], before, active_space());
+			printf("sideways %+d as %s: space %llu to %llu\n", sign, names[how].UTF8String, before, active_space());
 		}
 	}
 	for (int how = 1; how <= 3; how++) {
 		for (int sign = 1; sign >= -1; sign -= 2) {
 			swipe(MRDP_GESTURE_DOCK_VERTICAL, sign * 0.6, sign * 2, how, kCGHIDEventTap);
 			usleep(1500000);
-			printf("vertical %+d as %s: %s\n", sign, names[how], state().UTF8String);
+			printf("vertical %+d as %s: %s\n", sign, names[how].UTF8String, state().UTF8String);
 			key(53, 0);
 			usleep(1200000);
 		}
@@ -319,7 +318,7 @@ static void system_gestures(void) {
 		for (int sign = 1; sign >= -1; sign -= 2) {
 			swipe(MRDP_GESTURE_DOCK_PINCH, sign * 0.6, sign * 2, how, kCGHIDEventTap);
 			usleep(1500000);
-			printf("pinch %+d as %s: %s\n", sign, names[how], state().UTF8String);
+			printf("pinch %+d as %s: %s\n", sign, names[how].UTF8String, state().UTF8String);
 			swipe(MRDP_GESTURE_DOCK_PINCH, -sign * 0.6, -sign * 2, how, kCGHIDEventTap);
 			usleep(1500000);
 			printf("  and back: %s\n", state().UTF8String);
