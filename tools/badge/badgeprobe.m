@@ -225,6 +225,100 @@ static void streams(void)
 	}
 }
 
+static void methods_of(Class k, NSString* pattern)
+{
+	if (!k)
+		return;
+	NSRegularExpression* re = [NSRegularExpression regularExpressionWithPattern:pattern options:NSRegularExpressionCaseInsensitive error:nil];
+	for (int meta = 0; meta < 2; meta++)
+	{
+		unsigned m = 0;
+		Method* ms = class_copyMethodList(meta ? object_getClass(k) : k, &m);
+		for (unsigned j = 0; j < m; j++)
+		{
+			NSString* n = NSStringFromSelector(method_getName(ms[j]));
+			if ([re firstMatchInString:n options:0 range:NSMakeRange(0, n.length)])
+				printf("%s %s[%s] %s\n", class_getName(k), meta ? "+" : "-", n.UTF8String, method_getTypeEncoding(ms[j]));
+		}
+		free(ms);
+	}
+}
+
+static void dump(void)
+{
+	methods_of(SCStream.class, @"client|output|init|start|sharing");
+	methods_of(SCContentFilter.class, @"init|sharing|serial|share");
+	methods_of(SCStreamConfiguration.class, @"client|record|screenshot|sharing");
+	for (NSString* n in @[ @"SLContentStream", @"SLContentFilter", @"SLContentStreamUpdate", @"SLSharingSession",
+		                   @"SLSharingSessionContent", @"SLSharingSessionManager", @"SCStreamManager", @"RPDaemonProxy" ])
+		methods_of(NSClassFromString(n), @".");
+	const char* fns[] = { "SLSHWCaptureStreamCreateWithWindow", "SLContentStreamCreate", "SLSDisplayStreamCreateCustom" };
+	for (size_t i = 0; i < 3; i++)
+	{
+		const uint32_t* f = dlsym(RTLD_DEFAULT, fns[i]);
+		printf("CODE %s %p", fns[i], (void*)f);
+		for (int j = 0; f && j < 200; j++)
+			printf(" %08x", ((const uint32_t*)((uintptr_t)f & 0x7fffffffffffull))[j]);
+		printf("\n");
+	}
+	const char* keys[] = { "kSLContentStreamDisableWindowSharingIndicatorKey", "kSLContentStreamWindowRecordingIndicatorKey",
+		                   "kSLContentStreamFrameSizeKey", "kSLCaptureStreamWindowRecordingIndicator" };
+	for (size_t i = 0; i < 4; i++)
+	{
+		CFTypeRef* v = dlsym(RTLD_DEFAULT, keys[i]);
+		printf("%s = %s\n", keys[i], v ? [(__bridge id)*v description].UTF8String : "none");
+	}
+}
+
+static void client(void)
+{
+	SCWindow* w = nil;
+	for (SCWindow* x in content().windows)
+		if (x.windowID == wid(1))
+			w = x;
+	badge("before");
+	for (long type = 0; type <= 6; type++)
+		for (int after = 0; after < 2; after++)
+		{
+			SCStreamConfiguration* c = [SCStreamConfiguration new];
+			c.width = 460;
+			c.height = 332;
+			c.showsCursor = NO;
+			c.pixelFormat = kCVPixelFormatType_32BGRA;
+			c.minimumFrameInterval = CMTimeMake(1, 60);
+			Sink* s = [Sink new];
+			s.stream = [[SCStream alloc] initWithFilter:[[SCContentFilter alloc] initWithDesktopIndependentWindow:w]
+			                              configuration:c
+			                                   delegate:s];
+			SEL set = NSSelectorFromString(@"setClientOutputType:");
+			if (![s.stream respondsToSelector:set])
+				return (void)printf("no client output type\n");
+			if (!after)
+				((void (*)(id, SEL, long))objc_msgSend)(s.stream, set, type);
+			[s.stream addStreamOutput:s type:SCStreamOutputTypeScreen sampleHandlerQueue:dispatch_queue_create("s", 0) error:nil];
+			if (after)
+				((void (*)(id, SEL, long))objc_msgSend)(s.stream, set, type);
+			__block NSError* failed = nil;
+			dispatch_semaphore_t done = dispatch_semaphore_create(0);
+			[s.stream startCaptureWithCompletionHandler:^(NSError* e) {
+				failed = e;
+				dispatch_semaphore_signal(done);
+			}];
+			dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+			run_for(1.2);
+			char n[64];
+			snprintf(n, sizeof n, "client type %ld %s", type, after ? "after" : "before");
+			printf("%s: now %ld, %d frames %s\n", n, ((long (*)(id, SEL))objc_msgSend)(s.stream, NSSelectorFromString(@"clientOutputType")),
+			       s.frames, failed.localizedDescription.UTF8String ?: "");
+			badge(n);
+			[s.stream stopCaptureWithCompletionHandler:^(NSError* e) {
+				dispatch_semaphore_signal(done);
+			}];
+			dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+			run_for(0.6);
+		}
+}
+
 static int by_double(const void* a, const void* b)
 {
 	const double x = *(double*)a, y = *(double*)b;
@@ -411,6 +505,11 @@ int main(int argc, char** argv)
 		g_cid = conn();
 		const char* section = argv[2];
 		printf("==== %s\n", section);
+		if (!strcmp(section, "dump"))
+		{
+			dump();
+			return 0;
+		}
 		if (!strcmp(section, "strings"))
 		{
 			strings();
@@ -438,6 +537,8 @@ int main(int argc, char** argv)
 		run_for(0.5);
 		if (!strcmp(section, "streams"))
 			streams();
+		else if (!strcmp(section, "client"))
+			client();
 		else if (!strcmp(section, "hw"))
 			hw();
 		else if (!strcmp(section, "notes"))

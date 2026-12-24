@@ -24,11 +24,13 @@ jobs:
           clang -fobjc-arc -O2 -mmacosx-version-min=14.0 -Wno-deprecated-declarations -o build/badgeprobe tools/badge/badgeprobe.m \
             -framework AppKit -framework CoreMedia -framework CoreVideo -framework ScreenCaptureKit -framework QuartzCore
       - run: |
-          for s in "streams" "hw" "notes" "notes nsapp" "strings"; do
+          for s in "client" "dump"; do
             perl -e 'alarm 90; exec @ARGV' build/badgeprobe build/wintestapp $s || echo "$s: exit $?"
           done
       - if: always()
         run: |
-          xcrun dyld_info -exports /System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight | grep -iE 'stream|capture|sharing|contentfilter' | awk '{print $NF}' | sort -u
-          strings - /usr/libexec/replayd | grep -iE 'sharing|pill|indicator|ContentStream|entitle' | sort -u | head -200
-          codesign -d --entitlements - /usr/libexec/replayd 2>&1 | head -80
+          lldb --batch -o 'b main' -o run -o 'expr (void*)dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", 1)' \
+            -o 'disassemble -n SLSHWCaptureStreamCreateWithWindow' -o kill build/badgeprobe x dump 2>&1 | head -300 || true
+          otool -oV /usr/libexec/replayd 2>/dev/null | grep -A3 'shouldDisableWindowSharingIndicator' | head
+          xcrun dyld_info -disassemble /usr/libexec/replayd 2>/dev/null | grep -A45 -E '^[+-]\[SCScreenCaptureSession (shouldDisable|windowRecording|updateWindowSharing)' | head -200
+          xcrun dyld_info -disassemble /System/Library/Frameworks/ScreenCaptureKit.framework/Versions/A/ScreenCaptureKit 2>/dev/null | grep -A40 -E 'lientOutputType' | head -260
