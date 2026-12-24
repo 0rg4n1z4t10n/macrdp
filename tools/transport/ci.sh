@@ -4,7 +4,7 @@
 #   tools/transport/ci.sh [seconds] [networks...]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-seconds=${1:-15}
+seconds=${1:-12}
 shift || true
 ssl=$(brew --prefix openssl@3)
 mkdir -p build
@@ -18,19 +18,18 @@ port=3411
 now=/tmp/badnet
 echo clean > $now
 sudo build/badnet $now &
-for how in ${HOW:-tcp udp}; do
-	echo "== $how"
-	build/linkbench serve $port build/cert.pem build/key.pem "$how" "${MBPS:-40}" 60 &
-	server=$!
-	sleep 1
-	for name in ${*:-clean wifi loss1 loss3 bursts gaps jitter narrow shallow}; do
-		echo "$name" > $now
-		sleep 0.2
-		perl -e 'alarm shift; exec @ARGV' $((seconds + 15)) build/linkbench view 10.77.0.2 $port "$seconds" "$name" || true
+build/linkbench serve $port build/cert.pem build/key.pem tcp "${MBPS:-40}" 60 &
+build/linkbench serve $((port + 1)) build/cert.pem build/key.pem udp "${MBPS:-40}" 60 &
+sleep 1
+# One right after the other, as these Macs are faster at some times than at others.
+for name in ${*:-clean wifi loss1 loss3 bursts gaps jitter narrow shallow}; do
+	echo "$name" > $now
+	sleep 0.2
+	for how in 0 1; do
+		perl -e 'alarm shift; exec @ARGV' $((seconds + 15)) build/linkbench view 10.77.0.2 $((port + how)) "$seconds" \
+			"$name $([ $how = 0 ] && echo TCP || echo UDP)" || true
 		sleep 1
 	done
-	kill $server
-	port=$((port + 1))
-	sleep 0.5
 done
+kill %2 %3
 sudo pkill -x badnet

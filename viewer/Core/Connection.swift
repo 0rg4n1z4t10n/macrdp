@@ -153,7 +153,7 @@ final class ViewerConnection {
     var linkStats: LinkStats? { currentLink?.stats }
 
     private func startLink(_ body: Data) {
-        guard currentLink == nil, let offer = LinkOffer(body), case .hostPort(let host, _)? = connection?.currentPath?.remoteEndpoint else { return }
+        guard !closed, currentLink == nil, let offer = LinkOffer(body), case .hostPort(let host, _)? = connection?.currentPath?.remoteEndpoint else { return }
         guard let l = ViewerLink(offer: offer, host: host, received: { [weak self] stream, barrier, message in
             guard let self else { return }
             self.queue.async { self.numbered(stream, barrier, message) }
@@ -163,6 +163,17 @@ final class ViewerConnection {
         defer { linkLock.unlock() }
         l.send(MessageWriter(Msg.linked).finished())
         link = l
+    }
+
+    /// A numbered message that came over TCP.
+    private func numbered(_ body: Data) {
+        if let link = currentLink { return link.receive(body) }
+        // Without UDP here, all of them come this way and in order.
+        var r = MessageReader(body)
+        let stream = r.u32()
+        _ = r.u32()
+        let barrier = r.u32()
+        numbered(stream, barrier, r.rest())
     }
 
     private func numbered(_ stream: UInt32, _ barrier: UInt32, _ message: Data) {
@@ -210,7 +221,7 @@ final class ViewerConnection {
             let type = data[data.startIndex]
             switch type {
             case Msg.linkOffer: self.startLink(data.dropFirst())
-            case Msg.numberedBack: self.currentLink?.receive(data.dropFirst())
+            case Msg.numberedBack: self.numbered(data.dropFirst())
             default: self.onMessage?(type, data.dropFirst())
             }
             self.receiveHeader()

@@ -14,7 +14,7 @@ on:
         default: '["macos-15"]'
       seconds:
         description: Seconds for each network
-        default: '15'
+        default: '12'
   push:
     branches: [claude/project-thread-cfyuul]
     paths:
@@ -40,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Pictures and input over each network
-        run: tools/transport/ci.sh "${{ inputs.seconds || '15' }}"
+        run: tools/transport/ci.sh "${{ inputs.seconds || '12' }}"
 
   # The Intel Macs have no video encoder: an app's windows come as stills.
   build:

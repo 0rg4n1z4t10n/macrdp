@@ -2,6 +2,7 @@
 
 #include "dgram.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,7 @@ enum
 	MAX_RANGES = 32,
 	MAX_MESSAGE = 64 << 20,
 	MAX_WAITING = 128 << 20,
+	MAX_MESSAGES = 4096, // waiting, incomplete or for others
 	MAX_AHEAD = 1 << 16, // messages of a stream past the next one
 	BULK = 256 << 10,
 	KEPT = 2 << 20,
@@ -175,6 +177,8 @@ struct dg
 	uint32_t burst;
 	bool idle;
 	uint64_t paceNs; // when the next datagram may go
+	uint64_t wakeAt; // when it wanted to be called to send more
+	double lateNs;   // how much later that is, lately
 	uint64_t largestArrived;
 	uint64_t largestArrivedSentNs;
 	bool anyArrived;
@@ -224,6 +228,7 @@ struct dg
 	streams in;
 	incoming* waiting;
 	size_t waitingBytes;
+	int waitingCount;
 
 	dg_stats stats;
 };
@@ -348,7 +353,7 @@ static int parity_rows(const dg* d, int need, bool single)
 
 static void trim_kept(dg* d, uint64_t now, size_t room)
 {
-	while (d->keptFirst && (d->keptBytes > room || now - d->keptFirst->ns > 3000 * MS))
+	while (d->keptFirst && (d->keptBytes > room || (int64_t)(now - d->keptFirst->ns) > (int64_t)(3000 * MS)))
 	{
 		kept* k = d->keptFirst;
 		d->keptFirst = k->next;
@@ -1045,6 +1050,7 @@ static void got_ack(dg* d, const uint8_t* p, int count, uint64_t now)
 static void free_incoming(dg* d, incoming* m)
 {
 	d->waitingBytes -= m->cost;
+	d->waitingCount--;
 	for (int b = 0; m->block && b < m->blocks; b++)
 	{
 		while (m->block[b].parity)
@@ -1143,7 +1149,7 @@ static bool got_piece(dg* d, const uint8_t* p, const uint8_t* data, size_t n)
 	if (!m)
 	{
 		const size_t count = (whole + (size_t)size - 1) / size;
-		if (count > 65535 || d->waitingBytes + count * size > MAX_WAITING)
+		if (count > 65535 || d->waitingBytes + count * size > MAX_WAITING || d->waitingCount >= MAX_MESSAGES)
 			return false;
 		m = calloc(1, sizeof(incoming));
 		m->stream = id;
@@ -1161,6 +1167,7 @@ static bool got_piece(dg* d, const uint8_t* p, const uint8_t* data, size_t n)
 			m->block[b].need = (uint16_t)((m->count - b + m->blocks - 1) / m->blocks);
 		m->cost = count * size;
 		d->waitingBytes += m->cost;
+		d->waitingCount++;
 		m->next = d->waiting;
 		d->waiting = m;
 	}
@@ -1221,7 +1228,7 @@ void dg_receive_tcp(dg* d, uint32_t id, uint32_t number, uint32_t barrier, const
 {
 	bool old;
 	incoming* m = find_incoming(d, id, number, &old);
-	if (!n || old || (m && m->complete))
+	if (!n || old || (m && m->complete) || d->waitingBytes + n > MAX_WAITING || d->waitingCount >= 4 * MAX_MESSAGES)
 		return;
 	if (m)
 	{
@@ -1241,6 +1248,7 @@ void dg_receive_tcp(dg* d, uint32_t id, uint32_t number, uint32_t barrier, const
 	m->complete = true;
 	m->cost = n;
 	d->waitingBytes += n;
+	d->waitingCount++;
 	m->next = d->waiting;
 	d->waiting = m;
 	deliver(d);
@@ -1360,7 +1368,7 @@ bool dg_receive(dg* d, const void* address, size_t addressSize, const uint8_t* i
 				}
 				break;
 			case FRAME_REPLY:
-				if (d->viewer && left >= 17 && r64(p + 1) == d->token)
+				if (d->viewer && left >= 17 && r64(p + 1) == d->token && n >= DG_MIN_DATAGRAM)
 				{
 					if (n > d->replySize)
 						d->replySize = (uint32_t)n;
@@ -1420,6 +1428,9 @@ static void give_up(dg* d, uint64_t now)
 {
 	d->down = true;
 	d->heard = false;
+	// Perhaps only the large ones don't get through any more.
+	d->datagramSize = DG_MIN_DATAGRAM;
+	d->replySize = 0;
 	while (d->head)
 	{
 		message* m = d->head;
@@ -1435,10 +1446,16 @@ static uint64_t sooner(uint64_t a, uint64_t b)
 
 uint64_t dg_poll(dg* d, uint64_t now)
 {
+	if (d->wakeAt && now >= d->wakeAt)
+	{
+		const double late = fmin((double)(now - d->wakeAt), 4.0 * MS);
+		d->lateNs = fmax(late, d->lateNs + 0.05 * (late - d->lateNs));
+	}
+	d->wakeAt = 0;
 	uint64_t next = NEVER;
 	if (d->viewer)
 	{
-		if (d->confirmed && !d->heard && now >= d->helloAt)
+		if (d->confirmed && !d->down && !d->heard && now >= d->helloAt)
 		{
 			hello(d, FRAME_CONFIRM, d->challenge, d->replySize, 0, d->address, d->addressSize, now);
 			d->helloAt = now + 30 * MS;
@@ -1465,7 +1482,9 @@ uint64_t dg_poll(dg* d, uint64_t now)
 		uint64_t due = packet_at(d, i)->sentNs + timeout;
 		if (due <= now)
 		{
-			for (; i < d->nextPacket; i++)
+			// The first time, a few: if the other side was only busy, its answer
+			// spares the rest, and if they are gone, it says so.
+			for (int most = d->timeouts ? INT_MAX : 10; i < d->nextPacket && most > 0; i++)
 			{
 				packet* p = packet_at(d, i);
 				if (p->state != 1)
@@ -1473,14 +1492,22 @@ uint64_t dg_poll(dg* d, uint64_t now)
 				if (p->sentNs + timeout > now)
 					break;
 				lose_packet(d, p);
+				most--;
 			}
 			d->timeouts++;
 			d->probes = 2;
 			d->window.on = false;
-			due = d->flyingCount && i < d->nextPacket ? packet_at(d, i)->sentNs + timeout_ns(d) : NEVER;
+			due = d->flyingCount ? packet_at(d, first_flying(d))->sentNs + timeout_ns(d) : NEVER;
 		}
 		next = sooner(next, due);
-		if (!d->down && now - d->lastProgressNs > 500 * MS && d->timeouts > 4)
+	}
+	else if (!d->down && !d->head)
+		d->lastProgressNs = now;
+	else if (!d->down && d->timeouts >= 2 && d->probes <= 0)
+		d->probes = 2; // the last ones were overtaken, not timed out
+	if (!d->down && (d->head || d->flyingCount))
+	{
+		if (now - d->lastProgressNs > 500 * MS && d->timeouts >= 2)
 		{
 			give_up(d, now);
 			d->probeAt = now;
@@ -1488,9 +1515,9 @@ uint64_t dg_poll(dg* d, uint64_t now)
 			d->hellos = 0;
 			next = now;
 		}
+		else if (d->timeouts >= 2)
+			next = sooner(next, d->lastProgressNs + 501 * MS);
 	}
-	else if (!d->down && !d->head)
-		d->lastProgressNs = now;
 	next = sooner(next, overtaken);
 
 	if (d->down)
@@ -1509,7 +1536,8 @@ uint64_t dg_poll(dg* d, uint64_t now)
 	// While nothing is being acknowledged, only a datagram or two at a time.
 	const bool stuck = d->timeouts >= 2;
 	const double window = d->rate * ((double)d->minRtt / 1e9 + 0.012) + 20.0 * d->datagramSize;
-	const uint64_t slack = (uint64_t)fmin(1.0 * MS, 1e9 * 10.0 * d->datagramSize / d->rate);
+	// The less punctual this Mac's timers, the more goes at once.
+	const uint64_t slack = (uint64_t)fmin(1.0 * MS, 1e9 * 10.0 * d->datagramSize / d->rate) + (uint64_t)d->lateNs;
 	bool any = true;
 	while (any)
 	{
@@ -1528,7 +1556,8 @@ uint64_t dg_poll(dg* d, uint64_t now)
 			break;
 		if (!small && d->paceNs > now + slack)
 		{
-			next = sooner(next, d->paceNs - slack / 2);
+			d->wakeAt = d->paceNs - slack / 2;
+			next = sooner(next, d->wakeAt);
 			break;
 		}
 		if (d->idle)

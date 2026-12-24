@@ -65,6 +65,7 @@ typedef struct side
 	way* out;
 	uint8_t address[8];
 	uint64_t busyUntil;
+	struct side* peer;
 	void (*got)(struct side*, uint32_t stream, uint32_t barrier, uint8_t* p, size_t n);
 	void* user;
 } side;
@@ -108,14 +109,14 @@ static void output(void* c, const void* address, size_t addressSize, const uint8
 {
 	side* s = c;
 	way* w = s->out;
-	(void)address;
-	(void)addressSize;
+	// The viewer's address changes in one test: what goes to the old one is lost.
+	const bool astray = addressSize != 8 || memcmp(address, s->peer->address, 8);
 	w->count++;
 	w->bytes += n;
 	const double wire = (n + 28) * 8 / (w->n.mbps * 1e6) * 1e9;
 	if (w->freeAt < g_now)
 		w->freeAt = g_now;
-	if (w->n.noUDP || net_loses(&w->n, g_now, unit()) || n > w->n.largest ||
+	if (astray || w->n.noUDP || net_loses(&w->n, g_now, unit()) || n > w->n.largest ||
 	    (w->freeAt - g_now) / 1e9 * w->n.mbps * 1e6 / 8 > w->n.queueKB * 1000)
 	{
 		w->dropped++;
@@ -181,6 +182,8 @@ static void world_new(world* w, net there, net back)
 	w->back.n = back;
 	w->host.out = &w->there;
 	w->viewer.out = &w->back;
+	w->host.peer = &w->viewer;
+	w->viewer.peer = &w->host;
 	memcpy(w->host.address, "host", 4);
 	memcpy(w->viewer.address, "view", 4);
 	dg_callbacks cb = { NULL, seal, open_it, output, delivered, tcp };
@@ -436,6 +439,120 @@ static void test_fallback(void)
 	world_free(&w);
 }
 
+// A gap at any moment around the start, with little to send: nothing gets stuck.
+static void test_gaps(void)
+{
+	int stuck = 0, runs = 0;
+	for (int i = 0; i < 3000; i++)
+	{
+		const net good = { .mbps = 300, .delayMs = 0.3 + 4 * unit(), .queueKB = 500 };
+		world w;
+		world_new(&w, good, good);
+		ledger down = { .name = "gap" }, up = { .name = "gap" };
+		w.viewer.got = w.host.got = check_got;
+		w.viewer.user = &down;
+		w.host.user = &up;
+		const uint64_t start = g_now;
+		const uint64_t from = start + rnd() % (60 * MS), to = from + rnd() % (600 * MS), every = (20 + rnd() % 400) * MS;
+		uint64_t next = start;
+		while (g_now < start + 4000 * MS)
+		{
+			w.there.n.blocked = w.back.n.blocked = g_now >= from && g_now < to;
+			uint64_t until = next;
+			if (g_now < from && from < until)
+				until = from;
+			else if (g_now < to && to < until)
+				until = to;
+			step(&w, until);
+			if (g_now < next)
+				continue;
+			next = g_now + every;
+			if (g_now > start + 2500 * MS)
+				continue;
+			put(&w.viewer, &up, rnd() % 2, 20);
+			put(&w.host, &down, 1, 1 + rnd() % 30000);
+			w.hostAt = w.viewerAt = g_now;
+		}
+		runs++;
+		stuck += memcmp(down.sent, down.got, sizeof(down.sent)) || memcmp(up.sent, up.got, sizeof(up.sent));
+		world_free(&w);
+	}
+	CHECK(!stuck, "%d of %d got stuck", stuck, runs);
+}
+
+// The viewer gets another address, or only small datagrams get through.
+static void test_changes(void)
+{
+	const net good = { .mbps = 300, .delayMs = 2, .queueKB = 500 };
+	for (int kind = 0; kind < 2; kind++)
+	{
+		world w;
+		world_new(&w, good, good);
+		ledger down = { .name = "changes" }, up = { .name = "changes" };
+		w.viewer.got = w.host.got = check_got;
+		w.viewer.user = &down;
+		w.host.user = &up;
+		const uint64_t start = g_now;
+		uint64_t next = g_now;
+		while (g_now < start + 10000 * MS)
+		{
+			step(&w, next);
+			if (g_now < next)
+				continue;
+			next = g_now + 16 * MS;
+			if (g_now > start + 2000 * MS)
+			{
+				if (kind)
+					w.there.n.largest = w.back.n.largest = 1300;
+				else
+					memcpy(w.viewer.address, "moved", 5);
+			}
+			if (g_now > start + 9000 * MS)
+				continue;
+			put(&w.host, &down, 1, 40000);
+			put(&w.viewer, &up, 1, 30);
+			w.hostAt = w.viewerAt = g_now;
+		}
+		dg_stats h, v;
+		dg_get_stats(w.host.d, &h);
+		dg_get_stats(w.viewer.d, &v);
+		CHECK(h.usable && v.usable, "kind %d: UDP did not come back (%d %d)", kind, h.usable, v.usable);
+		CHECK(h.messagesByTcp < 150, "kind %d: %llu of %llu messages by TCP", kind, (unsigned long long)h.messagesByTcp,
+		      (unsigned long long)h.messages);
+		check_all("changes", &down);
+		check_all("changes", &up);
+		world_free(&w);
+	}
+}
+
+// UDP stops for good: next to nothing goes on being sent.
+static void test_quiet(void)
+{
+	const net good = { .mbps = 300, .delayMs = 2, .queueKB = 500 };
+	world w;
+	world_new(&w, good, good);
+	ledger down = { .name = "quiet" }, up = { .name = "quiet" };
+	w.viewer.got = w.host.got = check_got;
+	w.viewer.user = &down;
+	w.host.user = &up;
+	const uint64_t start = g_now;
+	uint64_t next = g_now, before = 0;
+	while (g_now < start + 60000 * MS)
+	{
+		step(&w, next);
+		if (g_now < next)
+			continue;
+		next = g_now + 100 * MS;
+		w.there.n.noUDP = w.back.n.noUDP = g_now > start + 1000 * MS;
+		if (g_now < start + 40000 * MS)
+			before = w.back.count;
+		put(&w.viewer, &up, 1, 30);
+		w.viewerAt = g_now;
+	}
+	CHECK(w.back.count - before < 40, "%llu datagrams in 20 s", (unsigned long long)(w.back.count - before));
+	world_free(&w);
+}
+
 // ---- Nobody else can use it ----
 
 static void test_strangers(void)
@@ -641,6 +758,9 @@ int main(int argc, char** argv)
 	test_fec();
 	test_strangers();
 	test_fallback();
+	test_gaps();
+	test_changes();
+	test_quiet();
 	const net lan = { .mbps = 900, .delayMs = 0.5, .queueKB = 512 }, wifi = { .mbps = 200, .delayMs = 2, .jitterMs = 4, .loss = 0.01, .queueKB = 512 };
 	net n;
 	test_contents("lan", lan, lan, 5);

@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -507,13 +508,17 @@ static void sink_got(conn* c, uint8_t type, const uint8_t* p, size_t n)
 	put(c, S_ACKS, T_ACK, p, 4, NULL, 0);
 }
 
+static samples g_sleeps; // how long 8 ms take here
+
 static void* input_thread(void* arg)
 {
 	conn* c = arg;
 	urgent();
 	while (!c->closed)
 	{
+		const uint64_t before = now_ns();
 		usleep(8000);
+		sample(&g_sleeps, (double)(now_ns() - before) / 1e6);
 		uint8_t m[8];
 		w64(m, now_ns());
 		put(c, S_INPUT, T_INPUT, m, 8, NULL, 0);
@@ -550,6 +555,11 @@ static int view(char** argv)
 	printf("%-30s %5.1f fps %5.1f Mbit/s  latency p50 %6.1f p95 %6.1f p99 %6.1f max %6.1f ms  gaps over 50 ms: %d, longest %.0f ms\n",
 	       argv[5], (double)s.latency.n / took, s.bytes * 8 / took / 1e6, pct(&s.latency, 0.5), pct(&s.latency, 0.95),
 	       pct(&s.latency, 0.99), pct(&s.latency, 1), stalls, pct(&s.gap, 1));
+	struct rusage u;
+	getrusage(RUSAGE_SELF, &u);
+	printf("  viewer: %.0f%% of a processor, %.0f switches/s; 8 ms sleeps take p50 %.1f p95 %.1f ms\n",
+	       100 * ((double)(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + (double)(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6) / took,
+	       (double)(u.ru_nvcsw + u.ru_nivcsw) / took, pct(&g_sleeps, 0.5), pct(&g_sleeps, 0.95));
 	SSL_shutdown(c->ssl);
 	close(fd);
 	return 0;
