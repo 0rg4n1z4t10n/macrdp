@@ -14,6 +14,11 @@
 // Whether this macOS has what it takes.
 bool mrdp_direct_available(void);
 
+// The toolkit of an app that takes the pointer's place from the pointer itself,
+// or drops events that come this way, so that it needs the real pointer. NULL:
+// none that is known.
+const char* mrdp_direct_refused_by(pid_t pid);
+
 // local: where in the window a mouse event is, in points from its top left.
 void mrdp_direct_post_mouse(CGEventRef event, pid_t pid, uint32_t window, CGPoint local);
 void mrdp_direct_post_key(CGEventRef event, pid_t pid);

@@ -350,6 +350,10 @@ static uint32_t top_window(pid_t pid)
 	// Events go straight to the app's windows; this Mac's pointer, its front
 	// app and the order of its windows are left alone (direct.h).
 	BOOL _direct;
+	BOOL _canDirect;
+	BOOL _pointerWanted; // by the user, for this app
+	BOOL _pointerNeeded; // by the app's toolkit
+	BOOL _looked;        // for that, queue
 	BOOL _told;         // the app was told that it is active
 	uint32_t _toldKey;  // and that this window is key
 	atomic_bool _active; // it says that it is
@@ -408,7 +412,7 @@ static uint32_t top_window(pid_t pid)
 	_viewerScale = 2;
 	const CGRect all = desktop();
 	_input = mrdp_input_new(all, (uint32_t)all.size.width, (uint32_t)all.size.height);
-	_direct = options.direct && mrdp_direct_available();
+	_canDirect = _direct = options.direct && mrdp_direct_available();
 	return self;
 }
 
@@ -581,6 +585,14 @@ static uint32_t top_window(pid_t pid)
 				});
 				return YES;
 			}
+			if (action == 6 || action == 7)
+			{
+				dispatch_async(_inputQueue, ^{
+					self->_pointerWanted = action == 6;
+					[self chooseWay];
+				});
+				return YES;
+			}
 			dispatch_async(_queue, ^{
 				NSRunningApplication* app = self->_running;
 				dispatch_async(dispatch_get_main_queue(), ^{
@@ -684,6 +696,7 @@ static uint32_t top_window(pid_t pid)
 		return;
 	_running = app;
 	_pid = app.processIdentifier;
+	_looked = NO;
 	AXUIElementRef ax = AXUIElementCreateApplication(_pid);
 	AXUIElementSetMessagingTimeout(ax, 0.5f);
 	_app = CFBridgingRelease(ax);
@@ -1000,6 +1013,8 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 	{
 		if (_direct)
 			mrdp_direct_count();
+		if (!_looked)
+			[self lookAtToolkit];
 		NSMutableArray* numbers = [NSMutableArray array];
 		for (NSNumber* n in _windows)
 			[numbers addObject:n];
@@ -1231,6 +1246,35 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 	if (_direct && !_borrowed)
 		mrdp_input_aim(_input, _pid, number, f.origin);
 	return YES;
+}
+
+// Queue. By its first window an app has loaded its toolkit.
+- (void)lookAtToolkit
+{
+	_looked = YES;
+	const char* toolkit = _canDirect ? mrdp_direct_refused_by(_pid) : NULL;
+	if (toolkit)
+		MRDP_INFO("%s: %s apps follow this Mac's own pointer, so it is used for this one", _name.UTF8String, toolkit);
+	dispatch_async(_inputQueue, ^{
+		self->_pointerNeeded = toolkit != NULL;
+		self->_told = NO;
+		self->_toldKey = 0;
+		[self chooseWay];
+	});
+}
+
+- (void)chooseWay
+{
+	const BOOL direct = _canDirect && !_pointerWanted && !_pointerNeeded;
+	if (direct == _direct)
+		return;
+	mrdp_input_release_all(_input);
+	_buttonDown = NO;
+	_swallow = NO;
+	[self stepBack];
+	mrdp_input_aim(_input, 0, 0, CGPointZero);
+	_cursor.instead = nil;
+	_direct = direct;
 }
 
 // For keys: which window matters only to the app.

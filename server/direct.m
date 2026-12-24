@@ -3,7 +3,8 @@
 // How apps are told that they are active is known from yabai
 // (window_manager_focus_window_without_raise, MIT, Copyright 2019 Åsmund
 // Vikane) and that telling the target alone is enough from Cua's driver
-// (MIT, Copyright 2026 Cua AI, Inc.).
+// (MIT, Copyright 2026 Cua AI, Inc.), as is which toolkits don't take such
+// events.
 
 #import "direct.h"
 
@@ -11,6 +12,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 
 #include <dlfcn.h>
+#include <libproc.h>
 #include <os/lock.h>
 
 #import "windowstream.h"
@@ -49,6 +51,46 @@ bool mrdp_direct_available(void)
 		g_postRecord = mrdp_skylight("SLPSPostEventRecordTo");
 	});
 	return g_post && g_setPlace && g_getPSN && g_postRecord;
+}
+
+static const char* toolkit_of(const char* path)
+{
+	if (strstr(path, "/Tk.framework/"))
+		return "Tk";
+	const char* slash = strrchr(path, '/');
+	const char* file = slash ? slash + 1 : path;
+	static const struct
+	{
+		const char* start;
+		const char* name;
+	} known[] = {
+		{ "_tkinter", "Tk" },  { "libtk8", "Tk" },   { "libtk9", "Tk" },
+		{ "libtcl9tk", "Tk" }, { "libgdk-3", "GTK 3" }, { "libvclplug_osx", "LibreOffice" },
+	};
+	for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+		if (strncasecmp(file, known[i].start, strlen(known[i].start)) == 0)
+			return known[i].name;
+	return NULL;
+}
+
+const char* mrdp_direct_refused_by(pid_t pid)
+{
+	const int mappedFiles = 22; // PROC_PIDREGIONPATHINFO2
+	struct proc_regionwithpathinfo region;
+	uint64_t at = 0;
+	for (int i = 0; i < 65536; i++)
+	{
+		if (proc_pidinfo(pid, mappedFiles, at, &region, sizeof(region)) < (int)sizeof(region))
+			break;
+		const char* name = toolkit_of(region.prp_vip.vip_path);
+		if (name)
+			return name;
+		const uint64_t next = region.prp_prinfo.pri_address + region.prp_prinfo.pri_size;
+		if (next <= at)
+			break;
+		at = next;
+	}
+	return NULL;
 }
 
 void mrdp_direct_post_mouse(CGEventRef event, pid_t pid, uint32_t window, CGPoint local)
