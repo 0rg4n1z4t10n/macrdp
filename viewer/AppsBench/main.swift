@@ -630,6 +630,8 @@ func openAttached(_ what: String, _ act: () -> Void) -> Seen? {
     check(w.state.parent == one, String(format: "%@ came, attached to its window, %.0f ms after the click (%dx%d at %.0f,%.0f from it)", what, ms, w.width, w.height,
                                         w.state.frame.minX - first.state.frame.minX, w.state.frame.minY - first.state.frame.minY))
     pump(0.6)
+    check(abs(Double(w.width) - size.width * scale) < 2 && abs(Double(w.height) - size.height * scale) < 2,
+          "and stays so: \(w.width)x\(w.height)")
     printImage(what.replacingOccurrences(of: " ", with: "-"), w, side: 300)
     return w
 }
