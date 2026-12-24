@@ -1,6 +1,6 @@
 // What input sent to one app does, and what it leaves alone.
 //
-//   inputprobe ways|states|parts|keys|latency DIR
+//   inputprobe ways|states|parts|menus|hover|keys|latency DIR
 //   inputprobe browser BUNDLE-IDENTIFIER DIR
 //
 // DIR has the logs and layouts of target.swift ("target" and "front", which is
@@ -445,6 +445,126 @@ static void menu_trial(const char *what, void (^open)(void), int item) {
 	}
 }
 
+// ---- Menus, by accessibility and by keys ----
+
+static id ax_get(id el, NSString *name) {
+	CFTypeRef v = NULL;
+	if (!el || AXUIElementCopyAttributeValue((__bridge AXUIElementRef)el, (__bridge CFStringRef)name, &v) != kAXErrorSuccess) return nil;
+	return CFBridgingRelease(v);
+}
+
+static id ax_at(CGPoint p) {
+	id app = CFBridgingRelease(AXUIElementCreateApplication(g_target.pid));
+	AXUIElementRef hit = NULL;
+	const AXError e = AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)app, (float)p.x, (float)p.y, &hit);
+	if (e != kAXErrorSuccess) printf("  (element at %.0f,%.0f: error %d)\n", p.x, p.y, e);
+	return hit ? CFBridgingRelease(hit) : nil;
+}
+
+static uint32_t open_menu(const char *what, void (^open)(void)) {
+	rest();
+	open();
+	usleep(500000);
+	NSArray<NSDictionary *> *w = raised_windows(g_target.pid);
+	result([NSString stringWithFormat:@"%s (menu windows %lu)", what, (unsigned long)w.count].UTF8String, NO);
+	return w.count ? [w[0][(__bridge NSString *)kCGWindowNumber] unsignedIntValue] : 0;
+}
+
+static void close_menu(void) {
+	if (!raised_windows(g_target.pid).count) return;
+	key(g_target, 53, 0);
+	usleep(300000);
+	printf("  Escape to the app: %lu menu windows left\n", (unsigned long)raised_windows(g_target.pid).count);
+	if (raised_windows(g_target.pid).count) hid(^{ key(g_target, 53, 0); });
+	usleep(300000);
+}
+
+static void menus(void) {
+	App *t = g_target;
+	rest();
+	activate(t);
+	result("told active", NO);
+	void (^opens[2])(void) = {
+		^{ press(t, t.window, centre(t, @"popup"), 0, 1); },
+		^{ press(t, t.window, centre(t, @"menued"), 1, 1); },
+	};
+	const char *const names[] = { "pop-up menu", "context menu" };
+	for (int k = 0; k < 2; k++) {
+		uint32_t menu = open_menu(names[k], opens[k]);
+		if (!menu) continue;
+		const CGRect f = frame_of(menu);
+		const CGPoint over = CGPointMake(CGRectGetMidX(f), f.origin.y + f.size.height * 0.4);
+		id item = ax_at(over);
+		printf("  there: %s '%s' in %s\n", [ax_get(item, @"AXRole") description].UTF8String, [ax_get(item, @"AXTitle") description].UTF8String,
+		       [ax_get(ax_get(item, @"AXParent"), @"AXRole") description].UTF8String);
+		CFArrayRef acts = NULL;
+		if (item) AXUIElementCopyActionNames((__bridge AXUIElementRef)item, &acts);
+		printf("  it can %s\n", [CFBridgingRelease(acts) componentsJoinedByString:@" "].UTF8String);
+		AXError e = item ? AXUIElementSetAttributeValue((__bridge AXUIElementRef)item, kAXSelectedAttribute, kCFBooleanTrue) : -1;
+		result([NSString stringWithFormat:@"  selected (%d)", e].UTF8String, NO);
+		id parent = ax_get(item, @"AXParent");
+		e = parent ? AXUIElementSetAttributeValue((__bridge AXUIElementRef)parent, kAXSelectedChildrenAttribute, (__bridge CFArrayRef) @[ item ]) : -1;
+		result([NSString stringWithFormat:@"  chosen in its menu (%d)", e].UTF8String, NO);
+		e = item ? AXUIElementPerformAction((__bridge AXUIElementRef)item, kAXPressAction) : -1;
+		result([NSString stringWithFormat:@"  pressed (%d)", e].UTF8String, NO);
+		close_menu();
+		menu = open_menu(names[k], opens[k]);
+		key(t, 125, kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn);
+		key(t, 125, kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn);
+		result("  down, down, sent to the app", NO);
+		key(t, 36, 0);
+		result("  Return, sent to the app", NO);
+		close_menu();
+		menu = open_menu(names[k], opens[k]);
+		const CGRect m = frame_of(menu);
+		hid(^{
+			mouse_in(t, menu, kCGEventMouseMoved, CGPointMake(m.size.width / 2, m.size.height * 0.4), 0, 0);
+		});
+		result("  the pointer over it", NO);
+		hid(^{
+			press(t, menu, CGPointMake(m.size.width / 2, m.size.height * 0.4), 0, 1);
+		});
+		result("  and clicked", NO);
+		close_menu();
+	}
+	record(t, t.window, 0x0d, 2);
+}
+
+// ---- What hovering needs ----
+
+static void hover(void) {
+	App *t = g_target;
+	const CGPoint always = centre(t, @"always"), whenkey = centre(t, @"whenkey");
+	void (^over)(const char *) = ^(const char *what) {
+		for (int i = 0; i < 4; i++) move(t, CGPointMake(always.x + i * 5, always.y));
+		for (int i = 0; i < 4; i++) move(t, CGPointMake(whenkey.x + i * 5, whenkey.y));
+		result(what, YES);
+	};
+	rest();
+	record(t, t.window, 0x0d, 2);
+	usleep(300000);
+	rest();
+	over("inactive, the pointer elsewhere");
+	activate(t);
+	usleep(300000);
+	rest();
+	over("active, the pointer elsewhere");
+	const CGRect f = frame_of(t.window);
+	hid(^{
+		mouse_in(t, t.window, kCGEventMouseMoved, CGPointMake(400, 400), 0, 0);
+	});
+	usleep(200000);
+	printf("the pointer goes into the target's window, by the HID tap: %s\n", brief(fresh(t, NO), YES).UTF8String);
+	g_rest = CGPointMake(f.origin.x + 400, f.origin.y + 400);
+	over("active, the pointer in its window");
+	record(t, t.window, 0x0d, 2);
+	usleep(200000);
+	fresh(t, NO);
+	over("inactive, the pointer in its window");
+	rest();
+	over("inactive, the pointer elsewhere again");
+}
+
 static void parts(void) {
 	App *t = g_target;
 	const CGPoint sui = CGPointMake([t.layout[@"sui"][0] doubleValue], [t.layout[@"sui"][1] doubleValue]);
@@ -628,6 +748,8 @@ int main(int argc, char **argv) {
 		else if ([mode isEqual:@"states"]) states();
 		else if ([mode isEqual:@"parts"]) parts();
 		else if ([mode isEqual:@"keys"]) keys();
+		else if ([mode isEqual:@"menus"]) menus();
+		else if ([mode isEqual:@"hover"]) hover();
 		else if ([mode isEqual:@"latency"]) latency();
 		else if ([mode isEqual:@"browser"]) browser(@(argv[2]));
 	}
