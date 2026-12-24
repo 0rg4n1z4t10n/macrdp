@@ -388,6 +388,7 @@ public final class RemoteAppSession {
         private let decoder = VideoDecoder()
         private var needKeyframe = true
         private var visible: [UInt32: (Int, Int)] = [:]
+        private var stillNs: UInt64 = 0
         private var maskChanged = false
         private var newMask: CGImage?
 
@@ -460,7 +461,7 @@ public final class RemoteAppSession {
             }
         }
 
-        /// A window's first picture, sent as it is.
+        /// A window's first picture, or the first of a size that needs a new decoder, sent as it is.
         func still(_ reader: MessageReader) {
             var r = reader
             let w = Int(r.u16()), h = Int(r.u16())
@@ -471,6 +472,7 @@ public final class RemoteAppSession {
             queue.async {
                 guard let session = self.session, let pixels = kind == 1 ? unpackLZFSE(packed, size: w * h * 4) : packed,
                       pixels.count == w * h * 4 else { return }
+                self.stillNs = captured
                 var made: CVPixelBuffer?
                 CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA,
                                     [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &made)
@@ -509,7 +511,7 @@ public final class RemoteAppSession {
         private func decoded(_ image: CVPixelBuffer, _ info: FrameInfo, _ ns: UInt64) {
             let us = UInt32(clamping: (ns - min(info.receivedNs, ns)) / 1000)
             ack(info.number, us)
-            guard let session, let size = visible.removeValue(forKey: info.number) else { return }
+            guard let session, let size = visible.removeValue(forKey: info.number), info.captureNs >= stillNs else { return }
             let p = RemoteWindowPicture(window: id, image: image, width: size.0, height: size.1, maskChanged: maskChanged,
                                         mask: newMask, refresh: info.refresh,
                                         capturedNs: session.clock.valid ? session.clock.toLocal(info.captureNs) : 0,

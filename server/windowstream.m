@@ -621,7 +621,8 @@ static void own_colours(uint8_t* row, int w)
 
 // Queue. The canvas is locked and holds the window at its top left; this
 // fills the rest, reads its transparency and passes it on. As a still it also
-// goes out at once, not as video, whose encoder and decoder take long to start.
+// goes out at once, not as video, whose encoder and decoder take long to start;
+// so does the first picture that needs a larger or smaller encoder.
 - (void)finish:(CVPixelBufferRef)canvas width:(int)w height:(int)h still:(BOOL)still
 {
 	uint8_t* base = CVPixelBufferGetBaseAddress(canvas);
@@ -631,12 +632,15 @@ static void own_colours(uint8_t* row, int w)
 	shot.width = w;
 	shot.height = h;
 	shot.mask = [self maskFrom:base stride:stride width:w height:h];
-	if (still)
+	const BOOL anew = _encoder && (cw != _encoder.width || ch != _encoder.height) && w * h <= STILL_MAX;
+	if (still || anew)
 	{
 		_sentStill = YES;
 		if (shot.mask)
 			_send(shot.mask);
-		shot.mask = nil;
+		// Pictures still being encoded may bring older ones after it.
+		if (!anew)
+			shot.mask = nil;
 		[self sendStill:base stride:stride width:w height:h];
 	}
 	// Its last column and row go on to the edge: a change of colour right at

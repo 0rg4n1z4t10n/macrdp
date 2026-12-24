@@ -1543,10 +1543,6 @@ static BOOL front_process(pid_t* out)
 		if (!CGPointEqualToPoint(o, f.origin))
 			ax_set_position((__bridge AXUIElementRef)el, o);
 		ax_set_size((__bridge AXUIElementRef)el, s);
-		// Now and then one comes out a point short.
-		if (ax_frame((__bridge AXUIElementRef)el, &f) && !CGSizeEqualToSize(f.size, s) && fabs(f.size.width - s.width) < 2 &&
-		    fabs(f.size.height - s.height) < 2)
-			ax_set_size((__bridge AXUIElementRef)el, s);
 		[self soon];
 	});
 }

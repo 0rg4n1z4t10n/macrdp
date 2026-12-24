@@ -143,9 +143,9 @@ var settable = DarwinBoolean(false)
 if let axWindow { AXUIElementIsAttributeSettable(axWindow, kAXSizeAttribute as CFString, &settable) }
 check(settable.boolValue, "it can be resized here")
 if let axWindow {
-    var size = CGSize(width: 560, height: 380)
+    var size = CGSize(width: 560, height: 360)
     AXUIElementSetAttributeValue(axWindow, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
-    check(wait(4) { logText().contains("resized w1 560x380") }, "resizing it resizes the remote one")
+    check(wait(4) { logText().contains("resized w1 560x360") }, "resizing it resizes the remote one")
     pause(1)
     here = windows(of: pid).first { $0.number == first.number }?.frame ?? .zero
     check(here.size == size, "and it keeps that size: \(here.size)")

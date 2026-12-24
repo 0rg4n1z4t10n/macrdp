@@ -145,7 +145,7 @@ the window into one on its screen.
 | 103 | front | u32 window: the app's key window is now this one |
 | 104 | clipboard changed | what was copied on macrdp's side |
 | 105 | sound | what the app plays: 48 kHz stereo, 16-bit samples, interleaved. Nothing is sent while it is silent. |
-| 106 | window still | u32 window, u16 width, u16 height (pixels), u64 when it was captured (ns, macrdp's clock), u8 1: LZFSE, 2: as it is; then the pixels, 4 bytes each: blue, green, red, unused. A new window's first picture, which so needs neither an encoder nor a decoder to be running. The video that follows starts with the same picture. Its mask (101) comes before it. Not sent for very large windows. |
+| 106 | window still | u32 window, u16 width, u16 height (pixels), u64 when it was captured (ns, macrdp's clock), u8 1: LZFSE, 2: as it is; then the pixels, 4 bytes each: blue, green, red, unused. A new window's first picture, which so needs neither an encoder nor a decoder to be running, and the first of a size that needs new ones. The video that follows starts with the same picture; any older video that arrives after it is not to be shown. Its mask (101) comes before it. Not sent for very large windows. |
 
 Window flags: 1 can be resized, 2 can be minimised, 4 can be closed,
 8 minimised, 16 full screen, 32 above ordinary windows, 64 changed because
