@@ -22,7 +22,7 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
-#include "../remoteapps/winshm.h"
+#include "winshm.h"
 
 typedef int (*main_conn_fn)(void);
 typedef CFArrayRef (*hw_capture_fn)(int cid, const uint32_t* list, int count, uint32_t options);

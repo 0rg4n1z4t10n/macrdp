@@ -18,13 +18,17 @@ out=$(cd "$out" && pwd)
 cd "$root"
 
 core=(viewer/Core/*.swift)
-app=(viewer/App/*.swift)
+app=(viewer/App/*.swift viewer/Apps/*.swift)
 swiftflags=(-swift-version 5 -O -whole-module-optimization)
 
 # The headless viewer, for this Mac.
 xcrun -sdk macosx swiftc "${swiftflags[@]}" -target "$(uname -m)-apple-macos14.0" \
 	"${core[@]}" viewer/Bench/main.swift -o "$out/macrdp-bench"
 codesign --force --sign - "$out/macrdp-bench"
+# The same for an app's windows (docs/remote-apps.md).
+xcrun -sdk macosx swiftc "${swiftflags[@]}" -target "$(uname -m)-apple-macos14.0" \
+	"${core[@]}" viewer/AppsBench/main.swift -o "$out/macrdp-apps-bench"
+codesign --force --sign - "$out/macrdp-apps-bench"
 [ "$what" = bench ] && exit 0
 
 plist_common() { # name, executable, identifier

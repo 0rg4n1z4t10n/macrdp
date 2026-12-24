@@ -1,0 +1,1561 @@
+// macrdp: one app's windows, each on its own. See remoteapps.h.
+
+#import "remoteapps.h"
+
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+
+#include <dlfcn.h>
+#include <math.h>
+#include <os/lock.h>
+#include <stdatomic.h>
+
+#import "cursor.h"
+#include "encoder.h"
+#include "input.h"
+#include "log.h"
+#import "vdisplay.h"
+#import "windowstream.h"
+
+enum
+{
+	// viewer -> macrdp
+	MSG_KEY = 7,
+	MSG_TEXT = 8,
+	MSG_RELEASE_ALL = 11,
+	MSG_APP_OPEN = 32,
+	MSG_WINDOW_FOCUS = 33,
+	MSG_WINDOW_SIZE = 34,
+	MSG_WINDOW_ACTION = 35,
+	MSG_WINDOW_ACK = 36,
+	MSG_WINDOW_MOVE = 37,
+	MSG_WINDOW_BUTTON = 38,
+	MSG_WINDOW_SCROLL = 39,
+	MSG_WINDOW_KEYFRAME = 40,
+	MSG_APP_ACTION = 41,
+	MSG_CLIPBOARD = 42,
+	// macrdp -> viewer
+	MSG_CURSOR_SHAPE = 68,
+	MSG_APP = 96,
+	MSG_WINDOW = 97,
+	MSG_WINDOW_GONE = 98,
+	MSG_WINDOW_DRAG = 102,
+	MSG_WINDOW_FRONT = 103,
+	MSG_CLIPBOARD_CHANGED = 104,
+};
+
+enum
+{
+	APP_RUNNING = 1,
+	APP_GONE = 2,
+	APP_FAILED = 3,
+	APP_HIDDEN = 4,
+	APP_SHOWN = 5,
+};
+
+enum
+{
+	KIND_WINDOW = 0,   // stands on its own
+	KIND_ATTACHED = 1, // a sheet, popover, menu or tooltip: goes with its parent
+};
+
+enum
+{
+	WINDOW_RESIZABLE = 1,
+	WINDOW_MINIMISABLE = 2,
+	WINDOW_CLOSABLE = 4,
+	WINDOW_MINIMISED = 8,
+	WINDOW_FULL_SCREEN = 16,
+	WINDOW_ON_TOP = 32,   // above ordinary windows (a menu, a floating panel)
+	WINDOW_OUR_DOING = 64, // its frame changed because the viewer asked
+};
+
+enum
+{
+	ACTION_CLOSE = 1,
+	ACTION_MINIMISE = 2,
+	ACTION_RESTORE = 3,
+	ACTION_ZOOM = 4,
+	ACTION_FULL_SCREEN = 5,
+	ACTION_LEAVE_FULL_SCREEN = 6,
+};
+
+#define CLIPBOARD_MAX (12u << 20)
+#define TITLE_ZONE 90.0
+#define DOUBLE_CLICK_NS 500000000ull
+
+// ---- Accessibility ----
+
+static id ax_value(AXUIElementRef el, CFStringRef name)
+{
+	CFTypeRef v = NULL;
+	if (!el || AXUIElementCopyAttributeValue(el, name, &v) != kAXErrorSuccess || !v)
+		return nil;
+	return CFBridgingRelease(v);
+}
+
+static BOOL ax_flag(AXUIElementRef el, CFStringRef name)
+{
+	id v = ax_value(el, name);
+	return [v isKindOfClass:NSNumber.class] && [v boolValue];
+}
+
+static BOOL ax_frame(AXUIElementRef el, CGRect* out)
+{
+	id p = ax_value(el, kAXPositionAttribute), s = ax_value(el, kAXSizeAttribute);
+	return p && s && CFGetTypeID((__bridge CFTypeRef)p) == AXValueGetTypeID() &&
+	       CFGetTypeID((__bridge CFTypeRef)s) == AXValueGetTypeID() &&
+	       AXValueGetValue((__bridge AXValueRef)p, kAXValueTypeCGPoint, &out->origin) &&
+	       AXValueGetValue((__bridge AXValueRef)s, kAXValueTypeCGSize, &out->size);
+}
+
+static void ax_set_position(AXUIElementRef el, CGPoint p)
+{
+	AXValueRef v = AXValueCreate(kAXValueTypeCGPoint, &p);
+	AXUIElementSetAttributeValue(el, kAXPositionAttribute, v);
+	CFRelease(v);
+}
+
+static void ax_set_size(AXUIElementRef el, CGSize s)
+{
+	AXValueRef v = AXValueCreate(kAXValueTypeCGSize, &s);
+	AXUIElementSetAttributeValue(el, kAXSizeAttribute, v);
+	CFRelease(v);
+}
+
+// The WindowServer number of an accessibility window (0: none).
+static uint32_t ax_window_number(AXUIElementRef el)
+{
+	static AXError (*get)(AXUIElementRef, CGWindowID*);
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		get = dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+	});
+	CGWindowID n = 0;
+	return el && get && get(el, &n) == kAXErrorSuccess ? n : 0;
+}
+
+// ---- The screen ----
+
+// Every display, in global points.
+static CGRect desktop(void)
+{
+	CGDirectDisplayID ids[32];
+	uint32_t n = 0;
+	CGRect all = CGRectNull;
+	if (CGGetActiveDisplayList(32, ids, &n) == kCGErrorSuccess)
+		for (uint32_t i = 0; i < n; i++)
+			all = CGRectUnion(all, CGDisplayBounds(ids[i]));
+	return CGRectIsNull(all) ? CGRectMake(0, 0, 1024, 768) : all;
+}
+
+static CGDirectDisplayID display_at(CGPoint p)
+{
+	CGDirectDisplayID d = 0;
+	uint32_t n = 0;
+	return CGGetDisplaysWithPoint(p, 1, &d, &n) == kCGErrorSuccess && n ? d : CGMainDisplayID();
+}
+
+// Pixels a point.
+static double display_scale(CGDirectDisplayID d)
+{
+	CGDisplayModeRef mode = CGDisplayCopyDisplayMode(d);
+	if (!mode)
+		return 1;
+	const double k = (double)CGDisplayModeGetPixelWidth(mode) / MAX(CGDisplayModeGetWidth(mode), (size_t)1);
+	CGDisplayModeRelease(mode);
+	return k >= 1 ? k : 1;
+}
+
+// ---- WindowServer's notes about windows ----
+
+// Every session's block, run (on any thread) when WindowServer reports a
+// window opened, closed, moved, resized or reordered.
+static os_unfair_lock g_watchLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary<NSNumber*, void (^)(void)>* g_watchers;
+
+static void window_note(uint32_t type, void* data, size_t length, void* context, int connection)
+{
+	os_unfair_lock_lock(&g_watchLock);
+	NSArray* blocks = g_watchers.allValues;
+	os_unfair_lock_unlock(&g_watchLock);
+	for (void (^block)(void) in blocks)
+		block();
+}
+
+static NSNumber* watch_windows(void (^block)(void))
+{
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		g_watchers = [NSMutableDictionary dictionary];
+		typedef CGError (*reg)(int, void (*)(uint32_t, void*, size_t, void*, int), uint32_t, void*);
+		reg add = mrdp_skylight("SLSRegisterConnectionNotifyProc");
+		// 804 to 808 and 815, 816: a window closed, moved, resized, changed
+		// order, shown, hidden. 1325 to 1327: created, destroyed, on a space.
+		static const uint32_t types[] = { 804, 806, 807, 808, 815, 816, 1325, 1326, 1327 };
+		for (size_t i = 0; add && i < sizeof(types) / sizeof(types[0]); i++)
+			add(mrdp_skylight_connection(), window_note, types[i], NULL);
+	});
+	static int next;
+	os_unfair_lock_lock(&g_watchLock);
+	NSNumber* key = @(++next);
+	g_watchers[key] = [block copy];
+	os_unfair_lock_unlock(&g_watchLock);
+	return key;
+}
+
+static void unwatch_windows(NSNumber* key)
+{
+	os_unfair_lock_lock(&g_watchLock);
+	[g_watchers removeObjectForKey:key];
+	os_unfair_lock_unlock(&g_watchLock);
+}
+
+// WindowServer sends notes about moves and sizes only for windows asked for.
+static void ask_for_notes(NSArray<NSNumber*>* windows)
+{
+	typedef CGError (*ask)(int, const uint32_t*, int);
+	ask request = mrdp_skylight("SLSRequestNotificationsForWindows");
+	if (!request || !windows.count)
+		return;
+	uint32_t* list = calloc(windows.count, sizeof(uint32_t));
+	for (NSUInteger i = 0; i < windows.count; i++)
+		list[i] = windows[i].unsignedIntValue;
+	request(mrdp_skylight_connection(), list, (int)windows.count);
+	free(list);
+}
+
+// ---- One window ----
+
+@interface MRDPRemoteWindow : NSObject
+@property(nonatomic) uint32_t number;
+@property(nonatomic) uint32_t parent;
+@property(nonatomic) CGRect frame;
+@property(nonatomic) double scale;
+@property(nonatomic) CGPoint corner; // the top left of the display it is on
+@property(nonatomic) int layer;
+@property(nonatomic) int kind;
+@property(nonatomic) int flags;
+@property(nonatomic) NSString* title;
+@property(nonatomic) id ax; // an AXUIElementRef, once found
+@property(nonatomic) BOOL looked;
+@property(nonatomic) uint64_t openedNs;
+@property(nonatomic) uint64_t missingNs;
+@property(nonatomic) uint64_t askedNs; // when the viewer last asked for a size
+@property(nonatomic) uint64_t checkedNs;
+@property(nonatomic) NSData* told; // the last window message
+@property(nonatomic) MRDPWindowStream* stream;
+@end
+@implementation MRDPRemoteWindow
+@end
+
+// ---- A session ----
+
+@implementation MRDPRemoteApps
+{
+	mrdp_remoteapps_options _options;
+	NSString* _name;
+	void (^_send)(NSData*);
+	atomic_bool _stopped;
+
+	dispatch_queue_t _queue; // the state below
+	pid_t _pid;
+	id _app; // its AXUIElementRef
+	NSRunningApplication* _running;
+	NSMutableDictionary<NSNumber*, MRDPRemoteWindow*>* _windows;
+	uint32_t _front;
+	uint32_t _lastMain; // the window a menu or sheet that opens belongs to
+	BOOL _hidden;
+	dispatch_source_t _timer;
+	NSNumber* _watch;
+	atomic_bool _refreshing;
+	MRDPVirtualDisplay* _display;
+	CGSize _viewerScreen;
+	double _viewerScale;
+
+	// A copy of what input needs, for its queue.
+	os_unfair_lock _frameLock;
+	NSMutableDictionary<NSNumber*, NSValue*>* _frames;
+	NSMutableDictionary<NSNumber*, id>* _elements;
+	NSMutableSet<NSNumber*>* _attached;
+
+	dispatch_queue_t _inputQueue; // events, in order
+	mrdp_input* _input;
+	BOOL _swallow; // the press went to a title bar: the viewer moves the window
+	uint64_t _titlePressNs;
+	CGPoint _titlePress;
+	BOOL _buttonDown;
+
+	dispatch_queue_t _sizeQueue; // apps can take long to resize
+	NSMutableDictionary<NSNumber*, NSValue*>* _wanted;
+
+	MRDPCursor* _cursor;
+	uint64_t _shapeSerial;
+
+	dispatch_source_t _clipboardTimer; // main queue
+	NSInteger _clipboardCount;
+}
+
+- (instancetype)initWithOptions:(mrdp_remoteapps_options)options
+                           name:(NSString*)name
+                           send:(void (^)(NSData* message))send
+{
+	if (!(self = [super init]))
+		return nil;
+	_options = options;
+	_name = [name copy];
+	_send = [send copy];
+	_queue = dispatch_queue_create("macrdp.apps", DISPATCH_QUEUE_SERIAL);
+	_inputQueue = dispatch_queue_create("macrdp.apps.input", dispatch_queue_attr_make_with_qos_class(
+	                                                             DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+	_sizeQueue = dispatch_queue_create("macrdp.apps.size", DISPATCH_QUEUE_SERIAL);
+	_windows = [NSMutableDictionary dictionary];
+	_frames = [NSMutableDictionary dictionary];
+	_elements = [NSMutableDictionary dictionary];
+	_attached = [NSMutableSet set];
+	_wanted = [NSMutableDictionary dictionary];
+	_frameLock = OS_UNFAIR_LOCK_INIT;
+	_viewerScale = 2;
+	const CGRect all = desktop();
+	_input = mrdp_input_new(all, (uint32_t)all.size.width, (uint32_t)all.size.height);
+	return self;
+}
+
+- (void)tell:(NSData*)m
+{
+	if (!atomic_load(&_stopped))
+		_send(m);
+}
+
+// ---- Messages ----
+
+- (BOOL)handle:(uint8_t)type reader:(reader*)r
+{
+	switch (type)
+	{
+		case MSG_APP_OPEN:
+		{
+			char* what = getstr(r);
+			const double w = getf(r), h = getf(r), scale = getf(r);
+			NSString* app = what ? [NSString stringWithUTF8String:what] : nil;
+			free(what);
+			if (!r->bad && app.length)
+				[self open:app screen:CGSizeMake(w, h) scale:scale];
+			return YES;
+		}
+		case MSG_WINDOW_FOCUS:
+		{
+			const uint32_t n = get32(r);
+			dispatch_async(_inputQueue, ^{
+				[self focus:n];
+			});
+			return YES;
+		}
+		case MSG_WINDOW_SIZE:
+		{
+			const uint32_t n = get32(r);
+			const CGSize size = CGSizeMake(getf(r), getf(r));
+			if (!r->bad && size.width >= 1 && size.height >= 1)
+				[self want:n size:size];
+			return YES;
+		}
+		case MSG_WINDOW_ACTION:
+		{
+			const uint32_t n = get32(r);
+			const uint8_t action = get8(r);
+			dispatch_async(_inputQueue, ^{
+				[self act:action on:n];
+			});
+			return YES;
+		}
+		case MSG_WINDOW_ACK:
+		{
+			const uint32_t n = get32(r), number = get32(r), us = get32(r);
+			dispatch_async(_queue, ^{
+				[self->_windows[@(n)].stream acknowledged:number decodeUs:us];
+			});
+			return YES;
+		}
+		case MSG_WINDOW_KEYFRAME:
+		{
+			const uint32_t n = get32(r);
+			dispatch_async(_queue, ^{
+				[self->_windows[@(n)].stream needKeyframe];
+			});
+			return YES;
+		}
+		case MSG_WINDOW_MOVE:
+		{
+			const uint32_t n = get32(r);
+			const double x = getf(r), y = getf(r);
+			if (!r->bad)
+				dispatch_async(_inputQueue, ^{
+					[self move:n x:x y:y];
+				});
+			return YES;
+		}
+		case MSG_WINDOW_BUTTON:
+		{
+			const uint32_t n = get32(r);
+			const uint8_t button = get8(r), down = get8(r);
+			const double x = getf(r), y = getf(r);
+			if (!r->bad)
+				dispatch_async(_inputQueue, ^{
+					[self button:button down:down != 0 on:n x:x y:y];
+				});
+			return YES;
+		}
+		case MSG_WINDOW_SCROLL:
+		{
+			const uint32_t n = get32(r);
+			const double x = getf(r), y = getf(r), dx = getf(r), dy = getf(r);
+			const uint8_t phase = get8(r), momentum = get8(r);
+			if (!r->bad)
+				dispatch_async(_inputQueue, ^{
+					CGPoint p;
+					if ([self point:&p in:n x:x y:y])
+					{
+						[self reach:n at:p];
+						mrdp_input_move_to(self->_input, p.x, p.y);
+						mrdp_input_scroll_pixels(self->_input, dx, dy, phase, momentum);
+					}
+				});
+			return YES;
+		}
+		case MSG_KEY:
+		{
+			const uint16_t key = get16(r);
+			const uint8_t down = get8(r);
+			if (!r->bad)
+				dispatch_async(_inputQueue, ^{
+					mrdp_input_mac_key(self->_input, key, down != 0);
+				});
+			return YES;
+		}
+		case MSG_TEXT:
+		{
+			char* text = getstr(r);
+			NSString* s = text ? [NSString stringWithUTF8String:text] : nil;
+			free(text);
+			const NSUInteger n = MIN(s.length, (NSUInteger)4096);
+			if (n)
+				dispatch_async(_inputQueue, ^{
+					unichar* u = malloc(n * sizeof(unichar));
+					[s getCharacters:u range:NSMakeRange(0, n)];
+					mrdp_input_text(self->_input, u, n);
+					free(u);
+				});
+			return YES;
+		}
+		case MSG_RELEASE_ALL:
+			dispatch_async(_inputQueue, ^{
+				mrdp_input_release_all(self->_input);
+				self->_buttonDown = NO;
+				self->_swallow = NO;
+			});
+			return YES;
+		case MSG_APP_ACTION:
+		{
+			const uint8_t action = get8(r);
+			dispatch_async(_queue, ^{
+				NSRunningApplication* app = self->_running;
+				dispatch_async(dispatch_get_main_queue(), ^{
+					if (action == 1)
+						[app activateWithOptions:0];
+					else if (action == 2)
+						[app hide];
+					else if (action == 3)
+						[app unhide];
+					else if (action == 4)
+						[app terminate];
+				});
+			});
+			return YES;
+		}
+		case MSG_CLIPBOARD:
+			[self setClipboard:[NSData dataWithBytes:r->p length:r->n]];
+			return YES;
+		default:
+			return NO;
+	}
+}
+
+// ---- The app ----
+
+- (void)appState:(uint8_t)state why:(NSString*)why
+{
+	NSMutableData* m = message(MSG_APP);
+	put8(m, state);
+	put32(m, (uint32_t)_pid);
+	putstr(m, _running.localizedName.UTF8String);
+	putstr(m, _running.bundleIdentifier.UTF8String);
+	putstr(m, why.UTF8String);
+	[self tell:finish(m)];
+}
+
+- (void)open:(NSString*)what screen:(CGSize)screen scale:(double)scale
+{
+	dispatch_async(_queue, ^{
+		if (screen.width >= 320 && screen.height >= 240)
+			self->_viewerScreen = screen;
+		if (scale >= 1 && scale <= 4)
+			self->_viewerScale = scale;
+		if (self->_options.ownDisplay && !self->_display)
+			[self makeDisplay];
+		if (!AXIsProcessTrusted())
+			return [self appState:APP_FAILED
+			                  why:@"macrdp has no Accessibility permission on that Mac, which it needs to work apps."];
+		dispatch_async(dispatch_get_main_queue(), ^{
+			NSWorkspace* ws = NSWorkspace.sharedWorkspace;
+			NSURL* url = [what hasPrefix:@"/"] || [what hasPrefix:@"~"]
+			                 ? [NSURL fileURLWithPath:what.stringByExpandingTildeInPath]
+			                 : [ws URLForApplicationWithBundleIdentifier:what];
+			if (!url)
+			{
+				dispatch_async(self->_queue, ^{
+					[self appState:APP_FAILED why:[NSString stringWithFormat:@"%@ is not on that Mac.", what]];
+				});
+				return;
+			}
+			NSWorkspaceOpenConfiguration* c = [NSWorkspaceOpenConfiguration configuration];
+			c.activates = YES;
+			c.addsToRecentItems = NO;
+			[ws openApplicationAtURL:url
+			           configuration:c
+			       completionHandler:^(NSRunningApplication* app, NSError* error) {
+				       dispatch_async(self->_queue, ^{
+					       if (app)
+						       [self attach:app];
+					       else
+						       [self appState:APP_FAILED why:error.localizedDescription ?: @"It did not open."];
+				       });
+			       }];
+		});
+	});
+}
+
+// Queue. A display of the viewer's screen size, so that windows have the same
+// room and sharpness as on the viewer.
+- (void)makeDisplay
+{
+	if (_viewerScreen.width < 320)
+		return;
+	const BOOL sharp = _viewerScale > 1.25;
+	const int k = sharp ? 2 : 1;
+	const int w = ((int)MIN(_viewerScreen.width, 4096) * k) & ~1, h = ((int)MIN(_viewerScreen.height, 4096) * k) & ~1;
+	_display = [[MRDPVirtualDisplay alloc] initWithWidth:w height:h hiDPI:sharp refreshRate:_options.fps];
+	if (_display)
+		MRDP_INFO("%s: the app's windows go on a display of their own, %dx%d%s", _name.UTF8String, _display.pixelWidth,
+		          _display.pixelHeight, _display.hiDPI ? " (HiDPI)" : "");
+	else
+		MRDP_INFO("%s: no virtual display here: the app stays on the Mac's own screen", _name.UTF8String);
+}
+
+// Queue.
+- (void)attach:(NSRunningApplication*)app
+{
+	if (atomic_load(&_stopped))
+		return;
+	_running = app;
+	_pid = app.processIdentifier;
+	AXUIElementRef ax = AXUIElementCreateApplication(_pid);
+	AXUIElementSetMessagingTimeout(ax, 0.5f);
+	_app = CFBridgingRelease(ax);
+	MRDP_INFO("%s: showing the windows of %s (pid %d)", _name.UTF8String, app.localizedName.UTF8String, _pid);
+	[self appState:APP_RUNNING why:nil];
+
+	__weak MRDPRemoteApps* weak = self;
+	if (!_watch)
+		_watch = watch_windows(^{
+			[weak soon];
+		});
+	if (!_timer)
+	{
+		_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _queue);
+		dispatch_source_set_timer(_timer, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 5 * NSEC_PER_MSEC);
+		dispatch_source_set_event_handler(_timer, ^{
+			[weak refresh];
+		});
+		dispatch_resume(_timer);
+	}
+	if (!_cursor)
+	{
+		const CGRect all = desktop();
+		_cursor = [[MRDPCursor alloc] initWithDisplayBounds:all
+		                                       desktopWidth:(uint32_t)(all.size.width * _viewerScale)
+		                                      desktopHeight:(uint32_t)(all.size.height * _viewerScale)
+		                                            maxSize:256
+		                                           onChange:^{
+			                                           [weak cursorChanged];
+		                                           }];
+	}
+	[self watchClipboard];
+}
+
+// Main queue.
+- (void)cursorChanged
+{
+	MRDPCursorShape* shape = [_cursor shapeNewerThan:&_shapeSerial];
+	if (!shape)
+		return;
+	NSMutableData* m = message(MSG_CURSOR_SHAPE);
+	put16(m, (uint16_t)shape.width);
+	put16(m, (uint16_t)shape.height);
+	put16(m, (uint16_t)shape.xHot);
+	put16(m, (uint16_t)shape.yHot);
+	[m appendData:shape.pixels];
+	[self tell:finish(m)];
+}
+
+// ---- Which windows there are ----
+
+// Any thread: look again soon, once however many notes come.
+- (void)soon
+{
+	if (atomic_exchange(&_refreshing, true))
+		return;
+	dispatch_async(_queue, ^{
+		atomic_store(&self->_refreshing, false);
+		[self refresh];
+	});
+}
+
+// Queue. Finds the accessibility elements of windows that have none yet.
+- (void)findElements
+{
+	NSArray* elements = ax_value((__bridge AXUIElementRef)_app, kAXWindowsAttribute);
+	if (![elements isKindOfClass:NSArray.class])
+		return;
+	for (id el in elements)
+	{
+		const uint32_t n = ax_window_number((__bridge AXUIElementRef)el);
+		MRDPRemoteWindow* w = _windows[@(n)];
+		if (!w || w.ax)
+			continue;
+		AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)el, 0.5f);
+		w.ax = el;
+	}
+}
+
+// Queue. What the window can do.
+- (void)inspect:(MRDPRemoteWindow*)w
+{
+	AXUIElementRef el = (__bridge AXUIElementRef)w.ax;
+	int flags = 0;
+	Boolean settable = false;
+	if (AXUIElementIsAttributeSettable(el, kAXSizeAttribute, &settable) == kAXErrorSuccess && settable)
+		flags |= WINDOW_RESIZABLE;
+	if (ax_value(el, kAXMinimizeButtonAttribute))
+		flags |= WINDOW_MINIMISABLE;
+	if (ax_value(el, kAXCloseButtonAttribute))
+		flags |= WINDOW_CLOSABLE;
+	if (ax_flag(el, CFSTR("AXFullScreen")))
+		flags |= WINDOW_FULL_SCREEN;
+	if (w.layer > 0)
+		flags |= WINDOW_ON_TOP;
+	w.flags = (w.flags & WINDOW_MINIMISED) | flags;
+	w.checkedNs = mrdp_now_ns();
+}
+
+// Queue.
+- (void)refresh
+{
+	if (atomic_load(&_stopped) || !_running)
+		return;
+	if (_running.terminated)
+	{
+		[self dropAll];
+		[self appState:APP_GONE why:nil];
+		_running = nil;
+		return;
+	}
+	const uint64_t now = mrdp_now_ns();
+	const BOOL hidden = _running.hidden;
+	if (hidden != _hidden)
+	{
+		_hidden = hidden;
+		[self appState:hidden ? APP_HIDDEN : APP_SHOWN why:nil];
+	}
+	if (hidden)
+		return;
+
+	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(
+	    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+	NSMutableSet<NSNumber*>* seen = [NSMutableSet set];
+	NSMutableArray<MRDPRemoteWindow*>* opened = [NSMutableArray array];
+	NSMutableArray<MRDPRemoteWindow*>* order = [NSMutableArray array]; // front to back
+	for (NSDictionary* info in list)
+	{
+		if ([info[(__bridge NSString*)kCGWindowOwnerPID] intValue] != _pid)
+			continue;
+		const int layer = [info[(__bridge NSString*)kCGWindowLayer] intValue];
+		// 24 and 25 are the menu bar and what is in it.
+		if (layer < 0 || layer == 24 || layer == 25 || layer > 1500)
+			continue;
+		if ([info[(__bridge NSString*)kCGWindowAlpha] doubleValue] < 0.02)
+			continue;
+		CGRect frame = CGRectZero;
+		CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(__bridge NSString*)kCGWindowBounds], &frame);
+		if (frame.size.width < 2 || frame.size.height < 2)
+			continue;
+		NSNumber* number = info[(__bridge NSString*)kCGWindowNumber];
+		[seen addObject:number];
+		MRDPRemoteWindow* w = _windows[number];
+		if (!w)
+		{
+			w = [MRDPRemoteWindow new];
+			w.number = number.unsignedIntValue;
+			w.kind = KIND_ATTACHED;
+			w.openedNs = now;
+			_windows[number] = w;
+			[opened addObject:w];
+		}
+		w.missingNs = 0;
+		w.frame = frame;
+		w.layer = layer;
+		w.title = info[(__bridge NSString*)kCGWindowName] ?: @"";
+		const CGDirectDisplayID on = display_at(CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)));
+		w.scale = display_scale(on);
+		w.corner = CGDisplayBounds(on).origin;
+		[order addObject:w];
+	}
+
+	BOOL look = NO;
+	for (MRDPRemoteWindow* w in order)
+		// An app can take a moment to tell accessibility about a new window.
+		look = look || (!w.ax && w.layer < 100 && (!w.looked || now - w.openedNs < 1500000000ull));
+	if (look)
+		[self findElements];
+
+	id focused = ax_value((__bridge AXUIElementRef)_app, kAXFocusedWindowAttribute);
+	const uint32_t front = focused ? ax_window_number((__bridge AXUIElementRef)focused) : 0;
+
+	for (MRDPRemoteWindow* w in order)
+	{
+		w.looked = YES;
+		if (w.ax)
+		{
+			w.kind = KIND_WINDOW;
+			w.parent = 0;
+			if (now - w.checkedNs > 500000000ull)
+				[self inspect:w];
+			w.flags &= ~WINDOW_MINIMISED;
+		}
+		else
+			w.flags = w.layer > 0 ? WINDOW_ON_TOP : 0;
+	}
+	for (MRDPRemoteWindow* w in order)
+		if (w.kind == KIND_WINDOW && (w.number == front || !_windows[@(_lastMain)] || !_lastMain))
+			_lastMain = w.number;
+	for (MRDPRemoteWindow* w in order)
+		if (w.kind == KIND_ATTACHED && (!w.parent || !_windows[@(w.parent)]))
+			w.parent = _lastMain;
+	for (MRDPRemoteWindow* w in order)
+		if (w.kind == KIND_ATTACHED && _windows[@(w.parent)])
+			w.corner = _windows[@(w.parent)].corner;
+
+	[self missing:seen now:now opened:opened];
+	[self arrange:order];
+
+	os_unfair_lock_lock(&_frameLock);
+	[_frames removeAllObjects];
+	[_elements removeAllObjects];
+	[_attached removeAllObjects];
+	for (MRDPRemoteWindow* w in order)
+	{
+		_frames[@(w.number)] = [NSValue valueWithRect:NSRectFromCGRect(w.frame)];
+		if (w.ax)
+			_elements[@(w.number)] = w.ax;
+		if (w.kind == KIND_ATTACHED)
+			[_attached addObject:@(w.number)];
+	}
+	for (MRDPRemoteWindow* w in _windows.allValues)
+		if (w.ax)
+			_elements[@(w.number)] = w.ax;
+	os_unfair_lock_unlock(&_frameLock);
+
+	// Back to front, so that a window is there before what is attached to it.
+	for (MRDPRemoteWindow* w in order.reverseObjectEnumerator)
+		if (w.kind == KIND_WINDOW)
+			[self announce:w];
+	for (MRDPRemoteWindow* w in order.reverseObjectEnumerator)
+		if (w.kind == KIND_ATTACHED)
+			[self announce:w];
+	if (opened.count)
+	{
+		NSMutableArray* numbers = [NSMutableArray array];
+		for (NSNumber* n in _windows)
+			[numbers addObject:n];
+		ask_for_notes(numbers);
+	}
+	if (front && front != _front && _windows[@(front)])
+	{
+		_front = front;
+		NSMutableData* m = message(MSG_WINDOW_FRONT);
+		put32(m, front);
+		[self tell:finish(m)];
+	}
+}
+
+// Queue. Windows that are no longer on the screen: closed, minimised, or
+// (a tab) replaced by another in the same place.
+- (void)missing:(NSSet<NSNumber*>*)seen now:(uint64_t)now opened:(NSArray<MRDPRemoteWindow*>*)opened
+{
+	for (NSNumber* n in _windows.allKeys)
+	{
+		MRDPRemoteWindow* w = _windows[n];
+		if ([seen containsObject:n])
+			continue;
+		if (w.kind == KIND_WINDOW && w.ax && ax_flag((__bridge AXUIElementRef)w.ax, kAXMinimizedAttribute))
+		{
+			if (!(w.flags & WINDOW_MINIMISED))
+			{
+				w.flags |= WINDOW_MINIMISED;
+				[self announce:w];
+			}
+			continue;
+		}
+		if (!w.missingNs)
+			w.missingNs = now;
+		// Its successor, when it is a tab, comes at once.
+		if (w.kind == KIND_WINDOW && now - w.missingNs < 80000000ull)
+			continue;
+		[self drop:w];
+	}
+}
+
+- (void)drop:(MRDPRemoteWindow*)w
+{
+	[w.stream stop];
+	[_windows removeObjectForKey:@(w.number)];
+	if (_front == w.number)
+		_front = 0;
+	if (_lastMain == w.number)
+		_lastMain = 0;
+	if (!w.told)
+		return;
+	NSMutableData* m = message(MSG_WINDOW_GONE);
+	put32(m, w.number);
+	[self tell:finish(m)];
+}
+
+- (void)dropAll
+{
+	for (MRDPRemoteWindow* w in _windows.allValues)
+		[self drop:w];
+}
+
+// Queue. New windows go on the app's own display, when it has one.
+- (void)arrange:(NSArray<MRDPRemoteWindow*>*)order
+{
+	if (!_display)
+		return;
+	const CGRect d = CGDisplayBounds(_display.displayID);
+	if (CGRectIsEmpty(d))
+		return;
+	int place = 0;
+	for (MRDPRemoteWindow* w in order)
+	{
+		if (w.kind != KIND_WINDOW || !w.ax || (w.flags & WINDOW_FULL_SCREEN))
+			continue;
+		place++;
+		if (CGRectContainsPoint(d, CGPointMake(CGRectGetMidX(w.frame), w.frame.origin.y + 10)))
+			continue;
+		const CGPoint p = CGPointMake(d.origin.x + 40 + 30 * (place % 8), d.origin.y + 50 + 30 * (place % 8));
+		w.askedNs = mrdp_now_ns();
+		ax_set_position((__bridge AXUIElementRef)w.ax, p);
+		CGRect f;
+		if (ax_frame((__bridge AXUIElementRef)w.ax, &f))
+			w.frame = f;
+	}
+}
+
+- (NSData*)describe:(MRDPRemoteWindow*)w flags:(int)flags
+{
+	NSMutableData* m = message(MSG_WINDOW);
+	put32(m, w.number);
+	put32(m, w.parent);
+	put8(m, (uint8_t)w.kind);
+	put16(m, (uint16_t)flags);
+	putf(m, (float)(w.frame.origin.x - w.corner.x));
+	putf(m, (float)(w.frame.origin.y - w.corner.y));
+	putf(m, (float)w.frame.size.width);
+	putf(m, (float)w.frame.size.height);
+	putf(m, (float)w.scale);
+	putstr(m, w.title.UTF8String);
+	return finish(m);
+}
+
+// Queue. Tells the viewer about a window when anything about it changed.
+- (void)announce:(MRDPRemoteWindow*)w
+{
+	const BOOL minimised = (w.flags & WINDOW_MINIMISED) != 0;
+	NSData* now = [self describe:w flags:w.flags];
+	if (![now isEqualToData:w.told])
+	{
+		w.told = now;
+		const BOOL ours = mrdp_now_ns() - w.askedNs < 600000000ull;
+		[self tell:ours ? [self describe:w flags:w.flags | WINDOW_OUR_DOING] : now];
+	}
+	if (minimised)
+	{
+		[w.stream stop];
+		w.stream = nil;
+		return;
+	}
+	if (!w.stream)
+	{
+		w.stream = [[MRDPWindowStream alloc] initWithWindow:w.number
+		                                              codec:_options.codec
+		                                                fps:_options.fps
+		                                           inflight:_options.inflight
+		                                            bitrate:_options.bitrateKbps
+		                                               send:^(NSData* data) {
+			                                               [self tell:data];
+		                                               }];
+		[w.stream setSize:w.frame.size scale:w.scale];
+		[w.stream start];
+	}
+	else
+		[w.stream setSize:w.frame.size scale:w.scale];
+}
+
+// ---- Input (its queue) ----
+
+// A window's point, in the coordinates _input speaks (the whole desktop's).
+- (BOOL)point:(CGPoint*)out in:(uint32_t)number x:(double)x y:(double)y
+{
+	os_unfair_lock_lock(&_frameLock);
+	NSValue* v = _frames[@(number)];
+	os_unfair_lock_unlock(&_frameLock);
+	if (!v)
+		return NO;
+	const CGRect all = desktop();
+	mrdp_input_set_geometry(_input, all, (uint32_t)all.size.width, (uint32_t)all.size.height);
+	const CGRect f = NSRectToCGRect(v.rectValue);
+	*out = CGPointMake(f.origin.x + x - all.origin.x, f.origin.y + y - all.origin.y);
+	return YES;
+}
+
+- (id)elementOf:(uint32_t)number
+{
+	os_unfair_lock_lock(&_frameLock);
+	id el = _elements[@(number)];
+	os_unfair_lock_unlock(&_frameLock);
+	return el;
+}
+
+- (BOOL)attached:(uint32_t)number
+{
+	os_unfair_lock_lock(&_frameLock);
+	const BOOL yes = [_attached containsObject:@(number)];
+	os_unfair_lock_unlock(&_frameLock);
+	return yes;
+}
+
+// The window under a point of the desktop (0: not known).
+static uint32_t window_under(CGPoint p)
+{
+	typedef CGError (*find)(int, int, int, int, CGPoint*, CGPoint*, uint32_t*, int*);
+	static find call;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		call = mrdp_skylight("SLSFindWindowAndOwner");
+	});
+	uint32_t number = 0;
+	int owner = 0;
+	CGPoint inside;
+	if (!call || call(mrdp_skylight_connection(), 0, 1, 0, &p, &inside, &number, &owner) != kCGErrorSuccess)
+		return 0;
+	return number;
+}
+
+// Makes a window the key one of the app in front, without the app's other
+// windows coming along.
+- (void)focus:(uint32_t)number
+{
+	id el = [self elementOf:number];
+	if (!el || _pid <= 0)
+		return;
+	typedef OSStatus (*psn_fn)(pid_t, ProcessSerialNumber*);
+	typedef CGError (*front_fn)(ProcessSerialNumber*, uint32_t, uint32_t);
+	typedef CGError (*record_fn)(ProcessSerialNumber*, uint8_t*);
+	static psn_fn getPSN;
+	static front_fn setFront;
+	static record_fn post;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		getPSN = dlsym(RTLD_DEFAULT, "GetProcessForPID");
+		setFront = mrdp_skylight("_SLPSSetFrontProcessWithOptions");
+		post = mrdp_skylight("SLPSPostEventRecordTo");
+	});
+	ProcessSerialNumber psn = { 0 };
+	if (getPSN && setFront && post && getPSN(_pid, &psn) == noErr)
+	{
+		const uint32_t userGenerated = 0x200;
+		setFront(&psn, number, userGenerated);
+		// The events WindowServer sends an app when a window becomes key.
+		uint8_t record[0xf8] = { 0 };
+		record[0x04] = 0xf8;
+		record[0x3a] = 0x10;
+		memcpy(record + 0x3c, &number, 4);
+		memset(record + 0x20, 0xff, 0x10);
+		record[0x08] = 0x01;
+		post(&psn, record);
+		record[0x08] = 0x02;
+		post(&psn, record);
+	}
+	else
+		[_running activateWithOptions:0];
+	AXUIElementPerformAction((__bridge AXUIElementRef)el, kAXRaiseAction);
+}
+
+// Something else covers the window where the event goes: bring it up.
+- (void)reach:(uint32_t)number at:(CGPoint)p
+{
+	if (_buttonDown || [self attached:number])
+		return;
+	const CGRect all = desktop();
+	const uint32_t under = window_under(CGPointMake(p.x + all.origin.x, p.y + all.origin.y));
+	if (under && under != number)
+		[self focus:number];
+}
+
+- (void)move:(uint32_t)number x:(double)x y:(double)y
+{
+	CGPoint p;
+	if (_swallow || ![self point:&p in:number x:x y:y])
+		return;
+	mrdp_input_move_to(_input, p.x, p.y);
+}
+
+// Whether a press there would only move the window: the title bar, or a
+// toolbar's empty part.
+- (BOOL)titleBarOf:(uint32_t)number at:(CGPoint)global y:(double)y
+{
+	if (y > TITLE_ZONE || y < 4)
+		return NO;
+	id window = [self elementOf:number];
+	if (!window)
+		return NO;
+	AXUIElementRef raw = NULL;
+	if (AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)_app, (float)global.x, (float)global.y, &raw) !=
+	        kAXErrorSuccess ||
+	    !raw)
+		return NO;
+	id hit = CFBridgingRelease(raw);
+	AXUIElementRef el = (__bridge AXUIElementRef)hit;
+	NSString* role = ax_value(el, kAXRoleAttribute);
+	if ([role isEqual:(__bridge NSString*)kAXWindowRole])
+	{
+		id bar = ax_value(el, CFSTR("AXToolbar"));
+		CGRect b, w;
+		double limit = 32;
+		if (bar && ax_frame((__bridge AXUIElementRef)bar, &b) && ax_frame(el, &w))
+			limit = MAX(limit, CGRectGetMaxY(b) - w.origin.y);
+		return y <= limit;
+	}
+	if ([role isEqual:(__bridge NSString*)kAXToolbarRole])
+		return YES;
+	id parent = ax_value(el, kAXParentAttribute);
+	NSString* above = parent ? ax_value((__bridge AXUIElementRef)parent, kAXRoleAttribute) : nil;
+	const BOOL inBar = [above isEqual:(__bridge NSString*)kAXWindowRole] || [above isEqual:(__bridge NSString*)kAXToolbarRole];
+	if ([role isEqual:(__bridge NSString*)kAXStaticTextRole])
+		return inBar;
+	if ([role isEqual:(__bridge NSString*)kAXGroupRole] && [above isEqual:(__bridge NSString*)kAXToolbarRole])
+	{
+		CFArrayRef actions = NULL;
+		AXUIElementCopyActionNames(el, &actions);
+		const BOOL plain = !actions || ![(__bridge NSArray*)actions containsObject:(__bridge NSString*)kAXPressAction];
+		if (actions)
+			CFRelease(actions);
+		return plain;
+	}
+	return NO;
+}
+
+- (void)button:(int)button down:(BOOL)down on:(uint32_t)number x:(double)x y:(double)y
+{
+	CGPoint p;
+	if (![self point:&p in:number x:x y:y])
+	{
+		if (!down && !_swallow)
+			mrdp_input_release_all(_input);
+		_swallow = _swallow && down;
+		_buttonDown = NO;
+		return;
+	}
+	if (down)
+		_swallow = NO;
+	else
+	{
+		_buttonDown = NO;
+		if (_swallow && button == 0)
+		{
+			_swallow = NO;
+			return;
+		}
+		mrdp_input_button_at(_input, button, false, p.x, p.y);
+		return;
+	}
+	[self reach:number at:p];
+	if (button == 0 && ![self attached:number])
+	{
+		const CGRect all = desktop();
+		const CGPoint global = CGPointMake(p.x + all.origin.x, p.y + all.origin.y);
+		if ([self titleBarOf:number at:global y:y])
+		{
+			const uint64_t now = mrdp_now_ns();
+			const BOOL twice = now - _titlePressNs < DOUBLE_CLICK_NS && hypot(p.x - _titlePress.x, p.y - _titlePress.y) < 6;
+			_titlePressNs = twice ? 0 : now;
+			_titlePress = p;
+			if (!twice)
+			{
+				_swallow = YES;
+				NSMutableData* m = message(MSG_WINDOW_DRAG);
+				put32(m, number);
+				[self tell:finish(m)];
+				return;
+			}
+			// The first click of the two never reached the app.
+			mrdp_input_button_at(_input, 0, true, p.x, p.y);
+			mrdp_input_button_at(_input, 0, false, p.x, p.y);
+		}
+	}
+	_buttonDown = YES;
+	mrdp_input_button_at(_input, button, true, p.x, p.y);
+}
+
+- (void)act:(int)action on:(uint32_t)number
+{
+	id found = [self elementOf:number];
+	if (!found)
+		return;
+	AXUIElementRef el = (__bridge AXUIElementRef)found;
+	switch (action)
+	{
+		case ACTION_CLOSE:
+		{
+			id b = ax_value(el, kAXCloseButtonAttribute);
+			if (b)
+				AXUIElementPerformAction((__bridge AXUIElementRef)b, kAXPressAction);
+			break;
+		}
+		case ACTION_ZOOM:
+		{
+			id b = ax_value(el, kAXZoomButtonAttribute);
+			if (b)
+				AXUIElementPerformAction((__bridge AXUIElementRef)b, CFSTR("AXZoomWindow"));
+			break;
+		}
+		case ACTION_MINIMISE:
+			AXUIElementSetAttributeValue(el, kAXMinimizedAttribute, kCFBooleanTrue);
+			break;
+		case ACTION_RESTORE:
+			AXUIElementSetAttributeValue(el, kAXMinimizedAttribute, kCFBooleanFalse);
+			[self focus:number];
+			break;
+		case ACTION_FULL_SCREEN:
+			AXUIElementSetAttributeValue(el, CFSTR("AXFullScreen"), kCFBooleanTrue);
+			break;
+		case ACTION_LEAVE_FULL_SCREEN:
+			AXUIElementSetAttributeValue(el, CFSTR("AXFullScreen"), kCFBooleanFalse);
+			break;
+		default:
+			break;
+	}
+	[self soon];
+}
+
+// ---- Size ----
+
+- (void)want:(uint32_t)number size:(CGSize)size
+{
+	@synchronized(_wanted)
+	{
+		const BOOL waiting = _wanted[@(number)] != nil;
+		_wanted[@(number)] = [NSValue valueWithSize:NSSizeFromCGSize(size)];
+		if (waiting)
+			return;
+	}
+	dispatch_async(_sizeQueue, ^{
+		CGSize s;
+		@synchronized(self->_wanted)
+		{
+			s = NSSizeToCGSize(self->_wanted[@(number)].sizeValue);
+			[self->_wanted removeObjectForKey:@(number)];
+		}
+		id el = [self elementOf:number];
+		CGRect f;
+		if (!el || !ax_frame((__bridge AXUIElementRef)el, &f))
+			return;
+		dispatch_async(self->_queue, ^{
+			self->_windows[@(number)].askedNs = mrdp_now_ns();
+		});
+		// Room for it on its display, below the menu bar.
+		const CGRect d = CGDisplayBounds(display_at(CGPointMake(CGRectGetMidX(f), f.origin.y + 10)));
+		CGPoint o = f.origin;
+		if (o.x + s.width > CGRectGetMaxX(d))
+			o.x = MAX(d.origin.x, CGRectGetMaxX(d) - s.width);
+		if (o.y + s.height > CGRectGetMaxY(d))
+			o.y = MAX(d.origin.y + 25, CGRectGetMaxY(d) - s.height);
+		if (!CGPointEqualToPoint(o, f.origin))
+			ax_set_position((__bridge AXUIElementRef)el, o);
+		ax_set_size((__bridge AXUIElementRef)el, s);
+		[self soon];
+	});
+}
+
+// ---- The clipboard ----
+
+static BOOL carries(NSString* type)
+{
+	static NSArray* left;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		// Files stay on their Mac, and promises can't be kept from afar.
+		left = @[
+			@"dyn.", @"public.file-url", @"NSFilenamesPboardType", @"com.apple.finder.", @"com.apple.pasteboard.promised",
+			@"Apple files promise", @"NSPromiseContentsPboardType", @"com.apple.NSFilePromise"
+		];
+	});
+	for (NSString* p in left)
+		if ([type hasPrefix:p])
+			return NO;
+	return YES;
+}
+
+// Items, each a count of types and then type, length and bytes.
+NSData* mrdp_pasteboard_pack(NSPasteboard* pb)
+{
+	NSMutableData* out = [NSMutableData data];
+	NSArray<NSPasteboardItem*>* items = pb.pasteboardItems;
+	const NSUInteger n = MIN(items.count, (NSUInteger)64);
+	put16(out, (uint16_t)n);
+	NSUInteger total = 0;
+	for (NSUInteger i = 0; i < n; i++)
+	{
+		NSMutableData* one = [NSMutableData data];
+		uint16_t types = 0;
+		for (NSString* type in items[i].types)
+		{
+			if (!carries(type))
+				continue;
+			NSData* data = [items[i] dataForType:type];
+			if (!data || total + data.length > CLIPBOARD_MAX)
+				continue;
+			total += data.length;
+			putstr(one, type.UTF8String);
+			put32(one, (uint32_t)data.length);
+			[one appendData:data];
+			types++;
+		}
+		put16(out, types);
+		[out appendData:one];
+	}
+	return total ? out : nil;
+}
+
+NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
+{
+	reader r = { data.bytes, data.length, false };
+	NSMutableArray* items = [NSMutableArray array];
+	const uint16_t n = get16(&r);
+	for (uint16_t i = 0; i < n && !r.bad; i++)
+	{
+		NSPasteboardItem* item = [NSPasteboardItem new];
+		const uint16_t types = get16(&r);
+		for (uint16_t t = 0; t < types && !r.bad; t++)
+		{
+			char* type = getstr(&r);
+			const uint32_t length = get32(&r);
+			const uint8_t* bytes = take(&r, length);
+			NSString* name = type ? [NSString stringWithUTF8String:type] : nil;
+			if (bytes && name.length && carries(name))
+				[item setData:[NSData dataWithBytes:bytes length:length] forType:name];
+			free(type);
+		}
+		if (item.types.count)
+			[items addObject:item];
+	}
+	return r.bad ? nil : items;
+}
+
+// Before anything that comes after it: a paste may be the next key.
+- (void)setClipboard:(NSData*)data
+{
+	dispatch_async(_inputQueue, ^{
+		dispatch_sync(dispatch_get_main_queue(), ^{
+			NSArray* items = mrdp_pasteboard_unpack(data);
+			if (!items.count)
+				return;
+			NSPasteboard* pb = NSPasteboard.generalPasteboard;
+			[pb clearContents];
+			[pb writeObjects:items];
+			self->_clipboardCount = pb.changeCount;
+		});
+	});
+}
+
+- (void)watchClipboard
+{
+	__weak MRDPRemoteApps* weak = self;
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (self->_clipboardTimer || atomic_load(&self->_stopped))
+			return;
+		self->_clipboardCount = NSPasteboard.generalPasteboard.changeCount;
+		self->_clipboardTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+		dispatch_source_set_timer(self->_clipboardTimer, DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
+		dispatch_source_set_event_handler(self->_clipboardTimer, ^{
+			[weak clipboardTick];
+		});
+		dispatch_resume(self->_clipboardTimer);
+	});
+}
+
+// Main queue.
+- (void)clipboardTick
+{
+	NSPasteboard* pb = NSPasteboard.generalPasteboard;
+	if (pb.changeCount == _clipboardCount)
+		return;
+	_clipboardCount = pb.changeCount;
+	NSData* packed = mrdp_pasteboard_pack(pb);
+	if (!packed)
+		return;
+	NSMutableData* m = message(MSG_CLIPBOARD_CHANGED);
+	[m appendData:packed];
+	[self tell:finish(m)];
+}
+
+// ---- The end ----
+
+- (void)stop
+{
+	if (atomic_exchange(&_stopped, true))
+		return;
+	if (_watch)
+		unwatch_windows(_watch);
+	dispatch_sync(_queue, ^{
+		if (self->_timer)
+			dispatch_source_cancel(self->_timer);
+		self->_timer = nil;
+		for (MRDPRemoteWindow* w in self->_windows.allValues)
+			[w.stream stop];
+		[self->_windows removeAllObjects];
+	});
+	dispatch_sync(_inputQueue, ^{
+		if (self->_input)
+			mrdp_input_free(self->_input);
+		self->_input = NULL;
+	});
+	[_cursor stop];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (self->_clipboardTimer)
+			dispatch_source_cancel(self->_clipboardTimer);
+		self->_clipboardTimer = nil;
+	});
+	[_display invalidate];
+	_display = nil;
+}
+
+@end
+
+// ---- Requests ----
+
+NSArray<NSString*>* mrdp_remoteapps_methods(void)
+{
+	return @[ @"apps.list", @"apps.icon", @"menu", @"menu.press" ];
+}
+
+static void add_apps(NSString* folder, int depth, NSMutableDictionary* found)
+{
+	NSFileManager* fm = NSFileManager.defaultManager;
+	for (NSString* name in [fm contentsOfDirectoryAtPath:folder error:NULL])
+	{
+		if ([name hasPrefix:@"."])
+			continue;
+		NSString* path = [folder stringByAppendingPathComponent:name];
+		if ([name.pathExtension isEqualToString:@"app"])
+		{
+			NSBundle* b = [NSBundle bundleWithPath:path];
+			NSString* identifier = b.bundleIdentifier;
+			if (!identifier || found[identifier])
+				continue;
+			NSString* shown = [fm displayNameAtPath:path];
+			if ([shown hasSuffix:@".app"])
+				shown = shown.stringByDeletingPathExtension;
+			found[identifier] = [@{ @"name" : shown, @"bundleId" : identifier, @"path" : path } mutableCopy];
+			continue;
+		}
+		BOOL isFolder = NO;
+		if (depth > 0 && [fm fileExistsAtPath:path isDirectory:&isFolder] && isFolder)
+			add_apps(path, depth - 1, found);
+	}
+}
+
+static void apps_list(MRDPAppsReply reply)
+{
+	NSMutableDictionary<NSString*, NSMutableDictionary*>* found = [NSMutableDictionary dictionary];
+	for (NSString* folder in @[ @"/Applications", @"/System/Applications", @"~/Applications" ])
+		add_apps(folder.stringByExpandingTildeInPath, 1, found);
+	found[@"com.apple.finder"] =
+	    [@{ @"name" : @"Finder", @"bundleId" : @"com.apple.finder", @"path" : @"/System/Library/CoreServices/Finder.app" }
+	        mutableCopy];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		for (NSRunningApplication* a in NSWorkspace.sharedWorkspace.runningApplications)
+		{
+			if (a.activationPolicy != NSApplicationActivationPolicyRegular || !a.bundleIdentifier)
+				continue;
+			if (!found[a.bundleIdentifier])
+				found[a.bundleIdentifier] = [@{
+					@"name" : a.localizedName ?: a.bundleIdentifier,
+					@"bundleId" : a.bundleIdentifier,
+					@"path" : a.bundleURL.path ?: @"",
+				} mutableCopy];
+			found[a.bundleIdentifier][@"running"] = @YES;
+		}
+		NSArray* apps = [found.allValues sortedArrayUsingComparator:^(NSDictionary* a, NSDictionary* b) {
+			return [a[@"name"] localizedStandardCompare:b[@"name"]];
+		}];
+		reply(YES, nil, @{ @"apps" : apps }, nil);
+	});
+}
+
+static void app_icon(NSDictionary* args, MRDPAppsReply reply)
+{
+	NSString* path = [args[@"path"] isKindOfClass:NSString.class] ? args[@"path"] : nil;
+	const NSInteger side = MIN(MAX([args[@"size"] isKindOfClass:NSNumber.class] ? [args[@"size"] integerValue] : 128, 16), 1024);
+	if (!path)
+		return reply(NO, @"Give the app's path.", nil, nil);
+	dispatch_async(dispatch_get_main_queue(), ^{
+		NSImage* icon = [NSWorkspace.sharedWorkspace iconForFile:path];
+		NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+		                                                                pixelsWide:side
+		                                                                pixelsHigh:side
+		                                                             bitsPerSample:8
+		                                                           samplesPerPixel:4
+		                                                                  hasAlpha:YES
+		                                                                  isPlanar:NO
+		                                                            colorSpaceName:NSDeviceRGBColorSpace
+		                                                               bytesPerRow:0
+		                                                              bitsPerPixel:0];
+		[NSGraphicsContext saveGraphicsState];
+		NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
+		[icon drawInRect:NSMakeRect(0, 0, side, side)];
+		[NSGraphicsContext restoreGraphicsState];
+		NSData* png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+		if (png)
+			reply(YES, nil, @{ @"size" : @(side) }, png);
+		else
+			reply(NO, @"No icon.", nil, nil);
+	});
+}
+
+// A menu's items: title, whether it can be picked, its mark and shortcut,
+// and its submenu, down to a number of items in all.
+static NSArray* menu_items(AXUIElementRef menu, NSString* path, int depth, int* left)
+{
+	NSArray* children = ax_value(menu, kAXChildrenAttribute);
+	NSMutableArray* out = [NSMutableArray array];
+	if (![children isKindOfClass:NSArray.class])
+		return out;
+	NSArray* names = @[
+		(__bridge NSString*)kAXTitleAttribute, (__bridge NSString*)kAXEnabledAttribute, @"AXMenuItemMarkChar",
+		@"AXMenuItemCmdChar", @"AXMenuItemCmdModifiers", @"AXMenuItemCmdVirtualKey", (__bridge NSString*)kAXChildrenAttribute
+	];
+	NSArray* keys = @[ @"title", @"enabled", @"mark", @"char", @"modifiers", @"key" ];
+	for (NSUInteger i = 0; i < children.count && *left > 0; i++)
+	{
+		(*left)--;
+		CFArrayRef raw = NULL;
+		if (AXUIElementCopyMultipleAttributeValues((__bridge AXUIElementRef)children[i], (__bridge CFArrayRef)names, 0, &raw) !=
+		        kAXErrorSuccess ||
+		    !raw)
+			continue;
+		NSArray* values = CFBridgingRelease(raw);
+		NSMutableDictionary* item = [NSMutableDictionary dictionary];
+		NSString* own = path.length ? [NSString stringWithFormat:@"%@/%lu", path, (unsigned long)i]
+		                            : [NSString stringWithFormat:@"%lu", (unsigned long)i];
+		item[@"path"] = own;
+		for (NSUInteger k = 0; k < keys.count && k < values.count; k++)
+			if ([values[k] isKindOfClass:NSString.class] || [values[k] isKindOfClass:NSNumber.class])
+				item[keys[k]] = values[k];
+		NSArray* sub = values.count > keys.count ? values[keys.count] : nil;
+		if ([sub isKindOfClass:NSArray.class] && sub.count)
+		{
+			item[@"submenu"] = @YES;
+			if (depth > 0)
+				item[@"items"] = menu_items((__bridge AXUIElementRef)sub[0], own, depth - 1, left);
+		}
+		[out addObject:item];
+	}
+	return out;
+}
+
+// The menu at a path ("": the menu bar; "3": its fourth menu; "3/5"...), and,
+// with item, the item there.
+static id menu_at(AXUIElementRef app, NSString* path, BOOL item)
+{
+	id at = ax_value(app, kAXMenuBarAttribute);
+	NSArray<NSString*>* parts = path.length ? [path componentsSeparatedByString:@"/"] : @[];
+	for (NSUInteger i = 0; at && i < parts.count; i++)
+	{
+		NSArray* children = ax_value((__bridge AXUIElementRef)at, kAXChildrenAttribute);
+		const NSInteger k = parts[i].integerValue;
+		at = [children isKindOfClass:NSArray.class] && k >= 0 && k < (NSInteger)children.count ? children[(NSUInteger)k] : nil;
+		if (at && !(item && i + 1 == parts.count))
+		{
+			NSArray* menus = ax_value((__bridge AXUIElementRef)at, kAXChildrenAttribute);
+			at = [menus isKindOfClass:NSArray.class] ? menus.firstObject : nil;
+		}
+	}
+	return at;
+}
+
+static void menu_request(NSDictionary* args, BOOL press, MRDPAppsReply reply)
+{
+	const pid_t pid = [args[@"pid"] isKindOfClass:NSNumber.class] ? [args[@"pid"] intValue] : 0;
+	NSString* path = [args[@"path"] isKindOfClass:NSString.class] ? args[@"path"] : @"";
+	if (pid <= 0)
+		return reply(NO, @"Give the app's pid.", nil, nil);
+	id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+	AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, 1.0f);
+	id at = menu_at((__bridge AXUIElementRef)app, path, press);
+	if (!at)
+		return reply(NO, @"There is no such menu.", nil, nil);
+	if (press)
+	{
+		NSString* title = ax_value((__bridge AXUIElementRef)at, kAXTitleAttribute);
+		if ([args[@"title"] isKindOfClass:NSString.class] && ![title isEqual:args[@"title"]])
+			return reply(NO, @"The menu has changed.", nil, nil);
+		const AXError e = AXUIElementPerformAction((__bridge AXUIElementRef)at, kAXPressAction);
+		// An item that opens a dialog answers only once the dialog closes.
+		if (e != kAXErrorSuccess && e != kAXErrorCannotComplete)
+			return reply(NO, [NSString stringWithFormat:@"The app refused (accessibility error %d).", (int)e], nil, nil);
+		return reply(YES, nil, @{}, nil);
+	}
+	int left = 4000;
+	const int depth = [args[@"depth"] isKindOfClass:NSNumber.class] ? [args[@"depth"] intValue] : 4;
+	reply(YES, nil, @{ @"items" : menu_items((__bridge AXUIElementRef)at, path, depth, &left), @"truncated" : @(left <= 0) }, nil);
+}
+
+BOOL mrdp_remoteapps_request(NSString* method, NSDictionary* args, MRDPAppsReply reply)
+{
+	if (![mrdp_remoteapps_methods() containsObject:method])
+		return NO;
+	static dispatch_queue_t q;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		q = dispatch_queue_create("macrdp.apps.requests", DISPATCH_QUEUE_CONCURRENT);
+	});
+	dispatch_async(q, ^{
+		if ([method isEqualToString:@"apps.list"])
+			apps_list(reply);
+		else if ([method isEqualToString:@"apps.icon"])
+			app_icon(args, reply);
+		else
+			menu_request(args, [method isEqualToString:@"menu.press"], reply);
+	});
+	return YES;
+}

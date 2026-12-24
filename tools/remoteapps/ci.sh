@@ -1,0 +1,44 @@
+#!/bin/bash
+# CI: works an app's windows through macrdp (built in build/) as macrdp
+# Viewer does. MACRDP_PASSWORD is the password macrdp checks.
+#
+#   tools/remoteapps/ci.sh [OUTDIR] [macrdp options...]
+set -uo pipefail
+out=${1:-out/apps}
+shift || true
+mkdir -p "$out"
+set -e
+app=build/WinTestApp.app
+mkdir -p "$app/Contents/MacOS"
+clang -fobjc-arc -O2 -Wall -mmacosx-version-min=14.0 -o "$app/Contents/MacOS/WinTestApp" \
+	tools/remoteapps/wintestapp.m -framework AppKit -framework QuartzCore
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>WinTestApp</string>
+<key>CFBundleExecutable</key><string>WinTestApp</string>
+<key>CFBundleIdentifier</key><string>io.github.t0rr3sp3dr0.macrdp.wintest</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+codesign --force --sign - "$app"
+[ -x build/viewer/macrdp-apps-bench ] || tools/build-viewer.sh 0.0.0 build/viewer bench
+set +e
+
+./build/macrdp --port 3393 --viewer-port 3402 --auth password --verbose --no-audio "$@" > "$out/server.log" 2>&1 &
+pid=$!
+sleep 3
+rc=0
+perl -e 'alarm 150; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --app "$PWD/$app" \
+	--json "$out/results.json" --images || rc=1
+screencapture -x "$out/after.png"
+pkill -x WinTestApp
+kill $pid
+sleep 1
+echo "---- server log ----"
+grep -a "viewer\|window\|app\|display\|error" "$out/server.log" | tail -60
+exit $rc

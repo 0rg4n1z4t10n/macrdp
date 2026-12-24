@@ -35,6 +35,9 @@ add_executable(macrdp
   server/settings.c
   server/planar.m
   server/viewer.m
+  server/viewerencoder.m
+  server/remoteapps.m
+  server/windowstream.m
   server/agent.m
   server/latencyclock.m
 )
@@ -57,6 +60,7 @@ target_link_libraries(macrdp PRIVATE
   "-framework ApplicationServices"
   "-framework OpenDirectory"
   "-framework ImageIO"
+  compression
 )
 
 install(TARGETS macrdp RUNTIME DESTINATION bin)

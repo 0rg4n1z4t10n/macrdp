@@ -4,7 +4,9 @@
 //
 // Each window has a grey patch that changes every 8 ms, a pad that logs the
 // mouse, a text field and buttons that open a sheet, a popover, a menu and an
-// open panel. What happens is logged one line each. Commands come on stdin.
+// open panel. What happens is logged one line each. Commands come on stdin or,
+// when it is opened as an app (with no arguments), on /tmp/wintestapp.cmd,
+// with the rest in /tmp/wintestapp.{shm,log,json}.
 
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -12,6 +14,7 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -21,6 +24,7 @@ static winshm* g_shm;
 static FILE* g_log;
 static NSString* g_layoutPath;
 static BOOL g_still;
+static FILE* g_commands;
 
 static uint64_t now_ns(void)
 {
@@ -431,7 +435,7 @@ static void write_layout(void)
 	say("ready pid %d", getpid());
 	[NSThread detachNewThreadWithBlock:^{
 		char line[512];
-		while (fgets(line, sizeof(line), stdin))
+		while (fgets(line, sizeof(line), g_commands ?: stdin))
 		{
 			line[strcspn(line, "\n")] = 0;
 			[self performSelectorOnMainThread:@selector(command:)
@@ -502,6 +506,14 @@ int main(int argc, char** argv)
 	{
 		const char* shm = "/tmp/wintestapp.shm";
 		int count = 1;
+		if (argc == 1)
+		{
+			g_log = fopen("/tmp/wintestapp.log", "w");
+			g_layoutPath = @"/tmp/wintestapp.json";
+			unlink("/tmp/wintestapp.cmd");
+			mkfifo("/tmp/wintestapp.cmd", 0644);
+			g_commands = fopen("/tmp/wintestapp.cmd", "r+");
+		}
 		for (int i = 1; i < argc; i++)
 		{
 			if (!strcmp(argv[i], "--shm") && i + 1 < argc)

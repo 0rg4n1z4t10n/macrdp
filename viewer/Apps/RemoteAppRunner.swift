@@ -1,0 +1,441 @@
+// macrdp viewer: one remote app, run as an app of this Mac, with a process,
+// Dock icon and menu bar of its own (RemoteAppBundle makes the bundle).
+
+#if os(macOS)
+import AppKit
+import Network
+
+struct RemoteAppConfig: Codable {
+    var host: String
+    var port: UInt16 = 3399
+    var bonjour = false
+    var user: String
+    var password: String?
+    /// A bundle identifier or a path on the remote Mac.
+    var app: String
+    var name: String
+    var codec: UInt8 = 0
+    var fps = 60
+
+    var hostKey: String { bonjour ? "bonjour:" + host : host + ":\(port)" }
+    var account: String { (bonjour ? "bonjour:" : "") + host + "|" + user }
+    var endpoint: NWEndpoint {
+        bonjour ? .service(name: host, type: "_macrdp._tcp", domain: "local.", interface: nil)
+            : .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? 3399)
+    }
+}
+
+final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents {
+    private let config: RemoteAppConfig
+    private let session: RemoteAppSession
+    private var windows: [UInt32: RemoteWindow] = [:]
+    private let shownLock = NSLock()
+    private var views: [UInt32: RemotePictureView] = [:]
+    private var app: RemoteAppInfo?
+    private var menu: RemoteMenu?
+    private var front: UInt32 = 0
+    private var focusSent: UInt32 = 0
+    private var arrow = NSCursor.arrow
+    private var modifiers = NSEvent.ModifierFlags()
+    private var clipboardCount = 0
+    private var clipboardTimer: Timer?
+    private var hiddenByRemote = false
+    private var ending = false
+
+    static func run(_ config: RemoteAppConfig) -> Never {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        let runner = RemoteAppRunner(config)
+        app.delegate = runner
+        withExtendedLifetime(runner) { app.run() }
+        exit(0)
+    }
+
+    init(_ config: RemoteAppConfig) {
+        self.config = config
+        var o = RemoteAppSession.Options()
+        o.user = config.user
+        o.password = config.password ?? ""
+        o.codec = ViewerCodec(rawValue: config.codec) ?? .auto
+        o.fps = config.fps
+        session = RemoteAppSession(endpoint: config.endpoint, hostKey: config.hostKey, options: o)
+        super.init()
+    }
+
+    // MARK: Life
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        let bar = NSMenu()
+        let item = NSMenuItem()
+        item.submenu = NSMenu(title: config.name)
+        item.submenu?.addItem(withTitle: "Quit \(config.name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        bar.addItem(item)
+        NSApp.mainMenu = bar
+
+        session.onWelcome = { [weak self] _ in
+            guard let self else { return }
+            let screens = NSScreen.screens
+            let largest = screens.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height } ?? NSScreen.main
+            self.session.open(app: self.config.app, screen: largest?.frame.size ?? CGSize(width: 1440, height: 900),
+                              scale: screens.map(\.backingScaleFactor).max() ?? 2)
+            self.sendClipboard(always: true)
+        }
+        session.onClose = { [weak self] message in self?.closed(message) }
+        session.onApp = { [weak self] info in self?.appChanged(info) }
+        session.onWindow = { [weak self] s in self?.windowChanged(s) }
+        session.onWindowGone = { [weak self] id in self?.windowGone(id) }
+        session.onDrag = { [weak self] id in self?.drag(id) }
+        session.onFront = { [weak self] id in self?.frontChanged(id) }
+        session.onCursorShape = { [weak self] image, hot in self?.cursorChanged(image, hot) }
+        session.onClipboard = { [weak self] data in self?.receiveClipboard(data) }
+        session.onPicture = { [weak self] p in self?.show(p) }
+        session.start()
+
+        clipboardCount = NSPasteboard.general.changeCount
+        clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            if NSApp.isActive { self?.sendClipboard() }
+        }
+    }
+
+    private func appChanged(_ info: RemoteAppInfo) {
+        switch info.state {
+        case .running:
+            app = info
+            menu = RemoteMenu(session: session, pid: info.pid, name: info.name)
+        case .gone:
+            ending = true
+            NSApp.terminate(nil)
+        case .failed:
+            closed(info.why)
+        case .hidden:
+            hiddenByRemote = true
+            NSApp.hide(nil)
+        case .shown:
+            hiddenByRemote = false
+            NSApp.unhide(nil)
+        }
+    }
+
+    private func closed(_ message: String?) {
+        guard !ending else { return }
+        ending = true
+        for w in windows.values { w.orderOut(nil) }
+        if let message {
+            let a = NSAlert()
+            a.messageText = "\(config.name) can’t be shown."
+            a.informativeText = message
+            NSApp.activate(ignoringOtherApps: true)
+            a.runModal()
+        }
+        NSApp.terminate(nil)
+    }
+
+    /// Quit asks the remote app, which may have something to save.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if ending || app == nil {
+            session.stop()
+            return .terminateNow
+        }
+        session.act(.quit)
+        return .terminateCancel
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let m = NSMenu()
+        m.addItem(withTitle: "Disconnect from \(config.host)", action: #selector(disconnect), keyEquivalent: "").target = self
+        return m
+    }
+
+    /// The app stays open on the remote Mac.
+    @objc private func disconnect() {
+        ending = true
+        NSApp.terminate(nil)
+    }
+
+    func applicationDidBecomeActive(_ n: Notification) {
+        sendClipboard()
+        if hiddenByRemote { session.act(.unhide) }
+        if let w = NSApp.keyWindow as? RemoteWindow { becameKey(w) }
+    }
+
+    func applicationDidResignActive(_ n: Notification) {
+        // An open menu closes when its app is left.
+        if windows.values.contains(where: { $0.state.attached && $0.state.flags.contains(.onTop) && $0.isVisible }) {
+            session.key(0x35, down: true)
+            session.key(0x35, down: false)
+        }
+        releaseKeys()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows {
+            if let w = windows.values.first(where: { $0.state.flags.contains(.minimised) }) { w.deminiaturize(nil) }
+            else { session.open(app: config.app, screen: .zero, scale: 0) }
+        }
+        return false
+    }
+
+    // MARK: Windows
+
+    private func place(_ s: RemoteWindowState) -> NSRect {
+        let size = s.frame.size
+        if s.attached, let p = windows[s.parent] {
+            let x = p.frame.minX + s.frame.minX - p.state.frame.minX
+            let top = p.frame.maxY - (s.frame.minY - p.state.frame.minY)
+            return NSRect(x: x, y: top - size.height, width: size.width, height: size.height)
+        }
+        let screen = NSScreen.main ?? NSScreen.screens[0]
+        var r = NSRect(x: screen.frame.minX + s.frame.minX, y: screen.frame.maxY - s.frame.minY - size.height,
+                       width: size.width, height: size.height)
+        if !s.attached {
+            let v = screen.visibleFrame
+            r.origin.x = max(v.minX, min(r.origin.x, v.maxX - r.width))
+            r.origin.y = min(v.maxY - r.height, max(r.origin.y, v.minY))
+        }
+        return r
+    }
+
+    private func windowChanged(_ s: RemoteWindowState) {
+        guard let w = windows[s.id], w.state.attached == s.attached else {
+            if let old = windows[s.id] { remove(old) }
+            let w = RemoteWindow(state: s, frame: place(s), events: self)
+            windows[s.id] = w
+            shownLock.lock()
+            views[s.id] = w.view
+            shownLock.unlock()
+            if s.flags.contains(.minimised) { w.miniaturize(nil) }
+            return
+        }
+        let old = w.state
+        w.update(s)
+        if s.flags.contains(.minimised) != old.flags.contains(.minimised) {
+            if s.flags.contains(.minimised) { if !w.isMiniaturized { w.miniaturize(nil) } }
+            else if w.isMiniaturized { w.deminiaturize(nil) }
+        }
+        if s.flags.contains(.fullScreen) != w.styleMask.contains(.fullScreen), s.flags.contains(.fullScreen) != old.flags.contains(.fullScreen) {
+            w.toggleFullScreen(nil)
+            return
+        }
+        guard s.frame != old.frame, !w.styleMask.contains(.fullScreen) else { return }
+        if s.attached { w.apply(place(s)); return }
+        if w.inLiveResize { return }
+        if s.flags.contains(.ourDoing) {
+            // The app settled for another size than the one asked for.
+            if let wanted = w.wantedSize, wanted != s.frame.size { settle(w) }
+            return
+        }
+        var r = w.frame
+        let top = r.maxY - (s.frame.minY - old.frame.minY)
+        r.origin.x += s.frame.minX - old.frame.minX
+        r.size = s.frame.size
+        r.origin.y = top - r.height
+        w.apply(r)
+    }
+
+    /// Once it has had time to resize, the window takes the size the app gave it.
+    private func settle(_ w: RemoteWindow) {
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(settled(_:)), object: w)
+        perform(#selector(settled(_:)), with: w, afterDelay: 0.25, inModes: [.common])
+    }
+
+    @objc private func settled(_ w: RemoteWindow) {
+        guard !w.inLiveResize, !w.styleMask.contains(.fullScreen), windows[w.state.id] === w else { return }
+        w.wantedSize = nil
+        let size = w.state.frame.size
+        guard size != w.frame.size else { return }
+        w.apply(NSRect(x: w.frame.minX, y: w.frame.maxY - size.height, width: size.width, height: size.height))
+    }
+
+    private func remove(_ w: RemoteWindow) {
+        shownLock.lock()
+        views.removeValue(forKey: w.state.id)
+        shownLock.unlock()
+        windows.removeValue(forKey: w.state.id)
+        w.parent?.removeChildWindow(w)
+        w.orderOut(nil)
+        w.close()
+    }
+
+    private func windowGone(_ id: UInt32) {
+        guard let w = windows[id] else { return }
+        remove(w)
+        if focusSent == id { focusSent = 0 }
+    }
+
+    /// The window's decoding queue.
+    private func show(_ p: RemoteWindowPicture) {
+        shownLock.lock()
+        let view = views[p.window]
+        shownLock.unlock()
+        guard let view else { return }
+        let first = view.pictures == 0
+        view.show(p)
+        guard first || p.maskChanged else { return }
+        DispatchQueue.main.async {
+            guard let w = self.windows[p.window], w.view === view else { return }
+            if first { self.reveal(w) }
+            w.invalidateShadow()
+        }
+    }
+
+    private func reveal(_ w: RemoteWindow) {
+        guard !w.state.flags.contains(.minimised) else { return }
+        if w.state.attached {
+            w.apply(place(w.state))
+            // Menus go above everything; a sheet or popover moves with its window.
+            if !w.state.flags.contains(.onTop), let p = windows[w.state.parent] { p.addChildWindow(w, ordered: .above) }
+            w.reveal(key: false)
+        } else {
+            let first = !windows.values.contains { $0.isShown && !$0.state.attached }
+            if first { NSApp.activate(ignoringOtherApps: true) }
+            w.reveal(key: first || front == w.state.id || front == 0)
+        }
+    }
+
+    private func frontChanged(_ id: UInt32) {
+        front = id
+        focusSent = id
+        guard let w = windows[id], w.isShown, !w.isKeyWindow, NSApp.isActive else { return }
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    private func drag(_ id: UInt32) {
+        guard let w = windows[id], NSEvent.pressedMouseButtons & 1 != 0, let down = w.view.lastDown else { return }
+        w.performDrag(with: down)
+    }
+
+    // MARK: Events
+
+    func remotePoint(_ w: RemoteWindow, _ event: NSEvent) -> CGPoint {
+        let p = w.view.convert(event.locationInWindow, from: nil)
+        let b = w.view.bounds.size, s = w.state.frame.size
+        guard b.width > 0, b.height > 0 else { return p }
+        return CGPoint(x: p.x * s.width / b.width, y: p.y * s.height / b.height)
+    }
+
+    func mouse(_ w: RemoteWindow, moved event: NSEvent) { session.move(w.state.id, to: remotePoint(w, event)) }
+
+    func mouse(_ w: RemoteWindow, button: Int, down: Bool, _ event: NSEvent) {
+        if down { sync(event.modifierFlags) }
+        if down, !w.state.attached, focusSent != w.state.id {
+            focusSent = w.state.id
+            session.focus(w.state.id)
+        }
+        session.button(button, down: down, w.state.id, at: remotePoint(w, event))
+    }
+
+    func scroll(_ w: RemoteWindow, _ event: NSEvent) {
+        var dx = Double(event.scrollingDeltaX), dy = Double(event.scrollingDeltaY)
+        if !event.hasPreciseScrollingDeltas { dx *= 10; dy *= 10 }
+        session.scroll(w.state.id, at: remotePoint(w, event), dx: dx, dy: dy, phase: Self.phase(event.phase),
+                       momentum: Self.momentum(event.momentumPhase))
+    }
+
+    static func phase(_ p: NSEvent.Phase) -> Int {
+        if p.contains(.began) { return 1 }
+        if p.contains(.changed) { return 2 }
+        if p.contains(.ended) { return 3 }
+        if p.contains(.cancelled) { return 4 }
+        if p.contains(.mayBegin) { return 5 }
+        return 0
+    }
+
+    static func momentum(_ p: NSEvent.Phase) -> Int {
+        if p.contains(.began) { return 1 }
+        if p.contains(.changed) { return 2 }
+        if p.contains(.ended) || p.contains(.cancelled) { return 3 }
+        return 0
+    }
+
+    private static let modifierKeys: [(NSEvent.ModifierFlags, UInt16)] = [
+        (.shift, 0x38), (.control, 0x3B), (.option, 0x3A), (.command, 0x37), (.function, 0x3F),
+    ]
+
+    /// Presses and lifts the remote modifiers so that they are what this event has.
+    private func sync(_ now: NSEvent.ModifierFlags) {
+        for (flag, code) in Self.modifierKeys where now.contains(flag) != modifiers.contains(flag) {
+            if flag == .function { continue }
+            session.key(code, down: now.contains(flag))
+        }
+        modifiers = now.intersection([.shift, .control, .option, .command])
+    }
+
+    private func releaseKeys() {
+        session.releaseAll()
+        modifiers = []
+    }
+
+    func key(_ w: RemoteWindow, _ event: NSEvent, down: Bool) {
+        if down {
+            // What was copied here has to be there before a paste.
+            if event.modifierFlags.contains(.command) { sendClipboard() }
+            sync(event.modifierFlags)
+        }
+        session.key(event.keyCode, down: down)
+        // macOS sends no key-up while Command is held.
+        if down, event.modifierFlags.contains(.command) { session.key(event.keyCode, down: false) }
+    }
+
+    func flags(_ w: RemoteWindow, _ event: NSEvent) {
+        if event.keyCode == 0x39 {
+            session.key(0x39, down: true)
+            session.key(0x39, down: false)
+            return
+        }
+        sync(event.modifierFlags)
+    }
+
+    func becameKey(_ w: RemoteWindow) {
+        guard !w.state.attached, focusSent != w.state.id || !NSApp.isActive else { return }
+        focusSent = w.state.id
+        session.focus(w.state.id)
+    }
+
+    func resignedKey(_ w: RemoteWindow) { releaseKeys() }
+
+    func resized(_ w: RemoteWindow, live: Bool) {
+        guard !w.styleMask.contains(.fullScreen) || w.state.flags.contains(.fullScreen) else { return }
+        let size = w.frame.size
+        if w.wantedSize != size {
+            w.wantedSize = size
+            session.resize(w.state.id, to: size)
+        }
+        if !live { settle(w) }
+    }
+
+    func cursor() -> NSCursor { arrow }
+
+    private func cursorChanged(_ image: CGImage?, _ hot: CGPoint) {
+        if let image {
+            let k = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+            arrow = NSCursor(image: NSImage(cgImage: image, size: NSSize(width: CGFloat(image.width) / k, height: CGFloat(image.height) / k)),
+                             hotSpot: NSPoint(x: hot.x / k, y: hot.y / k))
+        } else {
+            arrow = .arrow
+        }
+        let at = NSEvent.mouseLocation
+        for w in windows.values where w.isVisible {
+            w.invalidateCursorRects(for: w.view)
+            if w.frame.contains(at), NSWindow.windowNumber(at: at, belowWindowWithWindowNumber: 0) == w.windowNumber { arrow.set() }
+        }
+    }
+
+    // MARK: The clipboard
+
+    private func sendClipboard(always: Bool = false) {
+        let pb = NSPasteboard.general
+        guard always || pb.changeCount != clipboardCount else { return }
+        clipboardCount = pb.changeCount
+        if let packed = Clipboard.pack(pb) { session.setClipboard(packed) }
+    }
+
+    private func receiveClipboard(_ data: Data) {
+        let items = Clipboard.unpack(data)
+        guard !items.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects(items)
+        clipboardCount = pb.changeCount
+    }
+}
+#endif

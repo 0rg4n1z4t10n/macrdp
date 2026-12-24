@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - tools/research/windowprobe.m
+      - tools/remoteapps/windowprobe.m
       - .github/workflows/window-research.yml
 
 jobs:
@@ -25,7 +25,7 @@ jobs:
           clang -fobjc-arc -O2 -Wall -mmacosx-version-min=14.0 -o bin/WinTestApp.app/Contents/MacOS/WinTestApp \
             tools/remoteapps/wintestapp.m -framework AppKit -framework QuartzCore
           clang -fobjc-arc -O2 -Wall -mmacosx-version-min=14.0 -Wno-deprecated-declarations -o bin/windowprobe \
-            tools/research/windowprobe.m -framework AppKit -framework ApplicationServices -framework CoreMedia \
+            tools/remoteapps/windowprobe.m -framework AppKit -framework ApplicationServices -framework CoreMedia \
             -framework CoreVideo -framework IOSurface -framework ScreenCaptureKit
       - name: Measure
         run: |

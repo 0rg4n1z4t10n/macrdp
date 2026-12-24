@@ -37,6 +37,7 @@ typedef struct
 	int motionDetail;   // mrdp_motion: RemoteFX detail while the screen moves
 	int maxUnsent;      // frames being encoded or waiting for the connection
 	int transport;      // mrdp_transport
+	int appsDisplay;    // remote apps' windows go on a virtual display of their own
 } mrdp_config;
 
 typedef enum

@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "log.h"
+#import "remoteapps.h"
 
 #define FILE_CHUNK_MAX (8u << 20)
 
@@ -838,10 +839,10 @@ static void pointer(const mrdp_agent_context* ctx, NSDictionary* args, MRDPAgent
 
 static NSArray* methods(void)
 {
-	return @[
+	return [@[
 		@"info", @"displays", @"screenshot", @"clipboard.get", @"clipboard.set", @"file.read", @"file.write",
 		@"file.list", @"state", @"ui.tree", @"ui.action", @"open", @"pointer"
-	];
+	] arrayByAddingObjectsFromArray:mrdp_remoteapps_methods()];
 }
 
 void mrdp_agent_request(const mrdp_agent_context* ctx, NSString* method, NSDictionary* args, NSData* payload,
@@ -910,5 +911,7 @@ void mrdp_agent_request(const mrdp_agent_context* ctx, NSString* method, NSDicti
 		});
 		return;
 	}
+	if (mrdp_remoteapps_request(method, args, reply))
+		return;
 	fail(reply, [NSString stringWithFormat:@"macrdp does not know %@.", method]);
 }

@@ -5,6 +5,16 @@ import Network
 import SwiftUI
 
 @main
+enum Main {
+    static func main() {
+        #if os(macOS)
+        // The same program shows a single remote app (Apps/RemoteAppBundle.swift).
+        if let config = RemoteAppBundle.current() { RemoteAppRunner.run(config) }
+        #endif
+        MacrdpViewerApp.main()
+    }
+}
+
 struct MacrdpViewerApp: App {
     @StateObject private var model = ViewerModel()
 
@@ -21,8 +31,23 @@ struct MacrdpViewerApp: App {
 
 struct RootView: View {
     @EnvironmentObject var model: ViewerModel
+    #if os(macOS)
+    @StateObject private var apps = AppsModel()
+    #endif
 
     var body: some View {
+        #if os(macOS)
+        if apps.connected {
+            NavigationStack { AppsView(model: apps) { apps.disconnect() } }
+        } else {
+            desktop.environmentObject(apps)
+        }
+        #else
+        desktop
+        #endif
+    }
+
+    private var desktop: some View {
         Group {
             if model.phase == .connected || model.phase == .connecting {
                 ScreenView()
@@ -43,6 +68,10 @@ struct ConnectView: View {
     @AppStorage("fps") private var fps = 60
     @AppStorage("size") private var size = PictureSize.fit.rawValue
     @AppStorage("showStats") private var showStats = true
+    #if os(macOS)
+    @EnvironmentObject var apps: AppsModel
+    @AppStorage("singleApps") private var singleApps = false
+    #endif
     @State private var password = ""
     @State private var bonjourName: String?
 
@@ -91,6 +120,15 @@ struct ConnectView: View {
                         .autocorrectionDisabled()
                     SecureField("Password", text: $password)
                 }
+                #if os(macOS)
+                Section {
+                    Picker("Show", selection: $singleApps) {
+                        Text("The whole screen, in one window").tag(false)
+                        Text("Single apps, in windows of their own").tag(true)
+                    }
+                    .pickerStyle(.radioGroup)
+                }
+                #endif
                 Section("Picture") {
                     Picker("Video", selection: $codec) {
                         ForEach(ViewerCodec.allCases) { c in Text(c.label).tag(Int(c.rawValue)) }
@@ -147,6 +185,18 @@ struct ConnectView: View {
         case .full: (o.maxWidth, o.maxHeight) = (0, 0)
         }
         model.changedCertificate = nil
+        #if os(macOS)
+        if singleApps {
+            let c = RemoteAppConfig(host: name, port: UInt16(clamping: port), bonjour: bonjour, user: user, password: password,
+                                    app: "", name: "", codec: UInt8(clamping: codec), fps: fps)
+            model.phase = .idle
+            apps.connect(c, trustNewCertificate: trustNew) { why, certificate in
+                model.changedCertificate = certificate
+                model.phase = .failed(why)
+            }
+            return
+        }
+        #endif
         model.connect(host: name, port: UInt16(clamping: port), bonjour: bonjour, options: o)
     }
 }

@@ -1,0 +1,560 @@
+// macrdp-apps-bench: works an app's windows through macrdp as macrdp Viewer
+// does, checks what the app saw, and measures how long pictures take.
+//
+//   macrdp-apps-bench --app PATH-TO-WinTestApp.app [--host H] [--port P]
+//                     [--user U] [--json FILE] [--images]
+//
+// The app is tools/remoteapps/wintestapp.m, on this same Mac. The password
+// comes from MACRDP_PASSWORD. --images prints pictures as base64 PNGs.
+
+import AppKit
+import CoreVideo
+import Foundation
+import Network
+
+func arg(_ name: String) -> String? {
+    let a = CommandLine.arguments
+    guard let i = a.firstIndex(of: name), i + 1 < a.count else { return nil }
+    return a[i + 1]
+}
+
+setvbuf(stdout, nil, _IOLBF, 0)
+let appPath = arg("--app") ?? ""
+let port = UInt16(arg("--port") ?? "3399") ?? 3399
+let images = CommandLine.arguments.contains("--images")
+var results: [String: Any] = [:]
+var failures = 0
+let began = uptimeNs()
+
+func check(_ ok: Bool, _ what: String) {
+    print(String(format: "%6.1f s  %@  %@", Double(uptimeNs() - began) / 1e9, ok ? "ok  " : "FAIL", what))
+    if !ok { failures += 1 }
+}
+
+func pump(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
+@discardableResult
+func wait(_ seconds: Double, _ condition: () -> Bool) -> Bool {
+    let end = uptimeNs() + UInt64(seconds * 1e9)
+    while !condition() {
+        if uptimeNs() > end { return false }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+    }
+    return true
+}
+
+// MARK: What the app reports (tools/remoteapps/winshm.h)
+
+struct Shm {
+    static let windowSize = 24 + 50 * 8
+    let base: UnsafeRawPointer
+    init?() {
+        let fd = open("/tmp/wintestapp.shm", O_RDONLY)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        guard let m = mmap(nil, 16 + 24 * Self.windowSize, PROT_READ, MAP_SHARED, fd, 0), m != MAP_FAILED,
+              m.load(as: UInt32.self) == 0x77696e31 else { return nil }
+        base = UnsafeRawPointer(m)
+    }
+    private func at(_ n: Int) -> UnsafeRawPointer { base + 16 + (n - 1) * Self.windowSize }
+    func number(_ n: Int) -> UInt32 { at(n).load(as: UInt32.self) }
+    func patch(_ n: Int) -> CGPoint {
+        CGPoint(x: Double((at(n) + 4).load(as: Float.self)), y: Double((at(n) + 8).load(as: Float.self)))
+    }
+    func size(_ n: Int) -> CGSize {
+        CGSize(width: Double((at(n) + 12).load(as: Float.self)), height: Double((at(n) + 16).load(as: Float.self)))
+    }
+    func drawn(_ n: Int, _ level: Int) -> UInt64 { (at(n) + 24 + level * 8).load(as: UInt64.self) }
+}
+
+func logText() -> String { (try? String(contentsOfFile: "/tmp/wintestapp.log", encoding: .utf8)) ?? "" }
+var logSeen = 0
+func mark() { logSeen = logText().utf8.count }
+func logged(_ what: String) -> Bool { String(decoding: Data(logText().utf8).dropFirst(logSeen), as: UTF8.self).contains(what) }
+func newLog() -> String {
+    String(decoding: Data(logText().utf8).dropFirst(logSeen), as: UTF8.self).split(separator: "\n")
+        .map { $0.split(separator: " ", maxSplits: 1).last.map(String.init) ?? "" }.suffix(6).joined(separator: " | ")
+}
+func expect(_ what: String, _ title: String, within: Double = 2) {
+    let ok = wait(within) { logged(what) }
+    check(ok, ok ? title : "\(title): the app logged [\(newLog())], not [\(what)]")
+}
+func command(_ c: String) {
+    if let f = FileHandle(forWritingAtPath: "/tmp/wintestapp.cmd") {
+        f.write(Data((c + "\n").utf8))
+        try? f.close()
+    }
+}
+func layout(_ window: Int, _ name: String) -> CGPoint {
+    guard let d = FileManager.default.contents(atPath: "/tmp/wintestapp.json"),
+          let j = try? JSONSerialization.jsonObject(with: d) as? [String: [String: Any]],
+          let r = j["\(window)"]?[name] as? [Double] else { return .zero }
+    return CGPoint(x: r[0] + r[2] / 2, y: r[1] + r[3] / 2)
+}
+
+// MARK: The session
+
+final class Seen {
+    var state: RemoteWindowState
+    var pictures = 0
+    var firstNs: UInt64 = 0
+    var openedNs = uptimeNs()
+    var width = 0, height = 0
+    var last: CVPixelBuffer?
+    var mask: CGImage?
+    init(_ s: RemoteWindowState) { state = s }
+}
+
+var windows: [UInt32: Seen] = [:]
+var order: [UInt32] = []
+var gone: Set<UInt32> = []
+var app: RemoteAppInfo?
+var lastApp: RemoteAppInfo?
+var welcome: ViewerWelcome?
+var closed: String?
+var front: UInt32 = 0
+var drags: [UInt32] = []
+var clipboard: Data?
+var cursors = 0
+let lock = NSLock()
+var early: [UInt32: RemoteWindowPicture] = [:]
+
+var measured: [UInt32: Int] = [:] // window: the app's number for it
+var pixelMs: [UInt32: [Double]] = [:]
+var stampMs: [Double] = []
+var counts: [UInt32: Int] = [:]
+var encodeUs: [Double] = [], decodeUs: [Double] = []
+var lastLevel: [UInt32: Int] = [:]
+var sizes: [(ns: UInt64, window: UInt32, width: Int, height: Int)] = []
+var shm: Shm?
+
+func level(_ grey: Int) -> Int? {
+    let i = (grey - 20 + 2) / 4
+    return grey >= 18 && i >= 0 && i < 50 ? i : nil
+}
+
+func pixel(_ image: CVPixelBuffer, _ x: Int, _ y: Int) -> (Int, Int, Int) {
+    CVPixelBufferLockBaseAddress(image, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+    guard x >= 0, y >= 0, x < CVPixelBufferGetWidth(image), y < CVPixelBufferGetHeight(image),
+          let b = CVPixelBufferGetBaseAddress(image)?.assumingMemoryBound(to: UInt8.self) else { return (-1, -1, -1) }
+    let p = b + y * CVPixelBufferGetBytesPerRow(image) + x * 4
+    return (Int(p[2]), Int(p[1]), Int(p[0]))
+}
+
+func received(_ p: RemoteWindowPicture) {
+    lock.lock()
+    defer { lock.unlock() }
+    counts[p.window, default: 0] += 1
+    if p.capturedNs > 0, !p.refresh, p.decodedNs > p.capturedNs { stampMs.append(Double(p.decodedNs - p.capturedNs) / 1e6) }
+    encodeUs.append(Double(p.encodeUs))
+    decodeUs.append(Double(p.decodeUs))
+    sizes.append((p.decodedNs, p.window, p.width, p.height))
+    if let n = measured[p.window], let shm {
+        let at = shm.patch(n), size = shm.size(n)
+        let k = Double(p.width) / max(size.width, 1)
+        let (_, g, _) = pixel(p.image, Int(at.x * k), Int(at.y * k))
+        if let l = level(g), l != lastLevel[p.window] {
+            lastLevel[p.window] = l
+            let drawn = shm.drawn(n, l)
+            if drawn > 0, p.decodedNs > drawn, p.decodedNs - drawn < 1_000_000_000 {
+                pixelMs[p.window, default: []].append(Double(p.decodedNs - drawn) / 1e6)
+            }
+        }
+    }
+    DispatchQueue.main.async {
+        guard let w = windows[p.window] else { return }
+        w.pictures += 1
+        if w.firstNs == 0 { w.firstNs = p.decodedNs }
+        (w.width, w.height, w.last) = (p.width, p.height, p.image)
+        if p.maskChanged { w.mask = p.mask }
+    }
+}
+
+func percentile(_ v: [Double], _ p: Double) -> Double {
+    let s = v.sorted()
+    return s.isEmpty ? -1 : s[min(s.count - 1, Int(Double(s.count) * p))]
+}
+
+func resetMeasures() {
+    lock.lock()
+    pixelMs = [:]; stampMs = []; counts = [:]; encodeUs = []; decodeUs = []; sizes = []
+    lock.unlock()
+}
+
+@discardableResult
+func measure(_ name: String, _ ids: [UInt32], seconds: Double = 3) -> Double {
+    resetMeasures()
+    pump(seconds)
+    lock.lock()
+    let all = ids.flatMap { pixelMs[$0] ?? [] }
+    let fps = Double(ids.reduce(0) { $0 + (counts[$1] ?? 0) }) / seconds / Double(max(ids.count, 1))
+    let line = String(format: "drawn there to decoded here p50 %.1f p95 %.1f ms (%d changes), captured to decoded p50 %.1f p95 %.1f ms, "
+        + "encode %.1f, decode %.1f ms, %.1f fps a window", percentile(all, 0.5), percentile(all, 0.95), all.count,
+        percentile(stampMs, 0.5), percentile(stampMs, 0.95), percentile(encodeUs, 0.5) / 1000, percentile(decodeUs, 0.5) / 1000, fps)
+    results[name] = ["p50": percentile(all, 0.5), "p95": percentile(all, 0.95), "fps": fps, "stamp50": percentile(stampMs, 0.5)]
+    lock.unlock()
+    check(all.count > 10, "\(name): \(line)")
+    return percentile(all, 0.5)
+}
+
+/// The picture with its transparency, on pink.
+func printImage(_ name: String, _ w: Seen, side: Int = 420) {
+    guard images, let image = w.last else { return }
+    let k = min(1, Double(side) / Double(max(w.width, w.height)))
+    let ow = Int(Double(w.width) * k), oh = Int(Double(w.height) * k)
+    CVPixelBufferLockBaseAddress(image, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+    let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
+    let info = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    guard let src = CGContext(data: CVPixelBufferGetBaseAddress(image), width: w.width, height: w.height, bitsPerComponent: 8,
+                              bytesPerRow: CVPixelBufferGetBytesPerRow(image), space: srgb, bitmapInfo: info)?.makeImage(),
+          let out = CGContext(data: nil, width: ow, height: oh, bitsPerComponent: 8, bytesPerRow: 0, space: srgb,
+                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
+    let r = CGRect(x: 0, y: 0, width: ow, height: oh)
+    out.setFillColor(CGColor(red: 1, green: 0.4, blue: 0.7, alpha: 1))
+    out.fill(r)
+    if let m = w.mask { out.clip(to: r, mask: m) }
+    out.draw(src, in: r)
+    guard let result = out.makeImage(), let png = NSBitmapImageRep(cgImage: result).representation(using: .png, properties: [:]) else { return }
+    print("IMAGE \(name) \(w.width)x\(w.height) \(png.base64EncodedString())")
+}
+
+func alpha(_ w: Seen, _ x: Int, _ y: Int) -> Int {
+    guard let m = w.mask, let d = m.dataProvider?.data, let p = CFDataGetBytePtr(d) else { return 255 }
+    return x < m.width && y < m.height ? Int(p[y * m.bytesPerRow + x]) : -1
+}
+
+func newWindow(attached: Bool, after known: Set<UInt32>, within: Double = 3) -> Seen? {
+    var found: Seen?
+    wait(within) {
+        found = order.reversed().compactMap { known.contains($0) ? nil : windows[$0] }
+            .first { $0.state.attached == attached && $0.pictures > 0 }
+        return found != nil
+    }
+    return found
+}
+
+NSApplication.shared.setActivationPolicy(.accessory)
+NSApp.finishLaunching()
+
+var options = RemoteAppSession.Options()
+options.user = arg("--user") ?? NSUserName()
+options.password = ProcessInfo.processInfo.environment["MACRDP_PASSWORD"] ?? ""
+options.trustNewCertificate = true
+let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(arg("--host") ?? "127.0.0.1"), port: NWEndpoint.Port(rawValue: port)!)
+let session = RemoteAppSession(endpoint: endpoint, hostKey: "apps-bench:\(port)", options: options)
+session.onWelcome = { welcome = $0 }
+session.onClose = { closed = $0 ?? "closed" }
+session.onApp = { info in
+    lastApp = info
+    if info.state == .running { app = info }
+}
+session.onWindow = { s in
+    if let w = windows[s.id] { w.state = s } else {
+        windows[s.id] = Seen(s)
+        order.append(s.id)
+    }
+}
+session.onWindowGone = { id in windows.removeValue(forKey: id); gone.insert(id) }
+session.onFront = { front = $0 }
+session.onDrag = { drags.append($0) }
+session.onClipboard = { clipboard = $0 }
+session.onCursorShape = { _, _ in cursors += 1 }
+session.onPicture = received
+session.start()
+
+func finishUp() -> Never {
+    session.stop()
+    if let f = arg("--json"), let d = try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys]) {
+        try? d.write(to: URL(fileURLWithPath: f))
+    }
+    print(failures == 0 ? "all passed" : "\(failures) failed")
+    exit(failures == 0 ? 0 : 1)
+}
+
+// MARK: The apps there
+
+check(wait(10) { welcome != nil || closed != nil } && welcome != nil, "signed in (\(closed ?? "protocol \(welcome?.version ?? 0)"))")
+if welcome == nil { finishUp() }
+var list: [[String: Any]] = []
+session.request("apps.list") { r in
+    if case .success(let (j, _)) = r { DispatchQueue.main.async { list = j["apps"] as? [[String: Any]] ?? [] } }
+}
+wait(10) { !list.isEmpty }
+let textEdit = list.first { $0["bundleId"] as? String == "com.apple.TextEdit" }
+check(textEdit != nil, "TextEdit is among the \(list.count) apps listed")
+var icon = Data()
+session.request("apps.icon", ["path": textEdit?["path"] as? String ?? "", "size": 128]) { r in
+    if case .success(let (_, png)) = r { DispatchQueue.main.async { icon = png } }
+}
+check(wait(5) { !icon.isEmpty } && NSBitmapImageRep(data: icon)?.pixelsWide == 128, "TextEdit's icon")
+
+// MARK: One window
+
+let opening = uptimeNs()
+session.open(app: appPath, screen: CGSize(width: 1440, height: 900), scale: 2)
+check(wait(15) { app != nil }, "the app opened: \(app?.name ?? lastApp?.why ?? "no answer")")
+if app == nil { finishUp() }
+guard let first = newWindow(attached: false, after: [], within: 10) else {
+    check(false, "its window came")
+    finishUp()
+}
+check(true, String(format: "its window came %.0f ms after asking", Double(first.firstNs - opening) / 1e6))
+wait(3) { shm = Shm(); return shm != nil }
+pump(1)
+let one = first.state.id
+check(shm?.number(1) == one, "it is window number \(one)")
+check(first.state.title == "Test Window 1", "its title: \(first.state.title)")
+check(first.state.flags.contains([.resizable, .minimisable, .closable]), "it can be resized, minimised and closed")
+check(first.width == Int((first.state.frame.width * first.state.scale).rounded()) && first.height == Int((first.state.frame.height * first.state.scale).rounded()),
+      "its picture is \(first.width)x\(first.height) for \(first.state.frame.size) at \(first.state.scale)x")
+check(alpha(first, 0, 0) == 0 && alpha(first, first.width / 2, first.height / 2) == 255,
+      "its corner is clear (\(alpha(first, 0, 0))) and its middle is not (\(alpha(first, first.width / 2, first.height / 2)))")
+printImage("window", first)
+lock.lock(); measured[one] = 1; lock.unlock()
+measure("one window", [one])
+
+let cover = NSWindow(contentRect: NSScreen.main!.frame, styleMask: .borderless, backing: .buffered, defer: false)
+cover.backgroundColor = .orange
+cover.isReleasedWhenClosed = false
+cover.level = .normal
+cover.orderFrontRegardless()
+pump(0.5)
+measure("covered by another app", [one])
+let k = first.state.scale
+let pad1 = layout(1, "pad")
+let padColour = pixel(first.last!, Int(pad1.x * k), Int(pad1.y * k))
+check(padColour.2 > 230 && padColour.0 < 235, "the picture is the window's, not the cover's: \(padColour)")
+
+// MARK: Input
+
+mark()
+session.button(0, down: true, one, at: pad1)
+session.button(0, down: false, one, at: pad1)
+expect("down w1 pad 170,60 clicks 1", "a click reaches the covered window, where it was made")
+expect("up w1 pad 170,60", "and its release")
+cover.orderOut(nil)
+pump(0.3)
+mark()
+for _ in 0..<2 { session.button(0, down: true, one, at: pad1); session.button(0, down: false, one, at: pad1) }
+expect("clicks 2", "a double click")
+mark()
+session.button(0, down: true, one, at: pad1)
+for i in 1...10 { session.move(one, to: CGPoint(x: pad1.x + Double(i * 4), y: pad1.y)); pump(0.01) }
+session.button(0, down: false, one, at: CGPoint(x: pad1.x + 40, y: pad1.y))
+expect("drag w1 pad 210,60", "a drag inside the window")
+mark()
+session.scroll(one, at: pad1, dx: 0, dy: -30, phase: 0, momentum: 0)
+expect("scroll w1", "a scroll")
+mark()
+session.key(0x00, down: true); session.key(0x00, down: false)
+expect("key w1 0 'a'", "a key")
+mark()
+let press = layout(1, "Press")
+session.button(0, down: true, one, at: press); session.button(0, down: false, one, at: press)
+expect("pressed w1", "a button")
+mark()
+let field = layout(1, "field")
+session.button(0, down: true, one, at: field); session.button(0, down: false, one, at: field)
+pump(0.2)
+for c: UInt16 in [0x04, 0x22] { session.key(c, down: true); session.key(c, down: false) }
+expect("text w1 'hi'", "typing in a field")
+
+drags = []
+mark()
+let title = CGPoint(x: first.state.frame.width / 2 + 60, y: 14)
+let asked = uptimeNs()
+session.button(0, down: true, one, at: title)
+check(wait(1) { drags.contains(one) }, String(format: "a press on the title bar moves the window here, told in %.1f ms", Double(uptimeNs() - asked) / 1e6))
+session.button(0, down: false, one, at: title)
+drags = []
+session.button(0, down: true, one, at: press); session.button(0, down: false, one, at: press)
+pump(0.3)
+check(drags.isEmpty, "a press on a button does not")
+
+// MARK: Size
+
+mark()
+let from = uptimeNs()
+resetMeasures()
+session.resize(one, to: CGSize(width: 600, height: 430))
+expect("resized w1 600x430", "the window takes a new size")
+let want = (Int(600 * k), Int(430 * k))
+check(wait(2) { first.width == want.0 && first.height == want.1 }, "its picture has it: \(first.width)x\(first.height)")
+if let hit = sizes.first(where: { $0.width == want.0 && $0.height == want.1 }) {
+    let ms = Double(hit.ns - from) / 1e6
+    results["resize"] = ms
+    check(ms < 1000, String(format: "the first picture of that size came after %.0f ms", ms))
+}
+resetMeasures()
+var wanted: [(UInt64, Int)] = []
+for i in 0..<60 {
+    let w = 600 + i * 3
+    session.resize(one, to: CGSize(width: Double(w), height: 430 + Double(i)))
+    wanted.append((uptimeNs(), Int(Double(w) * k)))
+    pump(1.0 / 60)
+}
+check(wait(3) { first.width == Int(777 * k) && first.height == Int(489 * k) }, "a window dragged to 777x489 ends there: \(first.width)x\(first.height)")
+lock.lock()
+let during = sizes.filter { $0.window == one }
+lock.unlock()
+var behind: [Double] = []
+for s in during { if let w = wanted.last(where: { $0.1 <= s.width }), s.ns > w.0 { behind.append(Double(s.ns - w.0) / 1e6) } }
+let distinct = Set(during.map(\.width)).count
+results["live resize"] = ["behind50": percentile(behind, 0.5), "sizes": distinct]
+check(distinct >= 8, String(format: "while it was dragged: %d different sizes shown in 1 s, p50 %.0f ms behind", distinct, percentile(behind, 0.5)))
+mark()
+session.resize(one, to: CGSize(width: 100, height: 100))
+expect("resized w1 300x", "it does not go under its smallest size")
+session.resize(one, to: CGSize(width: 460, height: 328))
+wait(2) { first.width == Int(460 * k) }
+
+// MARK: What belongs to a window
+
+func openAttached(_ what: String, _ act: () -> Void) -> Seen? {
+    let known = Set(windows.keys)
+    let t = uptimeNs()
+    act()
+    guard let w = newWindow(attached: true, after: known) else {
+        check(false, "\(what) came: \(windows.values.map { "\($0.state.id) \($0.state.attached) \($0.pictures)" }.joined(separator: ", "))")
+        return nil
+    }
+    let ms = Double(w.firstNs - t) / 1e6
+    results[what] = ms
+    check(w.state.parent == one, String(format: "%@ came, attached to its window, %.0f ms after the click (%dx%d at %.0f,%.0f from it)", what, ms, w.width, w.height,
+                                        w.state.frame.minX - first.state.frame.minX, w.state.frame.minY - first.state.frame.minY))
+    pump(0.6)
+    printImage(what.replacingOccurrences(of: " ", with: "-"), w, side: 300)
+    return w
+}
+
+mark()
+if let menu = openAttached("a context menu", {
+    session.button(1, down: true, one, at: pad1); session.button(1, down: false, one, at: pad1)
+}) {
+    check(menu.state.flags.contains(.onTop), "it goes above everything")
+    let item = CGPoint(x: 50, y: menu.state.frame.height * 0.42)
+    session.move(menu.state.id, to: item)
+    pump(0.2)
+    session.button(0, down: true, menu.state.id, at: item); session.button(0, down: false, menu.state.id, at: item)
+    expect("picked w1 'Context 3'", "a click picks its item")
+    check(wait(2) { gone.contains(menu.state.id) }, "it goes away")
+}
+mark()
+let popup = layout(1, "popup")
+if let menu = openAttached("a pop-up button's menu", { session.button(0, down: true, one, at: popup); session.button(0, down: false, one, at: popup) }) {
+    pump(0.2)
+    session.key(0x7D, down: true); session.key(0x7D, down: false)
+    pump(0.1)
+    session.key(0x24, down: true); session.key(0x24, down: false)
+    expect("popup w1", "the keyboard picks from it")
+    wait(2) { gone.contains(menu.state.id) }
+}
+let pop = layout(1, "Popover")
+if let p = openAttached("a popover", { session.button(0, down: true, one, at: pop); session.button(0, down: false, one, at: pop) }) {
+    session.button(0, down: true, one, at: pad1); session.button(0, down: false, one, at: pad1)
+    check(wait(2) { gone.contains(p.state.id) }, "it closes when its window is clicked")
+}
+mark()
+let sheetButton = layout(1, "Sheet")
+if let s = openAttached("a sheet", { session.button(0, down: true, one, at: sheetButton); session.button(0, down: false, one, at: sheetButton) }) {
+    session.key(0x24, down: true); session.key(0x24, down: false)
+    expect("sheet w1 closed 1000", "Return answers it")
+    check(wait(2) { gone.contains(s.state.id) }, "it goes away")
+}
+let tip = layout(1, "Press")
+session.move(one, to: CGPoint(x: tip.x - 5, y: tip.y))
+if let t = openAttached("a tooltip", { session.move(one, to: tip) }) {
+    session.move(one, to: CGPoint(x: tip.x, y: tip.y + 60))
+    wait(3) { gone.contains(t.state.id) }
+}
+
+// MARK: The menu bar
+
+var bar: [[String: Any]] = []
+let menuAsked = uptimeNs()
+var menuMs = 0.0
+session.request("menu", ["pid": app!.pid]) { r in
+    let ns = uptimeNs()
+    if case .success(let (j, _)) = r { DispatchQueue.main.async { bar = j["items"] as? [[String: Any]] ?? []; menuMs = Double(ns - menuAsked) / 1e6 } }
+}
+wait(5) { !bar.isEmpty }
+let test = bar.first { $0["title"] as? String == "Test" }
+let items = test?["items"] as? [[String: Any]] ?? []
+check(items.contains { $0["title"] as? String == "Say Hello" }, String(format: "the menu bar: %@ (%.0f ms)", bar.compactMap { $0["title"] as? String }.joined(separator: ", "), menuMs))
+check(items.contains { $0["title"] as? String == "Not Now" && $0["enabled"] as? Bool == false }, "an item that can't be picked says so")
+mark()
+if let hello = items.first(where: { $0["title"] as? String == "Say Hello" }) {
+    session.request("menu.press", ["pid": app!.pid, "path": hello["path"]!, "title": "Say Hello"]) { _ in }
+    expect("menu 'Say Hello'", "picking an item picks it there")
+}
+mark()
+session.key(0x37, down: true); session.key(0x11, down: true); session.key(0x11, down: false); session.key(0x37, down: false)
+expect("menu 'Toggle Me' on", "a Command shortcut")
+
+// MARK: Several windows
+
+var known = Set(windows.keys)
+mark()
+session.key(0x37, down: true); session.key(0x2D, down: true); session.key(0x2D, down: false); session.key(0x37, down: false)
+if let second = newWindow(attached: false, after: known, within: 4) {
+    let two = second.state.id
+    check(wait(2) { front == two }, "a second window came, in front")
+    lock.lock(); measured[two] = 2; lock.unlock()
+    pump(0.5)
+    measure("two windows", [one, two])
+    mark()
+    session.focus(one)
+    expect("became-key w1", "going back to the first")
+    check(wait(2) { front == one }, "and it is in front there")
+    mark()
+    let pad2 = layout(2, "pad")
+    session.scroll(two, at: pad2, dx: 0, dy: -30, phase: 0, momentum: 0)
+    expect("scroll w2", "a scroll reaches the window behind")
+    command("title 2 Renamed")
+    check(wait(2) { second.state.title == "Renamed" }, "a new title: \(second.state.title)")
+    let before = second.state.frame
+    command("move 2 \(Int(before.minX) + 50) \(Int(before.minY) + 40)")
+    check(wait(2) { second.state.frame.minX - before.minX == 50 && !second.state.flags.contains(.ourDoing) }, "it moves by itself: \(second.state.frame.origin)")
+    mark()
+    session.act(.minimise, on: two)
+    check(wait(4) { second.state.flags.contains(.minimised) }, "minimising it")
+    let had = second.pictures
+    session.act(.restore, on: two)
+    check(wait(4) { !second.state.flags.contains(.minimised) && second.pictures > had }, "and bringing it back")
+    pump(0.7)
+    session.act(.close, on: two)
+    check(wait(3) { gone.contains(two) }, "closing it")
+} else { check(false, "Command-N opened a second window: \(newLog())") }
+
+for _ in 0..<5 { command("new") }
+wait(4) { windows.values.filter { !$0.state.attached && $0.pictures > 0 }.count >= 6 }
+pump(1)
+let several = windows.values.filter { !$0.state.attached }.map(\.state.id)
+lock.lock()
+for id in several { for n in 1...8 where shm?.number(n) == id { measured[id] = n } }
+lock.unlock()
+measure("\(several.count) windows", several)
+
+// MARK: The clipboard
+
+let pb = NSPasteboard.general
+func pack(_ text: String) -> Data {
+    var w = MessageWriter(0)
+    w.u16(1); w.u16(1); w.str("public.utf8-plain-text"); w.u32(UInt32(text.utf8.count)); w.raw(Data(text.utf8))
+    return w.finished().dropFirst(5)
+}
+session.setClipboard(pack("from the viewer"))
+check(wait(2) { pb.string(forType: .string) == "from the viewer" }, "text copied here is there")
+clipboard = nil
+pb.clearContents()
+pb.setString("from the app", forType: .string)
+check(wait(2) { clipboard.map { String(decoding: $0, as: UTF8.self).contains("from the app") } ?? false }, "text copied there is here")
+check(cursors > 0, "the pointer's shape came")
+
+// MARK: The end
+
+session.act(.quit)
+check(wait(5) { lastApp?.state == .gone }, "the app quits when asked, and says so")
+finishUp()

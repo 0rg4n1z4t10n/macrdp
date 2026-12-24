@@ -1,0 +1,63 @@
+name: Remote apps
+
+# Remote app windows alone, to try changes to them quickly (CI runs the same
+# test on every push to master, with everything else).
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/remote-apps-2z5wec]
+    paths:
+      - server/**
+      - viewer/**
+      - tools/remoteapps/ci.sh
+      - tools/remoteapps/wintestapp.m
+      - tools/build-viewer.sh
+      - CMakeLists.txt
+      - .github/workflows/remote-apps.yml
+
+concurrency:
+  group: remote-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apps:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the viewer
+        run: tools/build-viewer.sh 0.0.0 dist && mkdir -p build/viewer && cp dist/macrdp-apps-bench dist/macrdp-bench build/viewer/
+      - name: Homebrew packages FreeRDP needs
+        id: deps
+        run: |
+          brew install cmake pkgconf openssl@3 ffmpeg
+          echo "key=$(brew list --versions openssl@3 ffmpeg | tr ' \n' '-_')" >> "$GITHUB_OUTPUT"
+      - name: FreeRDP with UDP, from the cache
+        id: freerdp-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/freerdp-udp
+          key: freerdp-${{ matrix.os }}-${{ hashFiles('tools/build-freerdp.sh') }}-${{ steps.deps.outputs.key }}
+      - name: Build FreeRDP with UDP
+        if: steps.freerdp-cache.outputs.cache-hit != 'true'
+        run: tools/build-freerdp.sh ~/freerdp-udp
+      - name: Build macrdp
+        run: |
+          export PKG_CONFIG_PATH=$HOME/freerdp-udp/lib/pkgconfig
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 3 --target macrdp
+      - name: An app's windows through macrdp
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: tools/remoteapps/ci.sh out/apps
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: remote-apps-${{ matrix.os }}
+          path: out/
+          if-no-files-found: ignore

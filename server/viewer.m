@@ -15,7 +15,6 @@
 
 #import <CoreMedia/CoreMedia.h>
 #import <Foundation/Foundation.h>
-#import <VideoToolbox/VideoToolbox.h>
 
 #include <arpa/inet.h>
 #include <dns_sd.h>
@@ -41,9 +40,12 @@
 #import "encoder.h"
 #include "input.h"
 #include "log.h"
+#import "remoteapps.h"
+#import "viewerencoder.h"
+#include "wire.h"
 
-// 2: requests (agent.h).
-#define VIEWER_VERSION 2
+// 2: requests (agent.h). 3: apps' windows (remoteapps.h).
+#define VIEWER_VERSION 3
 
 enum
 {
@@ -75,30 +77,8 @@ enum
 	HELLO_VIDEO = 1,   // wants the picture (else only the clock, for measuring)
 	HELLO_HEVC = 2,    // can decode HEVC
 	HELLO_HEVC444 = 4, // can decode HEVC 4:4:4
+	HELLO_APPS = 8,    // wants an app's windows rather than the whole screen
 };
-
-typedef enum
-{
-	CODEC_AUTO = 0,
-	CODEC_HEVC444 = 1,
-	CODEC_HEVC = 2,
-	CODEC_H264 = 3,
-} viewer_codec;
-
-static const char* codec_name(int codec)
-{
-	switch (codec)
-	{
-		case CODEC_HEVC444:
-			return "HEVC 4:4:4";
-		case CODEC_HEVC:
-			return "HEVC 4:2:0";
-		case CODEC_H264:
-			return "H.264 4:2:0";
-		default:
-			return "auto";
-	}
-}
 
 static atomic_int g_sessions;
 
@@ -106,389 +86,6 @@ int mrdp_viewer_sessions(void)
 {
 	return atomic_load(&g_sessions);
 }
-
-// ---- Building and reading messages ----
-
-static void put8(NSMutableData* d, uint8_t v)
-{
-	[d appendBytes:&v length:1];
-}
-static void put16(NSMutableData* d, uint16_t v)
-{
-	uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
-	[d appendBytes:b length:2];
-}
-static void put32(NSMutableData* d, uint32_t v)
-{
-	uint8_t b[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) };
-	[d appendBytes:b length:4];
-}
-static void put64(NSMutableData* d, uint64_t v)
-{
-	put32(d, (uint32_t)v);
-	put32(d, (uint32_t)(v >> 32));
-}
-static void putf(NSMutableData* d, float f)
-{
-	uint32_t v;
-	memcpy(&v, &f, 4);
-	put32(d, v);
-}
-static void putstr(NSMutableData* d, const char* s)
-{
-	const size_t n = s ? MIN(strlen(s), 65535) : 0;
-	put16(d, (uint16_t)n);
-	if (n)
-		[d appendBytes:s length:n];
-}
-// A message with room for its length, filled in by finish().
-static NSMutableData* message(uint8_t type)
-{
-	NSMutableData* d = [NSMutableData dataWithCapacity:64];
-	put32(d, 0);
-	put8(d, type);
-	return d;
-}
-static NSData* finish(NSMutableData* d)
-{
-	const uint32_t n = (uint32_t)(d.length - 4);
-	uint8_t* p = d.mutableBytes;
-	p[0] = (uint8_t)n;
-	p[1] = (uint8_t)(n >> 8);
-	p[2] = (uint8_t)(n >> 16);
-	p[3] = (uint8_t)(n >> 24);
-	return d;
-}
-
-typedef struct
-{
-	const uint8_t* p;
-	size_t n;
-	bool bad;
-} reader;
-
-static const uint8_t* take(reader* r, size_t n)
-{
-	if (r->bad || r->n < n)
-	{
-		r->bad = true;
-		return NULL;
-	}
-	const uint8_t* p = r->p;
-	r->p += n;
-	r->n -= n;
-	return p;
-}
-static uint8_t get8(reader* r)
-{
-	const uint8_t* p = take(r, 1);
-	return p ? p[0] : 0;
-}
-static uint16_t get16(reader* r)
-{
-	const uint8_t* p = take(r, 2);
-	return p ? (uint16_t)(p[0] | (p[1] << 8)) : 0;
-}
-static uint32_t get32(reader* r)
-{
-	const uint8_t* p = take(r, 4);
-	return p ? ((uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
-	            ((uint32_t)p[3] << 24))
-	         : 0;
-}
-static uint64_t get64(reader* r)
-{
-	const uint64_t lo = get32(r);
-	return lo | ((uint64_t)get32(r) << 32);
-}
-static float getf(reader* r)
-{
-	const uint32_t v = get32(r);
-	float f;
-	memcpy(&f, &v, 4);
-	return isfinite(f) ? f : 0;
-}
-// A string as a new C string (free it), or NULL.
-static char* getstr(reader* r)
-{
-	const uint16_t n = get16(r);
-	const uint8_t* p = take(r, n);
-	if (!p)
-		return NULL;
-	char* s = malloc((size_t)n + 1);
-	if (!s)
-		return NULL;
-	memcpy(s, p, n);
-	s[n] = '\0';
-	return s;
-}
-
-// ---- The encoder ----
-
-// One encoded picture, in the form VideoToolbox makes it: NAL units each
-// after a 4-byte big-endian length (what a CMSampleBuffer holds), with the
-// parameter sets apart.
-@interface MRDPViewerPicture : NSObject
-@property(nonatomic) NSData* data;
-@property(nonatomic) NSArray<NSData*>* parameterSets; // keyframes only
-@property(nonatomic) BOOL keyframe;
-@property(nonatomic) uint32_t number;
-@property(nonatomic) uint64_t captureNs;
-@property(nonatomic) uint64_t submitNs;
-@property(nonatomic) uint64_t encodedNs;
-@property(nonatomic) BOOL refresh;
-@end
-
-@implementation MRDPViewerPicture
-@end
-
-@interface MRDPViewerEncoder : NSObject
-@property(nonatomic, readonly) int codec;
-@property(nonatomic, readonly) int width;
-@property(nonatomic, readonly) int height;
-@property(nonatomic, readonly) BOOL usingHardware;
-@property(nonatomic, readonly) BOOL wantsBGRA; // 4:4:4 starts from BGRA
-- (instancetype)initWithCodec:(int)codec
-                        width:(int)width
-                       height:(int)height
-                          fps:(int)fps
-                  bitrateKbps:(int)kbps;
-- (BOOL)encode:(CVPixelBufferRef)frame
-       picture:(MRDPViewerPicture*)picture
-      keyframe:(BOOL)keyframe
-    completion:(void (^)(MRDPViewerPicture* done))completion;
-- (void)invalidate;
-@end
-
-@implementation MRDPViewerEncoder
-{
-	VTCompressionSessionRef _session;
-	VTPixelTransferSessionRef _transfer;
-	CVPixelBufferPoolRef _pool;
-	OSType _inputFormat;
-}
-
-- (instancetype)initWithCodec:(int)codec
-                        width:(int)width
-                       height:(int)height
-                          fps:(int)fps
-                  bitrateKbps:(int)kbps
-{
-	if (!(self = [super init]))
-		return nil;
-	_codec = codec;
-	_width = width;
-	_height = height;
-	const CMVideoCodecType type = codec == CODEC_H264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC;
-	_inputFormat = codec == CODEC_HEVC444 ? kCVPixelFormatType_444YpCbCr8BiPlanarFullRange
-	                                      : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
-	_wantsBGRA = codec == CODEC_HEVC444;
-
-	NSDictionary* spec = @{
-		(__bridge NSString*)kVTVideoEncoderSpecification_EnableLowLatencyRateControl : @YES,
-		(__bridge NSString*)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder : @YES,
-	};
-	NSDictionary* source = @{
-		(__bridge NSString*)kCVPixelBufferPixelFormatTypeKey : @(_inputFormat),
-		(__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey : @{},
-	};
-	OSStatus st = VTCompressionSessionCreate(kCFAllocatorDefault, width, height, type,
-	                                         (__bridge CFDictionaryRef)spec,
-	                                         (__bridge CFDictionaryRef)source, kCFAllocatorDefault,
-	                                         NULL, NULL, &_session);
-	if (st != noErr)
-	{
-		MRDP_INFO("viewer: no low-latency hardware %s encoder for %dx%d (%d)", codec_name(codec),
-		          width, height, (int)st);
-		_session = NULL;
-		return nil;
-	}
-
-#define SET(key, value) VTSessionSetProperty(_session, key, (__bridge CFTypeRef)(value))
-	SET(kVTCompressionPropertyKey_RealTime, @YES);
-	SET(kVTCompressionPropertyKey_AllowFrameReordering, @NO);
-	SET(kVTCompressionPropertyKey_MaxKeyFrameInterval, @(fps * 600));
-	SET(kVTCompressionPropertyKey_ExpectedFrameRate, @(fps));
-	SET(kVTCompressionPropertyKey_AverageBitRate, @(kbps * 1000));
-	SET(kVTCompressionPropertyKey_DataRateLimits, (@[ @(kbps * 1000 / 8 * 4), @1 ]));
-	SET(kVTCompressionPropertyKey_ColorPrimaries,
-	    (__bridge NSString*)kCVImageBufferColorPrimaries_ITU_R_709_2);
-	SET(kVTCompressionPropertyKey_TransferFunction,
-	    (__bridge NSString*)kCVImageBufferTransferFunction_ITU_R_709_2);
-	SET(kVTCompressionPropertyKey_YCbCrMatrix,
-	    (__bridge NSString*)kCVImageBufferYCbCrMatrix_ITU_R_709_2);
-	SET(CFSTR("PrioritizeEncodingSpeedOverQuality"), @YES);
-	SET(CFSTR("MaximizePowerEfficiency"), @NO);
-	OSStatus profile = noErr;
-	if (codec == CODEC_H264)
-		profile = SET(kVTCompressionPropertyKey_ProfileLevel,
-		              (__bridge NSString*)kVTProfileLevel_H264_High_AutoLevel);
-	else if (codec == CODEC_HEVC444)
-		profile = SET(kVTCompressionPropertyKey_ProfileLevel, @"HEVC_Main444_AutoLevel");
-	else
-		profile = SET(kVTCompressionPropertyKey_ProfileLevel,
-		              (__bridge NSString*)kVTProfileLevel_HEVC_Main_AutoLevel);
-#undef SET
-	if (profile != noErr && codec == CODEC_HEVC444)
-	{
-		MRDP_INFO("viewer: the encoder has no HEVC 4:4:4 profile (%d)", (int)profile);
-		[self invalidate];
-		return nil;
-	}
-
-	CFBooleanRef hw = NULL;
-	_usingHardware = YES;
-	if (VTSessionCopyProperty(_session, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
-	                          kCFAllocatorDefault, &hw) == noErr &&
-	    hw)
-	{
-		_usingHardware = CFBooleanGetValue(hw);
-		CFRelease(hw);
-	}
-	VTCompressionSessionPrepareToEncodeFrames(_session);
-	return self;
-}
-
-- (void)dealloc
-{
-	[self invalidate];
-}
-
-- (void)invalidate
-{
-	if (_session)
-	{
-		VTCompressionSessionCompleteFrames(_session, kCMTimeInvalid);
-		VTCompressionSessionInvalidate(_session);
-		CFRelease(_session);
-		_session = NULL;
-	}
-	if (_transfer)
-	{
-		VTPixelTransferSessionInvalidate(_transfer);
-		CFRelease(_transfer);
-		_transfer = NULL;
-	}
-	if (_pool)
-	{
-		CVPixelBufferPoolRelease(_pool);
-		_pool = NULL;
-	}
-}
-
-// BGRA to the encoder's YCbCr (4:4:4 here), full range, BT.709.
-- (CVPixelBufferRef)convert:(CVPixelBufferRef)bgra CF_RETURNS_RETAINED
-{
-	if (!_transfer)
-	{
-		if (VTPixelTransferSessionCreate(kCFAllocatorDefault, &_transfer) != noErr)
-		{
-			_transfer = NULL;
-			return NULL;
-		}
-		VTSessionSetProperty(_transfer, kVTPixelTransferPropertyKey_DestinationYCbCrMatrix,
-		                     kCVImageBufferYCbCrMatrix_ITU_R_709_2);
-		NSDictionary* attrs = @{
-			(id)kCVPixelBufferPixelFormatTypeKey : @(_inputFormat),
-			(id)kCVPixelBufferWidthKey : @(_width),
-			(id)kCVPixelBufferHeightKey : @(_height),
-			(id)kCVPixelBufferIOSurfacePropertiesKey : @{},
-		};
-		if (CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attrs,
-		                            &_pool) != kCVReturnSuccess)
-			_pool = NULL;
-	}
-	CVPixelBufferRef out = NULL;
-	if (!_pool || CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &out) != kCVReturnSuccess)
-		return NULL;
-	CVBufferSetAttachment(out, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-	                      kCVAttachmentMode_ShouldPropagate);
-	if (VTPixelTransferSessionTransferImage(_transfer, bgra, out) != noErr)
-	{
-		CVPixelBufferRelease(out);
-		return NULL;
-	}
-	return out;
-}
-
-static NSArray<NSData*>* parameter_sets(CMFormatDescriptionRef fmt, BOOL hevc)
-{
-	NSMutableArray* sets = [NSMutableArray array];
-	size_t count = 0;
-	OSStatus st = hevc ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, 0, NULL, NULL, &count, NULL)
-	                   : CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &count, NULL);
-	if (st != noErr)
-		return nil;
-	for (size_t i = 0; i < count; i++)
-	{
-		const uint8_t* p = NULL;
-		size_t n = 0;
-		st = hevc ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, i, &p, &n, NULL, NULL)
-		          : CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &p, &n, NULL, NULL);
-		if (st != noErr || !p)
-			return nil;
-		[sets addObject:[NSData dataWithBytes:p length:n]];
-	}
-	return sets;
-}
-
-- (BOOL)encode:(CVPixelBufferRef)frame
-       picture:(MRDPViewerPicture*)picture
-      keyframe:(BOOL)keyframe
-    completion:(void (^)(MRDPViewerPicture* done))completion
-{
-	if (!_session)
-		return NO;
-	CVPixelBufferRef converted = NULL;
-	if (CVPixelBufferGetPixelFormatType(frame) == kCVPixelFormatType_32BGRA)
-	{
-		converted = [self convert:frame];
-		if (!converted)
-			return NO;
-		frame = converted;
-	}
-	picture.submitNs = mrdp_now_ns();
-	const CMTime pts = CMTimeMake((int64_t)(picture.submitNs / 1000), 1000000);
-	NSDictionary* props =
-	    keyframe ? @{(__bridge NSString*)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES} : nil;
-	const BOOL hevc = _codec != CODEC_H264;
-	OSStatus st = VTCompressionSessionEncodeFrameWithOutputHandler(
-	    _session, frame, pts, kCMTimeInvalid, (__bridge CFDictionaryRef)props, NULL,
-	    ^(OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
-		    if (status != noErr || !sample || (flags & kVTEncodeInfo_FrameDropped))
-		    {
-			    completion(nil);
-			    return;
-		    }
-		    BOOL key = YES;
-		    CFArrayRef atts = CMSampleBufferGetSampleAttachmentsArray(sample, false);
-		    if (atts && CFArrayGetCount(atts) > 0)
-		    {
-			    CFDictionaryRef a = CFArrayGetValueAtIndex(atts, 0);
-			    CFBooleanRef notSync = CFDictionaryGetValue(a, kCMSampleAttachmentKey_NotSync);
-			    key = !(notSync && CFBooleanGetValue(notSync));
-		    }
-		    CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample);
-		    const size_t total = block ? CMBlockBufferGetDataLength(block) : 0;
-		    NSMutableData* data = [NSMutableData dataWithLength:total];
-		    if (!total || CMBlockBufferCopyDataBytes(block, 0, total, data.mutableBytes) != kCMBlockBufferNoErr)
-		    {
-			    completion(nil);
-			    return;
-		    }
-		    picture.data = data;
-		    picture.keyframe = key;
-		    if (key)
-			    picture.parameterSets = parameter_sets(CMSampleBufferGetFormatDescription(sample), hevc);
-		    picture.encodedNs = mrdp_now_ns();
-		    completion((key && !picture.parameterSets) ? nil : picture);
-	    });
-	if (converted)
-		CVPixelBufferRelease(converted);
-	return st == noErr;
-}
-
-@end
 
 // ---- A viewer connection ----
 
@@ -538,6 +135,7 @@ static NSArray<NSData*>* parameter_sets(CMFormatDescriptionRef fmt, BOOL hevc)
 
 	// Connection thread
 	mrdp_input* _input;
+	MRDPRemoteApps* _apps;
 	MRDPCursor* _cursor;
 	uint64_t _shapeSerial;
 	uint64_t _positionSerial;
@@ -632,7 +230,7 @@ static NSArray<NSData*>* parameter_sets(CMFormatDescriptionRef fmt, BOOL hevc)
 		return NO;
 	}
 	MRDP_INFO("viewer %s: streaming %dx%d at up to %d fps, %d kbit/s, %s, %s encoder, %d in flight",
-	          _peerName, _width, _height, _fps, bitrate, codec_name(codec),
+	          _peerName, _width, _height, _fps, bitrate, mrdp_codec_name(codec),
 	          encoder.usingHardware ? "hardware" : "software", _maxInflight);
 	return YES;
 }
@@ -804,6 +402,8 @@ static NSArray<NSData*>* parameter_sets(CMFormatDescriptionRef fmt, BOOL hevc)
 
 - (void)handle:(uint8_t)type reader:(reader*)r
 {
+	if (_apps && [_apps handle:type reader:r])
+		return;
 	switch (type)
 	{
 		case MSG_PING:
@@ -898,7 +498,7 @@ static NSArray<NSData*>* parameter_sets(CMFormatDescriptionRef fmt, BOOL hevc)
 			dispatch_async(_encodeQueue, ^{
 				if (codec == self->_codec)
 					return;
-				MRDP_INFO("viewer %s: switching to %s", self->_peerName, codec_name(codec));
+				MRDP_INFO("viewer %s: switching to %s", self->_peerName, mrdp_codec_name(codec));
 				self->_codec = codec;
 				[self startPipeline];
 			});
@@ -1238,7 +838,20 @@ static SSL_CTX* g_ctx;
 	setsockopt(_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 	fcntl(_fd, F_SETFL, fcntl(_fd, F_GETFL) | O_NONBLOCK);
 
-	if (flags & HELLO_VIDEO)
+	if (flags & HELLO_APPS)
+	{
+		const mrdp_remoteapps_options options = {
+			.codec = _codec, .fps = _fps, .inflight = _maxInflight, .bitrateKbps = _bitrateKbps,
+			.ownDisplay = _config.appsDisplay
+		};
+		__weak MRDPViewerSession* weak = self;
+		_apps = [[MRDPRemoteApps alloc] initWithOptions:options
+		                                           name:@(_peerName)
+		                                           send:^(NSData* data) {
+			                                           [weak queue:data];
+		                                           }];
+	}
+	else if (flags & HELLO_VIDEO)
 	{
 		_input = mrdp_input_new(_bounds, (uint32_t)_width, (uint32_t)_height);
 		const int wakeFd = _wake[1];
@@ -1264,6 +877,8 @@ static SSL_CTX* g_ctx;
 	[self runLoop];
 
 	atomic_store(&_closing, true);
+	[_apps stop];
+	_apps = nil;
 	dispatch_sync(_encodeQueue, ^{
 		[self stopPipeline];
 	});

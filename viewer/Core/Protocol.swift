@@ -77,6 +77,7 @@ struct MessageWriter {
         u16(UInt16(bytes.count))
         data.append(contentsOf: bytes)
     }
+    mutating func raw(_ d: Data) { data.append(d) }
 
     func finished() -> Data {
         var d = data

@@ -1,0 +1,37 @@
+// macrdp: the windows of one app on this Mac, each sent as a picture of its
+// own, so that the viewer can show them as windows of the Mac it runs on.
+//
+// This side knows no network: it takes messages and gives messages back
+// (types 32 to 63 and 96 to 127 in docs/viewer-protocol.md). It needs the
+// Screen Recording and Accessibility permissions, and input.h to post events.
+#pragma once
+
+#import <CoreGraphics/CoreGraphics.h>
+#import <Foundation/Foundation.h>
+
+#include "wire.h"
+
+typedef struct
+{
+	int codec; // viewer_codec, the best one the viewer takes
+	int fps;
+	int inflight;    // pictures of one window on their way at once
+	int bitrateKbps; // for each window; 0 picks one from its size
+	BOOL ownDisplay; // apps get a virtual display of the viewer's screen size
+} mrdp_remoteapps_options;
+
+@interface MRDPRemoteApps : NSObject
+// send may be called on any thread; it takes whole messages (wire.h).
+- (instancetype)initWithOptions:(mrdp_remoteapps_options)options
+                           name:(NSString*)name
+                           send:(void (^)(NSData* message))send;
+// One message from the viewer. NO when it is not one of ours.
+- (BOOL)handle:(uint8_t)type reader:(reader*)r;
+- (void)stop; // waits; nothing is sent after it returns
+@end
+
+typedef void (^MRDPAppsReply)(BOOL ok, NSString* error, NSDictionary* result, NSData* bytes);
+
+// The requests apps.list, apps.icon, menu and menu.press. NO for any other.
+BOOL mrdp_remoteapps_request(NSString* method, NSDictionary* args, MRDPAppsReply reply);
+NSArray<NSString*>* mrdp_remoteapps_methods(void);

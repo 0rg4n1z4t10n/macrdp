@@ -85,6 +85,11 @@ const mrdp_setting mrdp_settings[] = {
 	  offsetof(mrdp_config, transport), MRDP_TRANSPORT_TCP,
 	  CHOICES({ MRDP_TRANSPORT_TCP, "tcp", "TCP Only" },
 	          { MRDP_TRANSPORT_UDP, "udp", "UDP When the Client Offers It" }) },
+	{ "apps-screen", "Screen for Apps Opened from macrdp Viewer",
+	  "Where an app's windows go while macrdp Viewer shows them as its own. A screen of their own "
+	  "has the size and sharpness of the viewer's; it is added beside the Mac's while connected.",
+	  offsetof(mrdp_config, appsDisplay), 0,
+	  CHOICES({ 1, "own", "A Screen of Their Own" }, { 0, "mac", "The Mac's Screen" }) },
 };
 
 const int mrdp_settings_count = (int)(sizeof(mrdp_settings) / sizeof(mrdp_settings[0]));
