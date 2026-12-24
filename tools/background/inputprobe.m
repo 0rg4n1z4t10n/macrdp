@@ -749,7 +749,7 @@ static void raising(void) {
 
 // How the window server numbers regions: ours, those of new connections and
 // those of a process started in between.
-static uint64_t region_of(int connection) {
+static uint64_t new_region(int connection) {
 	CGError (*make)(int, int, float, float, CFTypeRef, uint32_t *) = sky("SLSNewWindow");
 	uint64_t (*add)(int, uint32_t, int, CFTypeRef) = sky("SLSAddTrackingRegion");
 	CGError (*release)(int, uint32_t) = sky("SLSReleaseWindow");
@@ -772,7 +772,7 @@ static void sample(const char *when) {
 	CGError (*drop)(int) = sky("SLSReleaseConnection");
 	int c = 0;
 	const CGError e = new ? new(0, &c) : -1;
-	const uint64_t mine = region_of(own), others = c ? region_of(c) : 0;
+	const uint64_t mine = new_region(own), others = c ? new_region(c) : 0;
 	printf("%s: ours %llu, a new connection's (%#x, %d) %llu\n", when, mine, c, e, others);
 	if (c && drop) drop(c);
 }
@@ -804,7 +804,7 @@ static void numbers(void) {
 	printf("the new process's: %s\n", brief(fresh(a, NO), YES).UTF8String);
 	[third terminate];
 	const int own = ((int (*)(void))sky("SLSMainConnectionID"))();
-	for (int i = 0; i < 1100; i++) region_of(own);
+	for (int i = 0; i < 1100; i++) new_region(own);
 	sample("after 1100 more regions");
 }
 
