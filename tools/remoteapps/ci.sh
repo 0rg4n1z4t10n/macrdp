@@ -41,6 +41,7 @@ else
 fi
 pid=$!
 case " $* " in *" apps-input=pointer "*) export APPS_INPUT=pointer ;; esac
+case " $* " in *" apps-screen=own "*) export APPS_SCREEN=own ;; esac
 sleep 3
 rc=0
 [ -x build/macrdp ] || export SOUND=1

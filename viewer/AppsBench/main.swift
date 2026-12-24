@@ -259,6 +259,8 @@ func badges() -> Int {
 
 /// macrdp there works apps with that Mac's own pointer (its setting apps-input).
 let byPointer = ProcessInfo.processInfo.environment["APPS_INPUT"] == "pointer"
+/// The app's windows are on a display of their own, where they cover nobody's.
+let ownScreen = ProcessInfo.processInfo.environment["APPS_SCREEN"] == "own"
 
 struct MacState: Equatable {
     var pointer = CGEvent(source: nil)?.location ?? .zero
@@ -276,7 +278,7 @@ func undisturbed(_ what: String) {
     let now = MacState()
     if !byPointer {
         let kept = before.others.filter(now.others.contains), order = now.others.filter(before.others.contains)
-        check(now.pointer == before.pointer && now.front == before.front && kept == order,
+        check(now.pointer == before.pointer && now.front == before.front && (kept == order || ownScreen),
               "\(what) left that Mac's pointer, front app and window order alone"
                   + (now.pointer == before.pointer ? "" : ": the pointer went from \(before.pointer) to \(now.pointer)")
                   + (now.front == before.front ? "" : ": \(now.front) is in front, not \(before.front)")

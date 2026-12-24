@@ -1895,6 +1895,9 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		}
 		if (_borrowed)
 		{
+			// What is under the pointer has to hear of the drag before the drop.
+			mrdp_input_move_to(_input, p.x, p.y);
+			usleep(120000);
 			mrdp_input_button_at(_input, button, false, p.x, p.y);
 			[self returnPointer];
 			return;
