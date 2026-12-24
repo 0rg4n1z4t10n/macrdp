@@ -1,6 +1,6 @@
 #!/bin/bash
-# What AppKit asks before it passes a mouse move to tracking areas: the calls
-# and branches of its methods for that.
+# How a window's tracking region gets its number: AppKit's call and the window
+# server's side of it.
 set -uo pipefail
 dir=$(mktemp -d)
 cat > "$dir/idle.m" <<'M'
@@ -11,17 +11,13 @@ clang -g -o "$dir/idle" "$dir/idle.m" -framework AppKit
 {
 	echo "breakpoint set -n sleep"
 	echo run
-	for m in "-[_NSTrackingAreaAKManager mouseMoved:]" "-[_NSTrackingAreaAKManager _mouseMoved:]" \
-		"-[_NSTrackingAreaAKManager _updateActiveTrackingAreasForWindowLocation:modifierFlags:]" \
-		"-[_NSTrackingAreaAKManager _routeEnterExitEvent:]" "-[_NSTrackingAreaAKManager routeEnterExitEvent:]" \
-		"-[_NSTrackingAreaAKManager _setupStructuralRegionIfNeeded]" \
-		"-[_NSTrackingAreaAKManager _updateStructuralRegionCreateIfNeeded:]" \
-		"-[NSWindow(NSEventRouting) _reallySendEvent:isDelayedEvent:]"; do
-		echo "disassemble -n \"$m\""
+	echo 'disassemble -n "-[_NSTrackingAreaAKManager _updateStructuralRegionCreateIfNeeded:]"'
+	for f in SLSAddTrackingRegion SLSAddStructuralRegion SLSStructuralRegionSetEventMask SLSCurrentCursorSeed SLSGetGlobalCursorData \
+		SLSSetCursorFromBundle SLSSetWindowCursor SLSSetConnectionProperty; do
+		echo "disassemble -n $f"
 	done
 } > "$dir/commands"
-lldb -b -s "$dir/commands" "$dir/idle" > "$dir/out" 2>&1
-grep -v "^(lldb)" "$dir/out" | sed 's/0x[0-9a-f]* <\(+[0-9]*\)>:/\1/' | grep -E "^AppKit|call|j[a-z]+ |;|bl |b\.|cbn?z|tbn?z" | cut -c1-170 | head -1500
-echo "---- the window server's functions for regions"
+lldb -b -s "$dir/commands" "$dir/idle" 2>&1 | grep -v "^(lldb)" | sed 's/^ *0x[0-9a-f]* <\(+[0-9]*\)>:/\1/' | cut -c1-150 | head -900
+echo "---- the window server's functions for pointers"
 xcrun dyld_info -exports /System/Library/PrivateFrameworks/SkyLight.framework/SkyLight 2> /dev/null |
-	grep -iE "structural|tracking|FindWindow|Cursor.*(Window|Conn|Process)|KeyFocus" | awk '{print $NF}' | sort | head -100
+	grep -iE "Cursor" | awk '{print $NF}' | sort | head -120

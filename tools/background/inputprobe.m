@@ -9,6 +9,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #include <dlfcn.h>
 #include <math.h>
+#include <objc/runtime.h>
 
 static void *sky(const char *name) {
 	static void *lib;
@@ -625,6 +626,47 @@ static void hover(void) {
 	record(t, t.window, 0x0d, 2);
 }
 
+// ---- How regions are numbered ----
+
+static long number_member(id of, const char *name) {
+	Ivar i = of ? class_getInstanceVariable(object_getClass(of), name) : NULL;
+	return i ? *(int *)((char *)(__bridge void *)of + ivar_getOffset(i)) : -1;
+}
+
+static void spin(double s) { [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:s]]; }
+
+static void regions(void) {
+	[NSApplication sharedApplication];
+	NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
+	[NSApp finishLaunching];
+	const int connection = ((int (*)(void))sky("SLSMainConnectionID"))();
+	printf("this connection %d (%#x)\n", connection, connection);
+	unsigned n = 0;
+	Ivar *all = class_copyIvarList(NSWindow.class, &n);
+	for (unsigned i = 0; i < n; i++)
+		if (strcasestr(ivar_getName(all[i]), "track")) printf("NSWindow has %s %s\n", ivar_getName(all[i]), ivar_getTypeEncoding(all[i]));
+	free(all);
+	NSMutableArray *kept = [NSMutableArray array];
+	for (int round = 0; round < 12; round++) {
+		NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(300 + 10 * round, 300, 200, 100) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+		w.releasedWhenClosed = NO;
+		[w.contentView addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect owner:w userInfo:nil]];
+		[w orderFrontRegardless];
+		spin(0.15);
+		id manager = nil;
+		@try { manager = [w valueForKey:@"trackingAreaManager"]; } @catch (id x) {}
+		if (!manager) @try { manager = [w performSelector:NSSelectorFromString(@"_trackingAreaManager")]; } @catch (id x) {}
+		printf("window %ld: manager %s, region %ld\n", (long)w.windowNumber, manager ? object_getClassName(manager) : "none", number_member(manager, "_structuralRegionID"));
+		[kept addObject:w];
+		if (round % 3 == 2) {
+			[kept[(NSUInteger)round - 1] close];
+			printf("  closed one\n");
+			spin(0.1);
+		}
+	}
+	fflush(stdout);
+}
+
 static void parts(void) {
 	App *t = g_target;
 	const CGPoint sui = CGPointMake([t.layout[@"sui"][0] doubleValue], [t.layout[@"sui"][1] doubleValue]);
@@ -810,6 +852,7 @@ int main(int argc, char **argv) {
 		else if ([mode isEqual:@"keys"]) keys();
 		else if ([mode isEqual:@"menus"]) menus();
 		else if ([mode isEqual:@"hover"]) hover();
+		else if ([mode isEqual:@"regions"]) regions();
 		else if ([mode isEqual:@"latency"]) latency();
 		else if ([mode isEqual:@"browser"]) browser(@(argv[2]));
 	}
