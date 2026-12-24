@@ -66,12 +66,37 @@ cover it on the remote Mac, and it is where you put it on yours.
 - **Windows of other programs aren't shown:** macOS's permission questions,
   notifications, Spotlight, and an app's icons at the right of the menu bar.
   Connect to the whole screen for those.
-- **The remote Mac is really being used:** its pointer moves, it plays the
-  sound too, and macOS shows its screen recording mark in its menu bar. It has
-  to be on, signed in and unlocked.
+- **The remote Mac has to be on,** signed in and unlocked. It plays the
+  app's sound too, and shows macOS's screen recording mark in its menu bar.
+- **Some apps need the remote Mac's pointer,** and so does dragging something
+  from one place to another: see below.
 - **A window is no larger than the remote Mac's screen.** The app's own
   screen, above, makes that your screen's size.
 - **Mac only.** macrdp Viewer for iPhone and iPad shows the whole screen.
+
+## The remote Mac's pointer is left alone
+
+What you click and type here goes straight to the app, past the remote Mac's
+pointer. That pointer stays where it is, the app in use there stays in front,
+and what is typed there still goes to it. Somebody can work at that Mac, or
+use another remote app of it, at the same time.
+
+macrdp uses that Mac's own pointer, and brings the app to the front there, in
+two cases:
+
+- **Drag and drop,** such as a file into a folder: macOS runs it by its own
+  pointer. The pointer, and the app that was in front, go back once you let go.
+- **Apps that follow the pointer itself:** those made with Tk or GTK 3, and
+  LibreOffice. macrdp knows them by what they load. Games may be among them,
+  and other apps that nobody has tried.
+
+If an app takes no notice of your clicks, open its Dock icon's menu here and
+choose **Use That Mac's Own Pointer**. It is remembered for that app. For all
+apps, choose **With This Mac's Pointer** under **Mouse and Keyboard for Apps Opened
+from macrdp Viewer**, in macrdp's menu on the remote Mac.
+
+macOS offers no public way to do this, so macrdp uses private ones, which a
+new version of macOS can change.
 
 ## How fast it is
 
