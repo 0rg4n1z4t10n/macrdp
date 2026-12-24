@@ -128,6 +128,7 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	int _codec, _fps, _maxInflight, _kbps;
 
 	SCStream* _stream;
+	SCStream* _keeper;
 	BOOL _starting;
 	int _startsLeft;
 	size_t _streamWidth, _streamHeight;
@@ -346,6 +347,63 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 			[self firstPicture];
 		[self startStream];
 	});
+}
+
+- (void)setHidden:(BOOL)hidden
+{
+	if (hidden == _hidden)
+		return;
+	_hidden = hidden;
+	dispatch_async(_queue, ^{
+		if (hidden && !self->_keeper)
+			[self keepDrawing];
+		// Once there, it stays: windows go back and forth.
+	});
+}
+
+// Queue. A window that is captured as part of the screen is drawn whatever
+// covers it: the least of such a capture, whose pictures go nowhere.
+- (void)keepDrawing
+{
+	[SCShareableContent
+	    getShareableContentExcludingDesktopWindows:NO
+	                           onScreenWindowsOnly:NO
+	                             completionHandler:^(SCShareableContent* content, NSError* error) {
+		                             dispatch_async(self->_queue, ^{
+			                             SCWindow* found = nil;
+			                             for (SCWindow* w in content.windows)
+				                             if (w.windowID == self->_window)
+					                             found = w;
+			                             if (!found || !content.displays.count || self->_keeper || atomic_load(&self->_stopped))
+				                             return;
+			                             SCDisplay* on = content.displays.firstObject;
+			                             for (SCDisplay* d in content.displays)
+				                             if (CGRectContainsPoint(d.frame, CGPointMake(CGRectGetMidX(found.frame),
+				                                                                          CGRectGetMidY(found.frame))))
+					                             on = d;
+			                             SCStreamConfiguration* c = [SCStreamConfiguration new];
+			                             c.width = 2;
+			                             c.height = 2;
+			                             c.showsCursor = NO;
+			                             c.minimumFrameInterval = CMTimeMake(1, 60);
+			                             SCStream* keeper =
+			                                 [[SCStream alloc] initWithFilter:[[SCContentFilter alloc] initWithDisplay:on
+			                                                                                          includingWindows:@[ found ]]
+			                                                    configuration:c
+			                                                         delegate:nil];
+			                             [keeper addStreamOutput:self
+			                                                type:SCStreamOutputTypeScreen
+			                                  sampleHandlerQueue:self->_queue
+			                                               error:NULL];
+			                             mrdp_stream_without_badge(keeper);
+			                             self->_keeper = keeper;
+			                             [keeper startCaptureWithCompletionHandler:^(NSError* e) {
+				                             if (e)
+					                             MRDP_DBG("window %u may stop when covered: %s", self->_window,
+					                                      e.localizedDescription.UTF8String);
+			                             }];
+		                             });
+	                             }];
 }
 
 // Queue.
@@ -853,6 +911,9 @@ static void own_colours(uint8_t* row, int w)
 		[self->_stream stopCaptureWithCompletionHandler:^(NSError* e){
 		                                         }];
 		self->_stream = nil;
+		[self->_keeper stopCaptureWithCompletionHandler:^(NSError* e){
+		}];
+		self->_keeper = nil;
 		[self->_encoder invalidate];
 		self->_encoder = nil;
 	});

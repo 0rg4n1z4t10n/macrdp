@@ -17,6 +17,8 @@
 // The window's size in points and its pixels a point; call again when it changes.
 - (void)setSize:(CGSize)size scale:(double)scale;
 - (void)start;
+// Whether other windows cover all of it: macOS would then stop drawing it.
+@property(nonatomic) BOOL hidden;
 - (void)acknowledged:(uint32_t)number decodeUs:(uint32_t)us;
 - (void)needKeyframe;
 - (void)stop;

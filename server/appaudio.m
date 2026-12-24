@@ -2,13 +2,13 @@
 
 #import "appaudio.h"
 
-#import <AppKit/AppKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
 #include <math.h>
 
 #include "log.h"
+#import "windowstream.h"
 
 #define RATE 48000
 #define SILENCE_FRAMES (RATE / 2)
@@ -23,7 +23,7 @@
 	dispatch_queue_t _queue;
 	SCStream* _stream;
 	BOOL _stopped;
-	id _launches;
+	BOOL _heard;
 	int _tries;
 	size_t _silent;
 	NSMutableData* _samples;
@@ -65,7 +65,9 @@
 	SCDisplay* display = content.displays.firstObject;
 	if (!app || !display)
 		return [self again:error];
-	SCContentFilter* filter = [self filterOf:content];
+	SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:display
+	                                             includingApplications:@[ app ]
+	                                                  exceptingWindows:@[]];
 	SCStreamConfiguration* c = [SCStreamConfiguration new];
 	c.capturesAudio = YES;
 	c.sampleRate = RATE;
@@ -74,23 +76,12 @@
 	// The picture comes from windowstream.m: as little of one here as can be.
 	c.width = 2;
 	c.height = 2;
-	c.minimumFrameInterval = CMTimeMake(10, 1);
 	SCStream* stream = [[SCStream alloc] initWithFilter:filter configuration:c delegate:self];
 	NSError* failed = nil;
 	if (![stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:_queue error:&failed])
 		return [self again:failed];
+	mrdp_stream_without_badge(stream);
 	_stream = stream;
-	if (!_launches)
-	{
-		__weak MRDPAppAudio* weak = self;
-		_launches = [NSWorkspace.sharedWorkspace.notificationCenter
-		    addObserverForName:NSWorkspaceDidLaunchApplicationNotification
-		                object:nil
-		                 queue:nil
-		            usingBlock:^(NSNotification* n) {
-			            [weak othersChanged];
-		            }];
-	}
 	[stream startCaptureWithCompletionHandler:^(NSError* e) {
 		if (e)
 			dispatch_async(self->_queue, ^{
@@ -98,34 +89,6 @@
 				[self again:e];
 			});
 	}];
-}
-
-// Everything but the other apps. A stream of just the one would make macOS
-// put its sharing badge on all of the app's windows.
-- (SCContentFilter*)filterOf:(SCShareableContent*)content
-{
-	NSMutableArray* others = [NSMutableArray array];
-	for (SCRunningApplication* a in content.applications)
-		if (a.processID != _pid)
-			[others addObject:a];
-	return [[SCContentFilter alloc] initWithDisplay:content.displays.firstObject
-	                          excludingApplications:others
-	                               exceptingWindows:@[]];
-}
-
-// Any thread: another app opened.
-- (void)othersChanged
-{
-	[SCShareableContent getShareableContentExcludingDesktopWindows:NO
-	                                           onScreenWindowsOnly:NO
-	                                             completionHandler:^(SCShareableContent* content, NSError* error) {
-		                                             dispatch_async(self->_queue, ^{
-			                                             if (self->_stream && content.displays.count)
-				                                             [self->_stream updateContentFilter:[self filterOf:content]
-				                                                              completionHandler:^(NSError* e){
-				                                                              }];
-		                                             });
-	                                             }];
 }
 
 // Queue.
@@ -162,23 +125,30 @@
 	if (!d || !frames || d->mFormatID != kAudioFormatLinearPCM || !(d->mFormatFlags & kAudioFormatFlagIsFloat) ||
 	    d->mBitsPerChannel != 32)
 		return;
-	struct
-	{
-		AudioBufferList list;
-		AudioBuffer more[7];
-	} buffers;
+	// The size has to be the exact one.
+	size_t size = 0;
 	CMBlockBufferRef block = NULL;
-	if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sample, NULL, &buffers.list, sizeof(buffers), NULL, NULL,
-	                                                            kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
-	                                                            &block) != noErr)
+	if (CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sample, &size, NULL, 0, NULL, NULL, 0, NULL) != noErr)
 		return;
+	AudioBufferList* list = calloc(1, size);
+	const OSStatus got = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+	    sample, NULL, list, size, NULL, NULL, kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &block);
+	if (!_heard)
+		MRDP_DBG("sound of process %d: %zu frames, %u channels, flags %x, status %d", _pid, frames, (unsigned)d->mChannelsPerFrame,
+		         (unsigned)d->mFormatFlags, (int)got);
+	_heard = YES;
+	if (got != noErr)
+	{
+		free(list);
+		return;
+	}
 	const BOOL apart = (d->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
-	const float* left = buffers.list.mBuffers[0].mData;
-	const float* right = apart && buffers.list.mNumberBuffers > 1 ? buffers.list.mBuffers[1].mData : left;
+	const float* left = list->mBuffers[0].mData;
+	const float* right = apart && list->mNumberBuffers > 1 ? list->mBuffers[1].mData : left;
 	const size_t step = apart ? 1 : d->mChannelsPerFrame;
 	if (!apart && d->mChannelsPerFrame > 1)
 		right = left + 1;
-	if (left && right && buffers.list.mBuffers[0].mDataByteSize >= frames * step * sizeof(float))
+	if (left && right && list->mBuffers[0].mDataByteSize >= frames * step * sizeof(float))
 	{
 		_samples.length = frames * 4;
 		int16_t* out = _samples.mutableBytes;
@@ -194,6 +164,7 @@
 		if (_silent < SILENCE_FRAMES)
 			_onSound(out, frames);
 	}
+	free(list);
 	if (block)
 		CFRelease(block);
 }
@@ -202,9 +173,6 @@
 {
 	dispatch_async(_queue, ^{
 		self->_stopped = YES;
-		if (self->_launches)
-			[NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self->_launches];
-		self->_launches = nil;
 		[self->_stream stopCaptureWithCompletionHandler:^(NSError* e){
 		                                         }];
 		self->_stream = nil;

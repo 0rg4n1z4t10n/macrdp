@@ -31,6 +31,8 @@ void mrdp_input_button_at(mrdp_input* in, int button, bool down, double x, doubl
 // moves down). phase: 0 none (a wheel), 1 began, 2 changed, 3 ended,
 // 4 cancelled, 5 may begin. momentum: 0 none, 1 began, 2 changed, 3 ended.
 void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int momentum);
+// The same where the pointer was last moved to, which it may not have reached.
+void mrdp_input_scroll_pixels_there(mrdp_input* in, double dx, double dy, int phase, int momentum);
 // A Mac virtual key code (kVK_*).
 void mrdp_input_mac_key(mrdp_input* in, uint16_t keycode, bool down);
 // Types text that has no key, as the iPhone's on-screen keyboard sends it.

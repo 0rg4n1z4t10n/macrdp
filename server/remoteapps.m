@@ -248,8 +248,6 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 @property(nonatomic) uint64_t missingNs;
 @property(nonatomic) uint64_t askedNs; // when the viewer last asked for a size
 @property(nonatomic) uint64_t checkedNs;
-@property(nonatomic) uint64_t nudgedNs;
-@property(nonatomic) int nudges;
 @property(nonatomic) NSData* told; // the last window message
 @property(nonatomic) MRDPWindowStream* stream;
 @end
@@ -434,7 +432,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 					{
 						[self uncover:n at:p];
 						mrdp_input_move_to(self->_input, p.x, p.y);
-						mrdp_input_scroll_pixels(self->_input, dx, dy, phase, momentum);
+						mrdp_input_scroll_pixels_there(self->_input, dx, dy, phase, momentum);
 						[self giveBackSoon];
 					}
 				});
@@ -859,7 +857,7 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 
 	[self missing:seen now:now opened:opened];
 	[self arrange:order];
-	[self uncoverHidden:everything now:now];
+	[self drawHidden:everything];
 
 	os_unfair_lock_lock(&_frameLock);
 	[_frames removeAllObjects];
@@ -1034,10 +1032,9 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 	return NO;
 }
 
-// Queue. macOS stops drawing a window that others cover completely. One that
-// hangs a little over the screen's bottom edge is not, since nothing covers it
-// there. The viewer keeps its own window where it is.
-- (void)uncoverHidden:(NSArray*)list now:(uint64_t)now
+// Queue. macOS stops drawing a window that others cover completely, unless it
+// is also captured as part of the screen.
+- (void)drawHidden:(NSArray*)list
 {
 	CGRect* above = calloc(list.count + 1, sizeof(CGRect));
 	size_t n = 0;
@@ -1046,25 +1043,8 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 		CGRect f = CGRectZero;
 		CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(__bridge NSString*)kCGWindowBounds], &f);
 		MRDPRemoteWindow* w = _windows[info[(__bridge NSString*)kCGWindowNumber]];
-		if (w.kind == KIND_WINDOW && w.ax && !(w.flags & WINDOW_FULL_SCREEN) && w.nudges < 6 &&
-		    now - w.nudgedNs > 1000000000ull && now - w.askedNs > 1000000000ull && all_covered(f, above, n))
-		{
-			const CGRect d = CGDisplayBounds(display_at(CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f))));
-			CGDirectDisplayID below = 0;
-			uint32_t belows = 0;
-			CGGetDisplaysWithRect(CGRectMake(f.origin.x, CGRectGetMaxY(d) + 1, f.size.width, 40), 1, &below, &belows);
-			for (int hang = 4; !belows && hang <= 40; hang += 4)
-			{
-				const CGRect strip = CGRectMake(f.origin.x, CGRectGetMaxY(d), f.size.width, hang);
-				if (all_covered(strip, above, n))
-					continue;
-				w.nudges++;
-				w.nudgedNs = w.askedNs = now;
-				ax_set_position((__bridge AXUIElementRef)w.ax, CGPointMake(f.origin.x, CGRectGetMaxY(d) + hang - f.size.height));
-				MRDP_DBG("%s: window %u was hidden by others: moved to the edge", _name.UTF8String, w.number);
-				break;
-			}
-		}
+		if (w.kind == KIND_WINDOW)
+			w.stream.hidden = all_covered(f, above, n);
 		// The Dock's window (20) spans the screen, and is clear but for the Dock.
 		const int layer = [info[(__bridge NSString*)kCGWindowLayer] intValue];
 		if (layer >= 0 && layer < 20 && [info[(__bridge NSString*)kCGWindowAlpha] doubleValue] > 0.99)

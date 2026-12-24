@@ -400,7 +400,7 @@ void mrdp_input_button_at(mrdp_input* in, int button, bool down, double x, doubl
 
 static double g_scroll_rest[2];
 
-void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int momentum)
+static void scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int momentum, const CGPoint* at)
 {
 	// Whole pixels in the event, with the fraction carried to the next one;
 	// the exact amounts also go in the point-delta fields.
@@ -432,7 +432,19 @@ void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, i
 	CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis1, dy / 10.0);
 	CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis2, dx / 10.0);
 	CGEventSetFlags(event, in->modifiers);
+	if (at)
+		CGEventSetLocation(event, *at);
 	post(event);
+}
+
+void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int momentum)
+{
+	scroll_pixels(in, dx, dy, phase, momentum, NULL);
+}
+
+void mrdp_input_scroll_pixels_there(mrdp_input* in, double dx, double dy, int phase, int momentum)
+{
+	scroll_pixels(in, dx, dy, phase, momentum, &in->lastPoint);
 }
 
 void mrdp_input_mac_key(mrdp_input* in, uint16_t keycode, bool down)

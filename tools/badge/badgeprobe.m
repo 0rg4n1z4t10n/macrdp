@@ -301,7 +301,6 @@ static void occlusion(void)
 	[s.stream startCaptureWithCompletionHandler:^(NSError* e){
 	}];
 	run_for(0.7);
-	const CGRect screen = CGDisplayBounds(CGMainDisplayID());
 	NSWindow* cover = [[NSWindow alloc] initWithContentRect:NSScreen.mainScreen.frame
 	                                              styleMask:NSWindowStyleMaskBorderless
 	                                                backing:NSBackingStoreBuffered
@@ -316,21 +315,50 @@ static void occlusion(void)
 		printf("occlusion %s: %d frames in 1.5 s, then %d in 2 s; %s\n", name, first, s.frames - first, log_from(mark).UTF8String);
 	};
 	watch("in front", 0);
-	for (int hang = 0; hang <= 4; hang += 4)
+	SCShareableContent* all = content();
+	SCRunningApplication* app = nil;
+	for (SCRunningApplication* a in all.applications)
+		if (a.processID == g_pid)
+			app = a;
+	for (int way = 0; way < 4; way++)
 	{
-		tell([NSString stringWithFormat:@"move 1 100 %d", hang ? (int)screen.size.height - 328 + hang : 100]);
+		SCStream* keeper = nil;
+		SCStreamConfiguration* k = [SCStreamConfiguration new];
+		k.width = k.height = 2;
+		k.minimumFrameInterval = way == 3 ? CMTimeMake(10, 1) : CMTimeMake(1, 60);
+		SCDisplay* d = all.displays.firstObject;
+		if (way)
+			keeper = [[SCStream alloc]
+			    initWithFilter:way == 1 ? [[SCContentFilter alloc] initWithDisplay:d includingApplications:@[ app ] exceptingWindows:@[]]
+			                            : [[SCContentFilter alloc] initWithDisplay:d includingWindows:@[ w ]]
+			     configuration:k
+			          delegate:nil];
+		Sink* other = [Sink new];
+		[keeper addStreamOutput:other type:SCStreamOutputTypeScreen sampleHandlerQueue:dispatch_queue_create("k", 0) error:nil];
+		if (keeper)
+			((void (*)(id, SEL, long))objc_msgSend)(keeper, NSSelectorFromString(@"setClientOutputType:"), 0);
+		[keeper startCaptureWithCompletionHandler:^(NSError* e){
+		}];
 		run_for(0.5);
+		const char* ways[] = { "alone", "with the app on the screen", "with it on the screen", "with it on the screen, seldom" };
+		char name[128];
 		NSUInteger mark = [NSData dataWithContentsOfFile:@"/tmp/badge.log"].length;
 		[cover orderFrontRegardless];
-		watch(hang ? "covered but for its edge below the screen" : "covered", mark);
-		if (!hang)
-		{
-			mark = [NSData dataWithContentsOfFile:@"/tmp/badge.log"].length;
-			tell([NSString stringWithFormat:@"move 1 100 %d", (int)screen.size.height - 324]);
-			watch("covered, then moved to the edge", mark);
-		}
+		snprintf(name, sizeof name, "covered by another app, %s", ways[way]);
+		watch(name, mark);
 		[cover orderOut:nil];
-		run_for(0.5);
+		mark = [NSData dataWithContentsOfFile:@"/tmp/badge.log"].length;
+		tell(@"move 2 0 30");
+		tell(@"size 2 1000 700");
+		tell(@"front 2");
+		snprintf(name, sizeof name, "covered by its own app, %s", ways[way]);
+		watch(name, mark);
+		tell(@"size 2 460 328");
+		tell(@"front 1");
+		badge(ways[way]);
+		[keeper stopCaptureWithCompletionHandler:^(NSError* e){
+		}];
+		run_for(0.3);
 	}
 	[s.stream stopCaptureWithCompletionHandler:^(NSError* e){
 	}];
