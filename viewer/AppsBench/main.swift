@@ -81,7 +81,7 @@ func mark() { logSeen = logText().utf8.count }
 func logged(_ what: String) -> Bool { String(decoding: Data(logText().utf8).dropFirst(logSeen), as: UTF8.self).contains(what) }
 func newLog() -> String {
     String(decoding: Data(logText().utf8).dropFirst(logSeen), as: UTF8.self).split(separator: "\n")
-        .map { $0.split(separator: " ", maxSplits: 1).last.map(String.init) ?? "" }.suffix(6).joined(separator: " | ")
+        .map { $0.split(separator: " ", maxSplits: 1).last.map(String.init) ?? "" }.suffix(10).joined(separator: " | ")
 }
 func expect(_ what: String, _ title: String, within: Double = 2) {
     let ok = wait(within) { logged(what) }
@@ -521,6 +521,7 @@ session.button(0, down: true, one, at: pad1)
 session.button(0, down: false, one, at: pad1)
 expect("down w1 pad 170,60 clicks 1", "a click reaches the covered window, where it was made")
 expect("up w1 pad 170,60", "and its release")
+print("          the app logged [\(newLog())]")
 undisturbed("a click in a covered window")
 cover.orderOut(nil)
 pump(0.3)

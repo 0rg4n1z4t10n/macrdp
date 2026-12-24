@@ -15,6 +15,7 @@
 #include <libproc.h>
 #include <os/lock.h>
 
+#include "log.h"
 #import "windowstream.h"
 
 // Fields of a CGEvent that CGEventTypes.h doesn't have, or names otherwise.
@@ -194,8 +195,10 @@ static bool count_now(count* out)
 void mrdp_direct_count(void)
 {
 	os_unfair_lock_lock(&g_countLock);
-	count now;
-	if (count_now(&now))
+	count now = { 0 };
+	if (!count_now(&now))
+		MRDP_DBG("the window server's counters aren't known: window %u, region %llu", now.window, (unsigned long long)now.region);
+	else
 	{
 		if (!g_counts)
 			g_counts = [NSMutableData data];
@@ -224,6 +227,8 @@ size_t mrdp_direct_regions(uint32_t window, uint64_t* out, size_t max)
 			after = all[i];
 	}
 	os_unfair_lock_unlock(&g_countLock);
+	MRDP_DBG("window %u: between window %u, region %llu and window %u, region %llu", window, before.window,
+	         (unsigned long long)before.region, after.window, (unsigned long long)after.region);
 	if (!before.window || !after.window || after.region <= before.region)
 		return 0;
 	const uint64_t apart = after.region - before.region - 1;

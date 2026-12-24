@@ -283,6 +283,16 @@ static void write_layout(void);
 	return self;
 }
 
+- (void)orderWindow:(NSWindowOrderingMode)place relativeTo:(NSInteger)other
+{
+	NSArray* calls = NSThread.callStackSymbols;
+	NSMutableArray* names = [NSMutableArray array];
+	for (NSString* c in [calls subarrayWithRange:NSMakeRange(1, MIN(calls.count - 1, 9))])
+		[names addObject:[c substringFromIndex:MIN(c.length, 59)]];
+	say("ordered w%d %ld, %ld: %s", _number, (long)place, (long)other, [names componentsJoinedByString:@" < "].UTF8String);
+	[super orderWindow:place relativeTo:other];
+}
+
 - (void)popped:(NSPopUpButton*)b
 {
 	say("popup w%d '%s'", _number, b.titleOfSelectedItem.UTF8String);
