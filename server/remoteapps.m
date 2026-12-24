@@ -388,6 +388,8 @@ typedef struct
 	aim _aim;            // where events go now
 	aim _inside;         // what was told that the pointer is in it
 	BOOL _hasPanes;      // other processes draw parts of its windows
+	aim _typing;         // the one last clicked, which takes what is typed
+	BOOL _command;       // that key is held
 	aim _panes[8];
 	int _paneCount;
 	CGRect _panesOf;
@@ -585,6 +587,8 @@ typedef struct
 				dispatch_async(_inputQueue, ^{
 					if (down)
 						[self hold];
+					if (key == 0x36 || key == 0x37)
+						self->_command = down != 0;
 					[self aimAt:[self keyWindow]];
 					mrdp_input_mac_key(self->_input, key, down != 0);
 				});
@@ -614,6 +618,7 @@ typedef struct
 				self->_buttonDown = NO;
 				self->_swallow = NO;
 				self->_slider = nil;
+				self->_command = NO;
 				[self returnPointer];
 			});
 			return YES;
@@ -1338,7 +1343,11 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 // For keys: which window matters only to the app.
 - (void)aimAt:(uint32_t)number
 {
-	if (_direct && !_borrowed)
+	if (!_direct || _borrowed)
+		return;
+	if ([self typesInPane:number])
+		mrdp_input_aim(_input, _typing.pid, _typing.window, CGPointZero);
+	else
 		mrdp_input_aim(_input, [self panel:number] ?: _pid, number, CGPointZero);
 }
 
@@ -1385,28 +1394,31 @@ static pid_t panel_service(CGRect frame)
 
 // System Settings' panes are other processes', each in a window of its own that
 // is not on screen. Events sent to the app reach only what it draws itself.
-- (void)aimAtPane:(CGPoint)p
+- (void)lookForPanesIn:(CGRect)host
 {
 	const uint64_t now = mrdp_now_ns();
-	const CGRect host = _aim.frame;
-	if (!CGRectEqualToRect(_panesOf, host) || now - _panesNs > 250 * NSEC_PER_MSEC)
+	if (CGRectEqualToRect(_panesOf, host) && now - _panesNs < 250 * NSEC_PER_MSEC)
+		return;
+	_panesOf = host;
+	_panesNs = now;
+	_paneCount = 0;
+	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
+	for (NSDictionary* w in list)
 	{
-		_panesOf = host;
-		_panesNs = now;
-		_paneCount = 0;
-		NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
-		for (NSDictionary* w in list)
-		{
-			CGRect r;
-			char path[4096] = { 0 };
-			const pid_t pid = [w[(__bridge NSString*)kCGWindowOwnerPID] intValue];
-			if (_paneCount < 8 && ![w[(__bridge NSString*)kCGWindowIsOnscreen] boolValue] &&
-			    [w[(__bridge NSString*)kCGWindowLayer] intValue] == 0 &&
-			    CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString*)kCGWindowBounds], &r) &&
-			    CGRectContainsRect(host, r) && proc_pidpath(pid, path, sizeof(path)) > 0 && strstr(path, ".appex/"))
-				_panes[_paneCount++] = (aim){ 0, pid, [w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue], r };
-		}
+		CGRect r;
+		char path[4096] = { 0 };
+		const pid_t pid = [w[(__bridge NSString*)kCGWindowOwnerPID] intValue];
+		if (_paneCount < 8 && ![w[(__bridge NSString*)kCGWindowIsOnscreen] boolValue] &&
+		    [w[(__bridge NSString*)kCGWindowLayer] intValue] == 0 &&
+		    CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString*)kCGWindowBounds], &r) &&
+		    CGRectContainsRect(host, r) && proc_pidpath(pid, path, sizeof(path)) > 0 && strstr(path, ".appex/"))
+			_panes[_paneCount++] = (aim){ 0, pid, [w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue], r };
 	}
+}
+
+- (void)aimAtPane:(CGPoint)p
+{
+	[self lookForPanesIn:_aim.frame];
 	for (int i = 0; i < _paneCount; i++)
 		if (CGRectContainsPoint(_panes[i].frame, p))
 		{
@@ -1415,6 +1427,21 @@ static pid_t panel_service(CGRect frame)
 			_aim.host = number;
 			return;
 		}
+}
+
+// Shortcuts are the app's all the same.
+- (BOOL)typesInPane:(uint32_t)number
+{
+	if (!_typing.pid || _command || _typing.host != number)
+		return NO;
+	os_unfair_lock_lock(&_frameLock);
+	NSValue* v = _frames[@(number)];
+	os_unfair_lock_unlock(&_frameLock);
+	[self lookForPanesIn:NSRectToCGRect(v.rectValue)];
+	for (int i = 0; i < _paneCount; i++)
+		if (_panes[i].window == _typing.window)
+			return YES;
+	return NO;
 }
 
 static CGPoint own_pointer(void)
@@ -2107,6 +2134,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		[self point:&p in:number x:x y:y];
 	}
 	_press = p;
+	_typing = _aim.pid == _pid ? (aim){ 0 } : _aim;
 	_pressNs = mrdp_now_ns();
 	_pressButton = button;
 	_dragCount = _direct ? drag_count() : 0;

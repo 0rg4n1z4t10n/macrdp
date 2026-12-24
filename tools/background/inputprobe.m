@@ -1304,6 +1304,13 @@ static void settings(void) {
 		record(d, d.window, 2, 0);
 		key(d, 8, 0);
 		says("c, to the drawer, told that it is active");
+		for (int i = 0; i < 2; i++) {
+			key(i ? t : d, 0, kCGEventFlagMaskCommand);
+			usleep(200000);
+			key(d, 7, 0);
+			says(i ? "Command-A to the app, then x" : "Command-A to the drawer, then x");
+			key(d, 2, 0);
+		}
 		key(d, 13, kCGEventFlagMaskCommand);
 		usleep(500000);
 		printf("Command-W to the drawer: %s\n", frame_of(t.window).size.width > 0 ? "NOTHING" : "the window closed");
