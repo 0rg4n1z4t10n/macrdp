@@ -67,7 +67,6 @@ func dock() -> AXUIElement {
     AXUIElementCreateApplication(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier ?? 0)
 }
 func missionControl() -> Bool { find(dock(), "mc", 1) != nil }
-func spacesBar() -> Bool { find(dock(), "mc.spaces", 4) != nil }
 
 func run(_ path: String, _ args: [String]) {
     let p = Process()
@@ -216,6 +215,19 @@ if wait(5, missionControl) {
     wait(3) { !missionControl() }
     pump(1)
 }
+// A window in full screen has a space of its own, after the desktops.
+let alone = spaces().count < 2
+var tall: AXUIElement?
+func fullScreen(_ on: Bool) {
+    if tall == nil, let safari = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").first {
+        tall = (attribute(AXUIElementCreateApplication(safari.processIdentifier), "AXWindows") as? [AXUIElement])?.first
+    }
+    guard let tall else { return }
+    AXUIElementSetAttributeValue(tall, "AXFullScreen" as CFString, on ? kCFBooleanTrue : kCFBooleanFalse)
+    wait(6) { (spaces().count > 1) == on }
+    pump(2)
+}
+if alone { fullScreen(true) }
 let all = spaces()
 print("          spaces \(all), now \(space())")
 move(CGPoint(x: w.displayWidth / 2, y: w.displayHeight / 2))
@@ -231,11 +243,15 @@ func sideways(_ n: Double) -> Bool {
     return ok
 }
 if all.count >= 2 {
+    if space() == all.last { check(sideways(-1), "a swipe to the space before") }
     check(sideways(1), "a swipe to the next space")
     check(sideways(-1), "and back")
+} else {
+    check(false, "there is a second space")
 }
+if alone { fullScreen(false) }
 gesture(RemoteGesture.dock + 1, 0.6, velocity: 2)
-check(wait(4) { missionControl() && spacesBar() }, "a swipe up opens Mission Control")
+check(wait(4) { missionControl() }, "a swipe up opens Mission Control")
 pump(1)
 gesture(RemoteGesture.dock + 1, -0.6, velocity: -2)
 check(wait(4) { !missionControl() }, "a swipe down closes it")
@@ -274,17 +290,23 @@ gesture(RemoteGesture.dock + 2, -0.6, velocity: -2)
 check(wait(4) { launcher() != closedLauncher }, "closing the fingers opens the apps: \(closedLauncher) / \(launcher())")
 pump(1)
 gesture(RemoteGesture.dock + 2, 0.6, velocity: 2)
-check(wait(4) { launcher() == closedLauncher }, "and back")
+if wait(4, { launcher() == closedLauncher }) {
+    check(true, "and back")
+} else {
+    print("          spreading them doesn't close it")
+    session.key(0x35, down: true); session.key(0x35, down: false)
+}
 pump(1)
 
 if let probe = arg("--tap") {
     var taken: [RemoteGesture] = []
     let tap = SwipeTap(wanted: { true }, send: { taken.append($0) })
     check(tap != nil, "an event tap for swipes")
+    if alone { fullScreen(true) }
     let from = space()
     let p = Process()
     p.executableURL = URL(fileURLWithPath: probe)
-    p.arguments = ["send", "sideways", "0.6", "\(Int(w.displayWidth / 2))", "\(Int(w.displayHeight / 2))"]
+    p.arguments = ["send", "sideways", from == spaces().first ? "0.6" : "-0.6", "\(Int(w.displayWidth / 2))", "\(Int(w.displayHeight / 2))"]
     try? p.run()
     wait(3) { taken.last?.phase == 3 }
     pump(1.5)

@@ -118,6 +118,8 @@ static hid_event hid_payload(const mrdp_gesture* g, uint32_t type, int64_t phase
 {
 	const uint32_t base = type << 16;
 	const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	// Read by macOS 27, where the next space is the other way than in the fields.
+	const double sideways = g->kind == MRDP_GESTURE_DOCK_SIDEWAYS ? -1 : 1;
 	hid_event e = hid.create(NULL, type, now, (uint32_t)phase << 24);
 	if (!e)
 		return NULL;
@@ -132,7 +134,7 @@ static hid_event hid_payload(const mrdp_gesture* g, uint32_t type, int64_t phase
 			break;
 		case HID_DOCK_SWIPE:
 			hid.setInteger(e, base | 1, g->kind - MRDP_GESTURE_DOCK_SIDEWAYS + 1);
-			hid.setFloat(e, base | 2, g->value);
+			hid.setFloat(e, base | 2, sideways * g->value);
 			hid.setInteger(e, base | 5, 3);
 			break;
 		case HID_FORCE:
@@ -145,7 +147,7 @@ static hid_event hid_payload(const mrdp_gesture* g, uint32_t type, int64_t phase
 		hid_event v = hid.create(NULL, HID_VELOCITY, now, 0);
 		if (v)
 		{
-			hid.setFloat(v, HID_VELOCITY << 16, g->vx);
+			hid.setFloat(v, HID_VELOCITY << 16, sideways * g->vx);
 			hid.setFloat(v, (HID_VELOCITY << 16) | 1, g->vy);
 			hid.append(e, v, 0);
 			CFRelease(v);

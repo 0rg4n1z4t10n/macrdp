@@ -413,6 +413,31 @@ static void swipe(uint8_t kind, double to, double velocity, int how, CGEventTapL
 	post(kind, 3, to, up ? 0 : velocity, up ? velocity : 0, how, tap);
 }
 
+// A window in full screen has a space of its own, after the desktops.
+static void own_space(BOOL on) {
+	dispatch_sync(dispatch_get_main_queue(), ^{
+		NSWindow *w = NSApp.windows.firstObject;
+		w.styleMask |= NSWindowStyleMaskResizable;
+		w.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+		[w toggleFullScreen:nil];
+	});
+	sleep(3);
+	printf("in full screen %d: spaces %s, now %llu\n", on, [spaces() componentsJoinedByString:@" "].UTF8String, active_space());
+}
+
+static void sideways(void) {
+	const int first = [spaces().firstObject unsignedLongLongValue] == active_space() ? 1 : -1;
+	for (int how = 1; how <= 3; how++) {
+		for (int i = 0; i < 2; i++) {
+			const int sign = i ? -first : first;
+			const uint64_t before = active_space();
+			swipe(MRDP_GESTURE_DOCK_SIDEWAYS, sign * 0.6, sign * 2, how, kCGHIDEventTap);
+			usleep(1500000);
+			printf("sideways %+d as %s: space %llu to %llu\n", sign, names[how].UTF8String, before, active_space());
+		}
+	}
+}
+
 static void system_gestures(void) {
 	printf("at rest: %s\nspaces %s\n", state().UTF8String, [spaces() componentsJoinedByString:@" "].UTF8String);
 	mission(nil);
@@ -427,6 +452,11 @@ static void system_gestures(void) {
 	key(53, 0);
 	usleep(1200000);
 	printf("spaces %s, now %llu\n", [spaces() componentsJoinedByString:@" "].UTF8String, active_space());
+	if (spaces().count < 2) {
+		own_space(YES);
+		sideways();
+		own_space(NO);
+	}
 	mission(@"2");
 	usleep(1500000);
 	printf("App Expose itself: %s\n", state().UTF8String);
@@ -437,14 +467,7 @@ static void system_gestures(void) {
 	printf("Show Desktop itself: %s\n", state().UTF8String);
 	mission(@"1");
 	usleep(1200000);
-	for (int how = 1; how <= 3; how++) {
-		for (int sign = 1; sign >= -1; sign -= 2) {
-			const uint64_t before = active_space();
-			swipe(MRDP_GESTURE_DOCK_SIDEWAYS, sign * 0.6, sign * 2, how, kCGHIDEventTap);
-			usleep(1500000);
-			printf("sideways %+d as %s: space %llu to %llu\n", sign, names[how].UTF8String, before, active_space());
-		}
-	}
+	if (spaces().count > 1) sideways();
 	for (int how = 1; how <= 3; how++) {
 		for (int sign = 1; sign >= -1; sign -= 2) {
 			swipe(MRDP_GESTURE_DOCK_VERTICAL, sign * 0.6, sign * 2, how, kCGHIDEventTap);
@@ -490,6 +513,7 @@ static CGEventRef tapped(CGEventTapProxy p, CGEventType type, CGEventRef e, void
 }
 
 static void taps(void) {
+	if (spaces().count < 2) own_space(YES);
 	const CGEventTapLocation places[] = { kCGHIDEventTap, kCGSessionEventTap, kCGAnnotatedSessionEventTap };
 	for (int i = 0; i < 3; i++) {
 		CFMachPortRef port = CGEventTapCreate(places[i], kCGHeadInsertEventTap, kCGEventTapOptionDefault,
