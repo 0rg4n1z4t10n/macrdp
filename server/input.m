@@ -442,7 +442,10 @@ static void scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int m
 	CGEventSetFlags(event, in->modifiers);
 	if (at)
 		CGEventSetLocation(event, *at);
+	const CGPoint there = CGEventGetLocation(event);
 	post(event);
+	if (phase > 0)
+		mrdp_gesture_post_scroll(in->source, dx, dy, (uint8_t)phase, there, in->modifiers);
 }
 
 void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int momentum)

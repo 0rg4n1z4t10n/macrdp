@@ -36,6 +36,9 @@ jobs:
       - name: In a window
         if: always()
         run: perl -e 'alarm 90; exec @ARGV' build/gestureprobe app
+      - name: Force clicks
+        if: always()
+        run: perl -e 'alarm 40; exec @ARGV' build/gestureprobe force
       - name: In a window behind
         if: always()
         run: perl -e 'alarm 60; exec @ARGV' build/gestureprobe behind

@@ -3,6 +3,7 @@
 //   gestureprobe decode    which event fields AppKit reads (nothing is posted)
 //   gestureprobe app       which gestures reach an app's window
 //   gestureprobe behind    the same while another app is in front
+//   gestureprobe force     what makes a click one that can be pressed harder
 //   gestureprobe system    Spaces, Mission Control, App Expose, Show Desktop, apps
 //   gestureprobe tap       can a program take a gesture before the Dock does
 //   gestureprobe trackpad  does a virtual Magic Trackpad get Apple's driver
@@ -128,6 +129,10 @@ static NSMutableArray<NSString *> *g_seen;
 - (void)swipeWithEvent:(NSEvent *)e { [self see:e as:@"swipe"]; }
 - (void)quickLookWithEvent:(NSEvent *)e { [self see:e as:@"quickLook"]; }
 - (void)pressureChangeWithEvent:(NSEvent *)e { [self see:e as:@"pressure"]; }
+- (void)immediate:(NSImmediateActionGestureRecognizer *)r {
+	if (r.state == NSGestureRecognizerStateBegan || r.state == NSGestureRecognizerStateEnded)
+		@synchronized(g_seen) { [g_seen addObject:[NSString stringWithFormat:@"immediateAction(state %ld)", (long)r.state]]; }
+}
 - (void)beginGestureWithEvent:(NSEvent *)e { [self see:e as:@"begin"]; }
 - (void)endGestureWithEvent:(NSEvent *)e { [self see:e as:@"end"]; }
 @end
@@ -141,6 +146,8 @@ static NSWindow *window(void) {
 	                                              defer:NO];
 	w.title = @"gestureprobe";
 	w.contentView = [[Pad alloc] initWithFrame:NSMakeRect(0, 0, 600, 400)];
+	NSImmediateActionGestureRecognizer *r = [[NSImmediateActionGestureRecognizer alloc] initWithTarget:w.contentView action:@selector(immediate:)];
+	[w.contentView addGestureRecognizer:r];
 	[w makeKeyAndOrderFront:nil];
 	[w makeFirstResponder:w.contentView];
 	[NSApp activateIgnoringOtherApps:YES];
@@ -218,6 +225,56 @@ static void behind(int window) {
 			usleep(20000);
 		}
 		take([NSString stringWithFormat:@"%s:", ways[way]].UTF8String);
+	}
+}
+
+// ---- Force clicks ----
+
+static int g_forceField = -1;
+static int64_t g_forceValue;
+
+static void find_force(void) {
+	for (int f = 0; f < 256; f++) {
+		if (f == 55 || f == 58) continue;
+		for (int k = 0; k < 3; k++) {
+			const int64_t v = k == 0 ? 1 : k == 1 ? 1ll << 34 : -1;
+			CGEventRef e = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, CGPointZero, kCGMouseButtonLeft);
+			const NSUInteger base = [NSEvent eventWithCGEvent:e].associatedEventsMask;
+			CGEventSetIntegerValueField(e, f, v);
+			NSEvent *n = [NSEvent eventWithCGEvent:e];
+			if (n.type == NSEventTypeLeftMouseDown && n.associatedEventsMask != base) {
+				printf("field %d = %lld: associated events %lx, not %lx\n", f, v, (unsigned long)n.associatedEventsMask, (unsigned long)base);
+				if (g_forceField < 0 && (n.associatedEventsMask & NSEventMaskPressure)) {
+					g_forceField = f;
+					g_forceValue = v;
+				}
+			}
+			CFRelease(e);
+		}
+	}
+	printf("the field for it: %d = %lld\n", g_forceField, g_forceValue);
+}
+
+static void force(int with) {
+	CGEventRef e = CGEventCreateMouseEvent(g_source, kCGEventLeftMouseDown, g_at, kCGMouseButtonLeft);
+	CGEventSetIntegerValueField(e, kCGMouseEventClickState, 1);
+	if (with) CGEventSetIntegerValueField(e, g_forceField, g_forceValue);
+	deliver(e, kCGHIDEventTap);
+	post(MRDP_GESTURE_PRESSURE, 1, 0.3, 1, 0.1, 1, kCGHIDEventTap);
+	for (int stage = 1; stage <= 2; stage++)
+		for (int i = 1; i <= 12; i++) {
+			usleep(16000);
+			post(MRDP_GESTURE_PRESSURE, 2, i / 12.0, stage, stage == 1 ? i / 12.0 : 0, 1, kCGHIDEventTap);
+		}
+	usleep(300000);
+	post(MRDP_GESTURE_PRESSURE, 3, 0, 0, 0, 1, kCGHIDEventTap);
+	deliver(CGEventCreateMouseEvent(g_source, kCGEventLeftMouseUp, g_at, kCGMouseButtonLeft), kCGHIDEventTap);
+}
+
+static void force_clicks(void) {
+	for (int with = 0; with < (g_forceField < 0 ? 1 : 2); with++) {
+		force(with);
+		take(with ? "force click, with the field:" : "force click, without:");
 	}
 }
 
@@ -489,11 +546,11 @@ static id button(id e, NSString *title, int depth) {
 	return nil;
 }
 
-static void outline(id e, int depth) {
+static void print_tree(id e, int depth) {
 	AXUIElementRef el = (__bridge AXUIElementRef)e;
 	printf("  %*s%s\n", depth, "", [NSString stringWithFormat:@"%@ title %@ description %@", ax(el, @"AXRole"), ax(el, @"AXTitle"), ax(el, @"AXDescription")].UTF8String);
 	if (depth < 12 && ![ax(el, @"AXRole") isEqual:@"AXMenuBar"])
-		for (id c in ax(el, @"AXChildren")) outline(c, depth + 1);
+		for (id c in ax(el, @"AXChildren")) print_tree(c, depth + 1);
 }
 
 static NSUInteger said(NSString *path, NSString *what) {
@@ -516,7 +573,7 @@ static int viewer(int argc, char **argv) {
 	if (!connect) {
 		for (NSDictionary *w in (NSArray *)CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)))
 			if ([w[(id)kCGWindowLayer] intValue] >= 0) printf("  on screen: %s\n", [NSString stringWithFormat:@"%@ '%@' layer %@", w[(id)kCGWindowOwnerName], w[(id)kCGWindowName], w[(id)kCGWindowLayer]].UTF8String);
-		outline(app, 0);
+		print_tree(app, 0);
 		return 1;
 	}
 	printf("the viewer's Connect button: %d\n", connect ? AXUIElementPerformAction((__bridge AXUIElementRef)connect, kAXPressAction) : -1);
@@ -602,10 +659,12 @@ int main(int argc, char **argv) {
 		if ([mode isEqual:@"viewer"]) return viewer(argc, argv);
 		printf("accessibility %d, post %d, listen %d, page swipes by scrolling %d\n", AXIsProcessTrusted(), CGPreflightPostEventAccess(),
 		       CGPreflightListenEventAccess(), NSEvent.isSwipeTrackingFromScrollEventsEnabled);
+		if ([mode isEqual:@"force"]) find_force();
 		const int number = (int)window().windowNumber;
 		[NSThread detachNewThreadWithBlock:^{
 			sleep(2);
 			if ([mode isEqual:@"app"]) app();
+			else if ([mode isEqual:@"force"]) force_clicks();
 			else if ([mode isEqual:@"behind"]) behind(number);
 			else if ([mode isEqual:@"system"]) system_gestures();
 			else if ([mode isEqual:@"tap"]) taps();

@@ -35,6 +35,10 @@ typedef struct
 	double vx, vy; // of a press: its stage, and how near it is to the next
 } mrdp_gesture;
 
+// What a trackpad sends beside a scroll that has phases: apps follow a swipe
+// between pages by it. The phase is as in mrdp_gesture.
+void mrdp_gesture_post_scroll(CGEventSourceRef source, double dx, double dy, uint8_t phase, CGPoint at, CGEventFlags flags);
+
 void mrdp_gesture_post(CGEventSourceRef source, const mrdp_gesture* g, CGPoint at, CGEventFlags flags);
 
 // The parts, for tools/gestures.

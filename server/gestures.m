@@ -25,6 +25,8 @@ enum
 	FIELD_ZOOM = 113,
 	FIELD_ROTATION = 114,
 	FIELD_SWIPE = 115,
+	FIELD_SCROLL_X = 118,
+	FIELD_SCROLL_Y = 119,
 	FIELD_SWIPE_MOTION = 123,
 	FIELD_SWIPE_PROGRESS = 124,
 	FIELD_SWIPE_VX = 129,
@@ -41,6 +43,7 @@ enum
 enum
 {
 	HID_ROTATION = 5,
+	HID_SCROLL = 6,
 	HID_ZOOM = 8,
 	HID_VELOCITY = 9,
 	HID_PAGE_SWIPE = 16,
@@ -50,6 +53,9 @@ enum
 };
 
 #define BEHAVIOR_DEEP_CLICK 5
+
+// Of mrdp_gesture's phases.
+static const int64_t phases[] = { 0, 1, 2, 4, 8, 128 };
 
 typedef CFTypeRef hid_event;
 
@@ -150,7 +156,6 @@ static hid_event hid_payload(const mrdp_gesture* g, uint32_t type, int64_t phase
 
 CGEventRef mrdp_gesture_event(CGEventSourceRef source, const mrdp_gesture* g, int how)
 {
-	static const int64_t phases[] = { 0, 1, 2, 4, 8, 128 };
 	const uint32_t type = hid_type(g->kind);
 	if (!type || g->phase > 5)
 		return NULL;
@@ -222,4 +227,17 @@ void mrdp_gesture_post(CGEventSourceRef source, const mrdp_gesture* g, CGPoint a
 	post(mrdp_gesture_event(source, g, MRDP_GESTURE_AS_FIELDS | MRDP_GESTURE_AS_HID), at, flags);
 	if (hid_type(g->kind) == HID_DOCK_SWIPE)
 		post(mrdp_gesture_companion(source), at, flags);
+}
+
+void mrdp_gesture_post_scroll(CGEventSourceRef source, double dx, double dy, uint8_t phase, CGPoint at, CGEventFlags flags)
+{
+	CGEventRef e = phase <= 5 ? CGEventCreate(source) : NULL;
+	if (!e)
+		return;
+	CGEventSetType(e, EVENT_GESTURE);
+	CGEventSetIntegerValueField(e, FIELD_HID_TYPE, HID_SCROLL);
+	CGEventSetIntegerValueField(e, FIELD_PHASE, phases[phase]);
+	CGEventSetDoubleValueField(e, FIELD_SCROLL_X, dx);
+	CGEventSetDoubleValueField(e, FIELD_SCROLL_Y, dy);
+	post(e, at, flags);
 }
