@@ -26,6 +26,7 @@ for mode in ${MODES-ways states parts keys latency}; do
 	front "$dir"
 	limit 240 build/inputprobe $mode "$dir"
 	pkill -x target
+	[ $mode = settings ] && pkill -x "System Settings"
 	sleep 1
 done
 screencapture -x "$out/screen.png"

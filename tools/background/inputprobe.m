@@ -1150,6 +1150,106 @@ static void browser(NSString *bundle) {
 	record(t, t.window, 0x0d, 2);
 }
 
+static void collect(id el, NSString *role, int depth, NSMutableArray *into) {
+	if ([ax_get(el, @"AXRole") isEqual:role]) [into addObject:el];
+	if (depth == 0) return;
+	for (id child in ax_get(el, @"AXChildren")) collect(child, role, depth - 1, into);
+}
+
+static CGRect ax_frame(id el) {
+	CGRect f = { { 0 } };
+	id p = ax_get(el, @"AXPosition"), z = ax_get(el, @"AXSize");
+	if (p) AXValueGetValue((__bridge AXValueRef)p, kAXValueTypeCGPoint, &f.origin);
+	if (z) AXValueGetValue((__bridge AXValueRef)z, kAXValueTypeCGSize, &f.size);
+	return f;
+}
+
+// System Settings, whose panes other processes draw.
+static void settings(void) {
+	[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.systempreferences.GeneralSettings"]];
+	sleep(9);
+	App *t = [App new];
+	t.pid = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.systempreferences"].firstObject.processIdentifier;
+	t.window = main_window(t.pid);
+	g_target = t;
+	const CGRect f = frame_of(t.window);
+	printf("System Settings: pid %d window %u %gx%g at %g,%g\n", t.pid, t.window, f.size.width, f.size.height, f.origin.x, f.origin.y);
+	NSMutableArray<App *> *others = [NSMutableArray array];
+	for (NSDictionary *o in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID))) {
+		CGRect r;
+		CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)o[(__bridge NSString *)kCGWindowBounds], &r);
+		const pid_t p = [o[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+		char path[4096] = { 0 };
+		proc_pidpath(p, path, sizeof(path));
+		if (p != t.pid && !strstr(path, ".appex")) continue;
+		printf("  window %s of %d %s, %.0fx%.0f at %.0f,%.0f layer %s, on screen %s\n", [o[(__bridge NSString *)kCGWindowNumber] description].UTF8String, p,
+		       strrchr(path, '/') ?: "", r.size.width, r.size.height, r.origin.x, r.origin.y, [o[(__bridge NSString *)kCGWindowLayer] description].UTF8String,
+		       [o[(__bridge NSString *)kCGWindowIsOnscreen] description].UTF8String);
+		if (p == t.pid) continue;
+		App *own = [App new], *in = [App new];
+		own.pid = in.pid = p;
+		own.window = [o[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+		in.window = t.window;
+		if (others.count < 4 && r.size.height > 200) [others addObjectsFromArray:@[ own, in ]];
+	}
+	id w = ax_window(t, t.window);
+	NSString *(^state)(void) = ^NSString * {
+		NSMutableArray *bars = [NSMutableArray array], *seen = [NSMutableArray array];
+		collect(w, @"AXScrollBar", 9, bars);
+		for (id b in bars) [seen addObject:[NSString stringWithFormat:@"%.3f", [ax_get(b, @"AXValue") doubleValue]]];
+		return [NSString stringWithFormat:@"'%@' scrolled %@", ax_get(w, @"AXTitle"), [seen componentsJoinedByString:@" "]];
+	};
+	printf("to begin: %s\n", state().UTF8String);
+	const CGPoint pane = CGPointMake(f.size.width * 0.6, f.size.height * 0.6), list = CGPointMake(90, f.size.height * 0.6);
+	for (int i = 0; i < 2; i++) {
+		const CGPoint p = i ? list : pane;
+		id el = ax_at(CGPointMake(f.origin.x + p.x, f.origin.y + p.y));
+		pid_t owner = 0;
+		if (el) AXUIElementGetPid((__bridge AXUIElementRef)el, &owner);
+		char path[4096] = { 0 };
+		proc_pidpath(owner, path, sizeof(path));
+		printf("%s: %s of %d %s\n", i ? "the list" : "the pane", [ax_get(el, @"AXRole") description].UTF8String, owner, path);
+	}
+	void (^try)(const char *, void (^)(void)) = ^(const char *what, void (^block)(void)) {
+		rest();
+		NSString *before = state();
+		block();
+		usleep(500000);
+		NSString *after = state();
+		printf("    %s%s\n", after.UTF8String, [before isEqual:after] ? " (NOTHING)" : "");
+		result(what, NO);
+	};
+	for (int active = 0; active < 2; active++) {
+		printf("==== %s\n", active ? "told that it is active and key" : "left inactive");
+		rest();
+		if (active) activate(t);
+		else record(t, t.window, 0x0d, 2);
+		for (NSUInteger way = 0; way <= others.count; way++) {
+			App *to = way ? others[way - 1] : t;
+			printf("-- to %d in window %u\n", to.pid, to.window);
+			try("  scroll as a trackpad", ^{ scroll(to, pane); });
+			try("  scroll as a wheel", ^{ for (int i = 0; i < 6; i++) wheel(to, pane, i & 1 ? 40 : -60, 0, 0), usleep(100000); });
+			try("  move, then scroll", ^{
+				for (int i = 0; i < 6; i++) move(to, CGPointMake(pane.x + 4 * i, pane.y));
+				scroll(to, pane);
+			});
+			if (way == 0) try("  scroll the list", ^{ scroll(to, list); });
+			try("  scroll up", ^{ for (int i = 0; i < 12; i++) wheel(to, pane, 100, 0, 0), usleep(30000); });
+			id about = ax_find(w, @"AXButton", @"About", 12);
+			CGPoint at = CGPointMake(pane.x, 285);
+			if (about) at = CGPointMake(CGRectGetMidX(ax_frame(about)) - f.origin.x, CGRectGetMidY(ax_frame(about)) - f.origin.y);
+			try("  click a row", ^{ press(to, to.window, at, 0, 1); usleep(1500000); });
+			if (![ax_get(w, @"AXTitle") isEqual:@"General"]) {
+				[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.systempreferences.GeneralSettings"]];
+				sleep(3);
+				rest();
+				if (active) activate(t);
+			}
+		}
+	}
+	record(t, t.window, 0x0d, 2);
+}
+
 int main(int argc, char **argv) {
 	@autoreleasepool {
 		if (argc < 3) return 2;
@@ -1171,6 +1271,7 @@ int main(int argc, char **argv) {
 		else if ([mode isEqual:@"switching"]) switching();
 		else if ([mode isEqual:@"raising"]) raising();
 		else if ([mode isEqual:@"panels"]) panels();
+		else if ([mode isEqual:@"settings"]) settings();
 		else if ([mode isEqual:@"latency"]) latency();
 		else if ([mode isEqual:@"browser"]) browser(@(argv[2]));
 	}
