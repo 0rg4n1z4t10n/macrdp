@@ -37,6 +37,7 @@
 #import "auth.h"
 #import "capture.h"
 #import "cursor.h"
+#import "direct.h"
 #import "encoder.h"
 #include "input.h"
 #include "log.h"
@@ -1026,8 +1027,22 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
 		MRDP_INFO("viewer: announced on Bonjour as '%s'", name);
 }
 
+// Remote apps' hovering needs to know about when each window was made.
+static void keep_count(void)
+{
+	static dispatch_source_t timer;
+	timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+	dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC, 2 * NSEC_PER_SEC);
+	dispatch_source_set_event_handler(timer, ^{
+		mrdp_direct_count();
+	});
+	dispatch_resume(timer);
+}
+
 bool mrdp_viewer_listen(const mrdp_config* config, const char* address, long port)
 {
+	if (!config->appsPointer)
+		keep_count();
 	if (port <= 0)
 		return true;
 	SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());

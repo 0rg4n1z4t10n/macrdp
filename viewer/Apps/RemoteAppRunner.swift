@@ -359,6 +359,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     }
 
     func mouse(_ w: RemoteWindow, moved event: NSEvent) { session.move(w.state.id, to: remotePoint(w, event)) }
+    func mouseLeft(_ w: RemoteWindow) { session.leave(w.state.id) }
 
     func mouse(_ w: RemoteWindow, button: Int, down: Bool, _ event: NSEvent) {
         if down { sync(event.modifierFlags) }

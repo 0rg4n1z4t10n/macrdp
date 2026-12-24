@@ -664,15 +664,25 @@ static void regions(void) {
 			spin(0.1);
 		}
 	}
+	NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(300, 100, 200, 100) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+	w.releasedWhenClosed = NO;
+	const char *const steps[] = { "made, not shown", "shown", "resized", "taken out", "shown again" };
+	for (int i = 0; i < 5; i++) {
+		if (i == 1 || i == 4) [w orderFrontRegardless];
+		if (i == 2) [w setFrame:NSMakeRect(300, 100, 300, 200) display:YES];
+		if (i == 3) [w orderOut:nil];
+		spin(0.15);
+		printf("window %ld %s: region %ld\n", (long)w.windowNumber, steps[i], number_member([w valueForKey:@"trackingAreaManager"], "_structuralRegionID"));
+	}
 	// What the window server says of regions of others, and of none.
 	CGError (*clip)(int, uint64_t, int) = sky("SLSStructuralRegionSetClippedByWindow");
 	const long own = number_member([kept.lastObject valueForKey:@"trackingAreaManager"], "_structuralRegionID");
-	printf("clipped by window: own %d", clip(connection, (uint64_t)own, 1));
+	printf("clipped by window: own %d", clip(connection, (uint64_t)own, 0));
 	const uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 	NSMutableDictionary<NSNumber *, NSNumber *> *answers = [NSMutableDictionary dictionary];
 	NSMutableArray *odd = [NSMutableArray array];
 	for (long id = 1; id <= own + 5; id++) {
-		const CGError e = clip(connection, (uint64_t)id, 1);
+		const CGError e = clip(connection, (uint64_t)id, 0);
 		answers[@(e)] = @(answers[@(e)].intValue + 1);
 		if (answers[@(e)].intValue < 40 && id > 5) [odd addObject:[NSString stringWithFormat:@"%ld:%d", id, e]];
 	}

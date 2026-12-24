@@ -129,6 +129,7 @@ the window into one on its screen.
 | 40 | window keyframe | u32 window |
 | 41 | app action | u8 (1 activate, 2 hide, 3 show, 4 quit, 5 step back: another app is in use on the viewer's side, so this one's windows are to look inactive) |
 | 42 | clipboard | what was copied on the viewer's side |
+| 44 | window leave | u32 window: the pointer went out of it |
 
 ### macrdp to viewer
 

@@ -392,6 +392,11 @@ void mrdp_input_release_all(mrdp_input* in)
 	in->modifiers &= kCGEventFlagMaskAlphaShift;
 }
 
+void mrdp_input_forget_buttons(mrdp_input* in)
+{
+	in->buttonsDown = 0;
+}
+
 // ---- The macrdp viewer's input ----
 
 static CGPoint to_point_f(const mrdp_input* in, double x, double y)

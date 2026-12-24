@@ -9,6 +9,7 @@ import QuartzCore
 protocol RemoteWindowEvents: AnyObject {
     func remotePoint(_ window: RemoteWindow, _ event: NSEvent) -> CGPoint
     func mouse(_ window: RemoteWindow, moved event: NSEvent)
+    func mouseLeft(_ window: RemoteWindow)
     func mouse(_ window: RemoteWindow, button: Int, down: Bool, _ event: NSEvent)
     func scroll(_ window: RemoteWindow, _ event: NSEvent)
     func key(_ window: RemoteWindow, _ event: NSEvent, down: Bool)
@@ -105,7 +106,7 @@ final class RemotePictureView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let t = tracking { removeTrackingArea(t) }
-        let t = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeAlways, .inVisibleRect, .cursorUpdate], owner: self, userInfo: nil)
+        let t = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect, .cursorUpdate], owner: self, userInfo: nil)
         addTrackingArea(t)
         tracking = t
     }
@@ -116,6 +117,7 @@ final class RemotePictureView: NSView {
     override func cursorUpdate(with event: NSEvent) { events?.cursor().set() }
 
     override func mouseMoved(with event: NSEvent) { remote.map { events?.mouse($0, moved: event) } }
+    override func mouseExited(with event: NSEvent) { remote.map { events?.mouseLeft($0) } }
     override func mouseDragged(with event: NSEvent) { remote.map { events?.mouse($0, moved: event) } }
     override func rightMouseDragged(with event: NSEvent) { remote.map { events?.mouse($0, moved: event) } }
     override func otherMouseDragged(with event: NSEvent) { remote.map { events?.mouse($0, moved: event) } }
