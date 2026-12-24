@@ -3,7 +3,7 @@
 // are paced as viewer.m paces real ones (60 a second, two on their way, the
 // newest replaces one that waits), and small input messages go the other way.
 //
-//   linkbench serve PORT CERT KEY tcp [Mbit/s] [fps]
+//   linkbench serve PORT CERT KEY tcp|udp [Mbit/s] [fps]
 //   linkbench view HOST PORT SECONDS NAME
 //
 // The viewer's side prints what arrived; macrdp's side what the input took.
@@ -18,6 +18,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -28,7 +29,11 @@
 #include <unistd.h>
 
 #include <openssl/err.h>
+#include <openssl/rand.h>
 #include <openssl/ssl.h>
+
+#include "../../transport/crypto_openssl.h"
+#include "../../transport/dglink.h"
 
 enum
 {
@@ -36,6 +41,8 @@ enum
 	T_ACK = 3,
 	T_INPUT = 4,
 	T_PICTURE = 66,
+	T_OFFER = 71,
+	T_NUMBERED = 72,
 };
 
 static uint64_t now_ns(void)
@@ -118,7 +125,10 @@ typedef struct conn
 	pthread_mutex_t lock;
 	out *head, *tail;
 	size_t at;
-	bool closed;
+	atomic_bool closed;
+	dgcrypto* crypto;
+	dgport* port;
+	_Atomic(dglink*) link;
 	void (*got)(struct conn*, uint8_t type, const uint8_t* p, size_t n);
 	void* user;
 } conn;
@@ -142,6 +152,84 @@ static void conn_send(conn* c, uint8_t type, const void* a, size_t an, const voi
 	pthread_mutex_unlock(&c->lock);
 	const char w = 1;
 	(void)!write(c->wake[1], &w, 1);
+}
+
+// ---- The same messages by UDP ----
+
+enum
+{
+	S_INPUT = 0,
+	S_PICTURES = 1,
+	S_ACKS = 2,
+};
+
+static void link_deliver(void* context, uint32_t stream, uint32_t barrier, uint8_t* m, size_t n)
+{
+	conn* c = context;
+	(void)stream;
+	(void)barrier;
+	c->got(c, m[0], m + 1, n - 1);
+	free(m);
+}
+static void link_tcp(void* context, uint32_t stream, uint32_t number, uint32_t barrier, const uint8_t* m, size_t n)
+{
+	uint8_t head[12];
+	w32(head, stream);
+	w32(head + 4, number);
+	w32(head + 8, barrier);
+	conn_send(context, T_NUMBERED, head, 12, m, n);
+}
+static bool link_seal(void* c, const uint8_t* nonce, const uint8_t* aad, size_t an, const uint8_t* in, size_t n, uint8_t* out)
+{
+	return dgcrypto_seal(((conn*)c)->crypto, nonce, aad, an, in, n, out);
+}
+static bool link_open(void* c, const uint8_t* nonce, const uint8_t* aad, size_t an, const uint8_t* in, size_t n, uint8_t* out)
+{
+	return dgcrypto_open(((conn*)c)->crypto, nonce, aad, an, in, n, out);
+}
+static const dglink_callbacks g_link = { NULL, link_seal, link_open, link_deliver, link_tcp };
+
+static void conn_link(conn* c, dgport* port, uint32_t id, const uint8_t* sendKey, const uint8_t* receiveKey, const struct sockaddr* peer, socklen_t size)
+{
+	c->crypto = dgcrypto_new(sendKey, receiveKey);
+	dglink_callbacks cb = g_link;
+	cb.context = c;
+	c->link = dglink_new(port, id, peer, size, &cb);
+}
+
+static void put(conn* c, uint32_t stream, uint8_t type, const void* a, size_t an, const void* b, size_t bn)
+{
+	if (!c->link)
+	{
+		conn_send(c, type, a, an, b, bn);
+		return;
+	}
+	uint8_t* m = malloc(1 + an + bn);
+	m[0] = type;
+	memcpy(m + 1, a, an);
+	if (bn)
+		memcpy(m + 1 + an, b, bn);
+	dglink_send(c->link, stream, m, 1 + an + bn, false);
+	free(m);
+}
+
+static void offered(conn* c, const uint8_t* p)
+{
+	struct sockaddr_in here = { .sin_family = AF_INET }, there;
+	socklen_t n = sizeof(there);
+	getpeername(c->fd, (struct sockaddr*)&there, &n);
+	c->port = dgport_open((struct sockaddr*)&here, sizeof(here));
+	conn_link(c, c->port, r32(p), p + 4 + DG_KEY_SIZE, p + 4, (struct sockaddr*)&there, n);
+}
+
+static void conn_got(conn* c, uint8_t type, const uint8_t* p, size_t n)
+{
+	if (type == T_OFFER && n == 4 + 2 * DG_KEY_SIZE)
+		offered(c, p);
+	else if (type == T_NUMBERED && n > 12 && c->link)
+		dglink_receive_tcp(c->link, r32(p), r32(p + 4), r32(p + 8), p + 12, n - 12);
+	else
+		c->got(c, type, p, n);
 }
 
 static void conn_run(conn* c, uint64_t until)
@@ -197,7 +285,7 @@ static void conn_run(conn* c, uint64_t until)
 			while (have - used >= 4 && have - used - 4 >= r32(in + used))
 			{
 				const uint32_t len = r32(in + used);
-				c->got(c, in[used + 4], in + used + 5, len - 1);
+				conn_got(c, in[used + 4], in + used + 5, len - 1);
 				used += 4 + len;
 			}
 			if (used)
@@ -283,7 +371,7 @@ static void pump(source* s)
 	w64(head + 4, s->pending);
 	s->pending = 0;
 	s->outstanding++;
-	conn_send(s->c, T_PICTURE, head, 12, s->junk, (size_t)size);
+	put(s->c, S_PICTURES, T_PICTURE, head, 12, s->junk, (size_t)size);
 }
 
 static void source_got(conn* c, uint8_t type, const uint8_t* p, size_t n)
@@ -336,6 +424,9 @@ static int serve(int argc, char** argv)
 	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
 	if (bind(fd, (struct sockaddr*)&a, sizeof(a)) || listen(fd, 4))
 		return perror("linkbench"), 1;
+	dgport* udp = NULL;
+	if (!strcmp(argv[5], "udp") && !(udp = dgport_open((struct sockaddr*)&a, sizeof(a))))
+		return perror("linkbench: UDP"), 1;
 	uint8_t* junk = malloc(JUNK);
 	for (size_t i = 0; i < JUNK; i++)
 		junk[i] = (uint8_t)(i * 2654435761u >> 13);
@@ -351,10 +442,28 @@ static int serve(int argc, char** argv)
 		pthread_mutex_init(&s.lock, NULL);
 		c->user = &s;
 		c->got = source_got;
+		if (udp)
+		{
+			uint8_t offer[4 + 2 * DG_KEY_SIZE];
+			RAND_bytes(offer, sizeof(offer));
+			offer[0] |= 1;
+			conn_link(c, udp, r32(offer), offer + 4, offer + 4 + DG_KEY_SIZE, NULL, 0);
+			conn_send(c, T_OFFER, offer, sizeof(offer), NULL, 0);
+		}
 		pthread_t t;
 		pthread_create(&t, NULL, capture_thread, &s);
 		conn_run(c, 0);
 		pthread_join(t, NULL);
+		if (c->link)
+		{
+			dg_stats u;
+			dglink_stats(c->link, &u);
+			dglink_free(c->link);
+			printf("  UDP: %llu datagrams of %u, %.2f%% lost, %.2f%% sent again; round trip %.1f ms, the network takes %.0f Mbit/s; %llu of %llu messages by TCP\n",
+			       (unsigned long long)u.datagrams, u.datagramSize, 100.0 * (double)u.lost / (double)u.datagrams,
+			       100.0 * (double)u.resent / (double)u.datagrams, u.rttMs, u.rateMbps, (unsigned long long)u.messagesByTcp,
+			       (unsigned long long)u.messages);
+		}
 		printf("  input to macrdp: p50 %.1f ms, p95 %.1f, p99 %.1f, max %.1f (%zu); pictures sent %u, replaced %u, started again %u\n",
 		       pct(&s.input, 0.5), pct(&s.input, 0.95), pct(&s.input, 0.99), pct(&s.input, 1), s.input.n, s.number, s.skipped,
 		       s.resets);
@@ -383,7 +492,7 @@ static void sink_got(conn* c, uint8_t type, const uint8_t* p, size_t n)
 		sample(&s->gap, (double)(now - s->last) / 1e6);
 	s->last = now;
 	s->bytes += (double)n;
-	conn_send(c, T_ACK, p, 4, NULL, 0);
+	put(c, S_ACKS, T_ACK, p, 4, NULL, 0);
 }
 
 static void* input_thread(void* arg)
@@ -394,7 +503,7 @@ static void* input_thread(void* arg)
 		usleep(8000);
 		uint8_t m[8];
 		w64(m, now_ns());
-		conn_send(c, T_INPUT, m, 8, NULL, 0);
+		put(c, S_INPUT, T_INPUT, m, 8, NULL, 0);
 	}
 	return NULL;
 }
@@ -419,6 +528,8 @@ static int view(char** argv)
 	pthread_create(&t, NULL, input_thread, c);
 	conn_run(c, now_ns() + (uint64_t)(seconds * 1e9));
 	pthread_join(t, NULL);
+	dglink_free(c->link);
+	dgport_close(c->port);
 	int stalls = 0;
 	for (size_t i = 0; i < s.gap.n; i++)
 		stalls += s.gap.v[i] > 50;
