@@ -2,6 +2,7 @@
 //
 //   gestureprobe decode    which event fields AppKit reads (nothing is posted)
 //   gestureprobe app       which gestures reach an app's window
+//   gestureprobe lookup    Look Up by its shortcut, again and in a force click
 //   gestureprobe behind    the same while another app is in front
 //   gestureprobe force     what makes a click one that can be pressed harder
 //   gestureprobe system    Spaces, Mission Control, App Expose, Show Desktop, apps
@@ -317,6 +318,76 @@ static void force_clicks(void) {
 		force(with);
 		take(with ? "force click, with the field:" : "force click, without:");
 	}
+}
+
+// ---- Look Up ----
+
+static NSTextView *g_text;
+
+static NSString *extra_windows(void) {
+	NSMutableArray *a = [NSMutableArray array];
+	for (NSDictionary *w in (NSArray *)CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID)))
+		if ([w[(id)kCGWindowOwnerPID] intValue] == getpid() && ![w[(id)kCGWindowName] isEqual:@"gestureprobe"])
+			[a addObject:[NSString stringWithFormat:@"%@x%@", w[(id)kCGWindowBounds][@"Width"], w[(id)kCGWindowBounds][@"Height"]]];
+	return a.count ? [a componentsJoinedByString:@" "] : nil;
+}
+
+static void click_at(CGPoint p, void (^held)(void)) {
+	const CGPoint was = g_at;
+	g_at = p;
+	deliver(CGEventCreateMouseEvent(g_source, kCGEventMouseMoved, p, kCGMouseButtonLeft), kCGHIDEventTap);
+	usleep(50000);
+	for (int down = 1; down >= 0; down--) {
+		CGEventRef e = CGEventCreateMouseEvent(g_source, down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp, p, kCGMouseButtonLeft);
+		CGEventSetIntegerValueField(e, kCGMouseEventClickState, 1);
+		deliver(e, kCGHIDEventTap);
+		if (down && held) held();
+		usleep(30000);
+	}
+	g_at = was;
+}
+
+static void press_keys(CGKeyCode code, CGEventFlags flags) {
+	for (int down = 1; down >= 0; down--) {
+		CGEventRef e = CGEventCreateKeyboardEvent(g_source, code, down);
+		CGEventSetFlags(e, flags);
+		CGEventPost(kCGHIDEventTap, e);
+		CFRelease(e);
+		usleep(10000);
+	}
+}
+
+static void look_up(void) {
+	const CGPoint middle = g_at;
+	const char *names2[] = { "first", "again, another word", "same word", "after a click there", "in a force click", "again" };
+	const int lines[] = { -4, -2, -2, 0, 2, 4 };
+	for (int i = 0; i < 6; i++) {
+		g_at = CGPointMake(middle.x - 200, middle.y + lines[i] * 20);
+		deliver(CGEventCreateMouseEvent(g_source, kCGEventMouseMoved, g_at, kCGMouseButtonLeft), kCGHIDEventTap);
+		usleep(500000);
+		if (i == 3) click_at(g_at, nil);
+		if (i == 4)
+			click_at(g_at, ^{
+				for (int k = 0; k <= 12; k++) {
+					usleep(16000);
+					post(MRDP_GESTURE_PRESSURE, k ? 2 : 1, k / 12.0, k > 6 ? 2 : 1, 0, 1, kCGHIDEventTap);
+				}
+				post(MRDP_GESTURE_PRESSURE, 3, 0, 0, 0, 1, kCGHIDEventTap);
+			});
+		press_keys(2, kCGEventFlagMaskControl | kCGEventFlagMaskCommand);
+		int ms = 0;
+		NSString *w = nil;
+		for (; ms < 5000 && !(w = extra_windows()); ms += 100) usleep(100000);
+		printf("look up, %s: %s after %d ms\n", names2[i], (w ?: @"NOTHING").UTF8String, ms);
+		usleep(1000000);
+		press_keys(53, 0);
+		usleep(1000000);
+		const bool escaped = !extra_windows();
+		if (!escaped) click_at(CGPointMake(middle.x + 250, middle.y + 170), nil);
+		usleep(1000000);
+		printf("  closed by Escape %d, now %s\n", escaped, (extra_windows() ?: @"closed").UTF8String);
+	}
+	run(@"/bin/sh", @[ @"-c", @"pgrep -fl -i lookup; ls -t ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports | head -12" ]);
 }
 
 // ---- The Dock ----
@@ -747,10 +818,19 @@ int main(int argc, char **argv) {
 		       CGPreflightListenEventAccess(), NSEvent.isSwipeTrackingFromScrollEventsEnabled);
 		if ([mode isEqual:@"force"]) find_force();
 		const int number = (int)window().windowNumber;
+		if ([mode isEqual:@"lookup"]) {
+			NSWindow *w = NSApp.windows.firstObject;
+			g_text = [[NSTextView alloc] initWithFrame:w.contentView.bounds];
+			g_text.font = [NSFont systemFontOfSize:16];
+			g_text.string = [@"" stringByPaddingToLength:1900 withString:@"elephant mountain umbrella " startingAtIndex:0];
+			w.contentView = g_text;
+			[w makeFirstResponder:g_text];
+		}
 		[NSThread detachNewThreadWithBlock:^{
 			sleep(2);
 			if ([mode isEqual:@"app"]) app();
 			else if ([mode isEqual:@"force"]) force_clicks();
+			else if ([mode isEqual:@"lookup"]) look_up();
 			else if ([mode isEqual:@"behind"]) behind(number);
 			else if ([mode isEqual:@"system"]) system_gestures();
 			else if ([mode isEqual:@"tap"]) taps();

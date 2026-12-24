@@ -43,6 +43,9 @@ jobs:
       - name: Force clicks
         if: ${{ !cancelled() }}
         run: perl -e 'alarm 40; exec @ARGV' build/gestureprobe force
+      - name: Look Up
+        if: ${{ !cancelled() }}
+        run: perl -e 'alarm 100; exec @ARGV' build/gestureprobe lookup
       - name: In a window behind
         if: ${{ !cancelled() }}
         run: perl -e 'alarm 60; exec @ARGV' build/gestureprobe behind
