@@ -1251,23 +1251,47 @@ static void settings(void) {
 		if (active) activate(t);
 		told = NO;
 	};
-	for (int active = 1; active >= 0; active--) {
-		printf("==== %s\n", active ? "told that it is active and key" : "left inactive");
+	NSString *(^shown)(void) = ^NSString * {
+		NSMutableArray *names = [NSMutableArray array];
+		__block void (^walk)(id, int);
+		void (^step)(id, int) = ^(id el, int depth) {
+			for (NSString *a in @[ @"AXTitle", @"AXDescription", @"AXValue", @"AXIdentifier" ]) {
+				id v = ax_get(el, a);
+				if ([v isKindOfClass:NSString.class] && [v length] && ax_frame(el).origin.x > f.origin.x + 200)
+					[names addObject:[NSString stringWithFormat:@"%@ %@", [[ax_get(el, @"AXRole") description] substringFromIndex:2], v]];
+			}
+			if (depth > 0)
+				for (id child in ax_get(el, @"AXChildren")) walk(child, depth - 1);
+		};
+		walk = step;
+		walk(w, 14);
+		walk = nil;
+		return [[names componentsJoinedByString:@"; "] substringToIndex:MIN((NSUInteger)500, [names componentsJoinedByString:@"; "].length)];
+	};
+	const char *const kinds[] = { "a click", "two clicks", "a click after telling the pane that it is active", "a click after telling it that it is key",
+		"a move, then a click", "a click by the pointer" };
+	for (int kind = 0; kind < 6; kind++) {
 		record(t, t.window, 0x0d, 2);
-		again(active);
+		again(YES);
 		App *d = drawer();
 		if (!d) break;
-		const CGPoint in = CGPointMake(250, 380);
-		try("  scroll as a trackpad", ^{ scroll(d, in); });
-		try("  scroll as a wheel", ^{ for (int i = 0; i < 6; i++) wheel(d, in, i & 1 ? 40 : -60, 0, 0), usleep(100000); });
-		try("  scroll up", ^{ for (int i = 0; i < 12; i++) wheel(d, in, 100, 0, 0), usleep(30000); });
-		try("  move over rows", ^{ for (int i = 0; i < 6; i++) move(d, CGPointMake(in.x, in.y + 10 * i)); });
-		again(active);
-		d = drawer();
-		try("  click a row", ^{ press(d, d.window, row(d, @"About"), 0, 1); usleep(1500000); });
-		again(active);
-		d = drawer();
-		try("  click a row, the time real", ^{ g_real = YES; press(d, d.window, row(d, @"About"), 0, 1); g_real = NO; usleep(1500000); });
+		const CGPoint at = CGPointMake(213, 250);
+		NSString *before = shown();
+		if (kind == 0) printf("  the pane: %s\n", before.UTF8String);
+		if (kind == 2) record(d, d.window, 0x0d, 1);
+		if (kind == 2 || kind == 3) record(d, d.window, 1, 0), record(d, d.window, 2, 0);
+		if (kind == 4) for (int i = 0; i < 6; i++) move(d, CGPointMake(at.x - 20 + 4 * i, at.y));
+		usleep(100000);
+		if (kind == 5) {
+			[[NSRunningApplication runningApplicationWithProcessIdentifier:t.pid] activateWithOptions:NSApplicationActivateAllWindows];
+			usleep(700000);
+			hid(^{ press(d, d.window, at, 0, 1); });
+		} else press(d, d.window, at, 0, 1);
+		if (kind == 1) usleep(900000), press(d, d.window, at, 0, 1);
+		usleep(2000000);
+		NSString *after = shown();
+		printf("%s on a row: %s\n", kinds[kind], [before isEqual:after] ? "NOTHING" : after.UTF8String);
+		result("  and", NO);
 	}
 	[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings"]];
 	sleep(8);
