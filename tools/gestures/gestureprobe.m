@@ -7,8 +7,8 @@
 //   gestureprobe system    Spaces, Mission Control, App Expose, Show Desktop, apps
 //   gestureprobe tap       can a program take a gesture before the Dock does
 //   gestureprobe trackpad  does a virtual Magic Trackpad get Apple's driver
-//   gestureprobe send magnify|rotate|smart|swipe|sideways|vertical AMOUNT X Y
-//                          one gesture, as a trackpad's
+//   gestureprobe send magnify|rotate|smart|swipe|sideways|vertical AMOUNT X Y [PID]
+//                          one gesture, as a trackpad's, with PID's app in front
 //   gestureprobe viewer PID LOG
 //                          which Mac gets the swipes made over macrdp Viewer
 //                          (LOG: what macrdp's side said, on this same Mac)
@@ -619,8 +619,24 @@ static NSUInteger said(NSString *path, NSString *what) {
 	return [s componentsSeparatedByString:what].count - 1;
 }
 
-// What macrdp's side posts here is taken again by the viewer, round and round:
-// each case ends with a new viewer.
+// Gestures go to the app in front; this one is, if not for long.
+static void to_front(pid_t pid) {
+	OSStatus (*front)(ProcessSerialNumber *) = dlsym(RTLD_DEFAULT, "GetFrontProcess");
+	OSStatus (*pidOf)(const ProcessSerialNumber *, pid_t *) = dlsym(RTLD_DEFAULT, "GetProcessPID");
+	id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+	const AXError set = AXUIElementSetAttributeValue((__bridge AXUIElementRef)app, kAXFrontmostAttribute, kCFBooleanTrue);
+	ProcessSerialNumber psn;
+	pid_t now = 0;
+	int i = 0;
+	for (; i < 1000 && front && pidOf && now != pid; i++) {
+		if (front(&psn) == noErr) pidOf(&psn, &now);
+		usleep(500);
+	}
+	usleep(5000);
+	printf("      asked %d to the front: %d, after %d looks %d is\n", pid, set, i, now);
+}
+
+// What macrdp's side posts here is taken again by the viewer, round and round.
 static int viewer(int argc, char **argv) {
 	if (argc < 4) return 2;
 	const pid_t pid = atoi(argv[2]);
@@ -642,7 +658,8 @@ static int viewer(int argc, char **argv) {
 	sleep(3);
 	id w = ((NSArray *)ax((__bridge AXUIElementRef)app, @"AXWindows")).firstObject;
 	if (!w) return 1;
-	AXUIElementSetAttributeValue((__bridge AXUIElementRef)app, kAXFrontmostAttribute, kCFBooleanTrue);
+	to_front(pid);
+	sleep(1);
 	int rc = 0;
 	for (int full = 0; full < 2; full++) {
 		if (full) {
@@ -668,6 +685,7 @@ static int viewer(int argc, char **argv) {
 		const bool sent = said(log, @"gesture 17, phase 1") > swipes;
 		id d = CFBridgingRelease(dock());
 		const bool here = find(d, @"mc", 1) != nil;
+		if (!pinched) printf("  in front: %s; the window at %.0f,%.0f, %.0f by %.0f\n", state().UTF8String, p.x, p.y, s.width, s.height);
 		printf("%s  %s: a pinch %s the remote Mac, a swipe up %s it and Mission Control %s here\n",
 		       pinched && sent == (full == 1) && here == (full == 0) ? "ok  " : "FAIL", full ? "in full screen" : "in a window",
 		       pinched ? "reaches" : "doesn't reach", sent ? "reaches" : "doesn't reach", here ? "opens" : "doesn't open");
@@ -688,6 +706,7 @@ static int send_one(int argc, char **argv) {
 	// Not a warp: macOS drops input for a quarter of a second after one.
 	deliver(CGEventCreateMouseEvent(g_source, kCGEventMouseMoved, g_at, kCGMouseButtonLeft), kCGHIDEventTap);
 	usleep(100000);
+	if (argc > 6) to_front(atoi(argv[6]));
 	const NSUInteger kind = [@[ @"", @"magnify", @"rotate", @"smart", @"swipe" ] indexOfObject:what];
 	if ([what isEqual:@"sideways"] || [what isEqual:@"vertical"]) {
 		swipe([what isEqual:@"sideways"] ? MRDP_GESTURE_DOCK_SIDEWAYS : MRDP_GESTURE_DOCK_VERTICAL, amount,

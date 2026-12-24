@@ -40,10 +40,12 @@ if [ -x "$gui" ]; then
 	build/viewerhost 3403 "$out/cert.pem" "$out/key.pem" > "$out/viewer.log" 2>&1 &
 	pid=$!
 	sleep 1
-	open "dist/macrdp Viewer.app"
+	# Not with open: this way it has the Accessibility that this script has.
+	"$gui" > "$out/gui.log" 2>&1 &
+	viewer=$!
 	sleep 3
-	perl -e 'alarm 80; exec @ARGV' build/gestureprobe viewer "$(pgrep -x macrdp-viewer)" "$out/viewer.log" || rc=1
-	pkill -x macrdp-viewer
+	perl -e 'alarm 80; exec @ARGV' build/gestureprobe viewer $viewer "$out/viewer.log" || rc=1
+	kill $viewer
 fi
 kill $pid $web
 echo "---- server log ----"
