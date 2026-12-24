@@ -15,6 +15,7 @@
 #include <freerdp/input.h>
 #endif
 
+#import "direct.h"
 #include "input.h"
 #include "log.h"
 
@@ -50,6 +51,10 @@ struct mrdp_input
 	CGPoint lastPoint;
 	bool keysDown[256];
 	CGEventSourceRef source;
+	pid_t aimedAt; // the app whose window events go to, or 0: the pointer
+	uint32_t aimWindow;
+	CGPoint aimOrigin;
+	int64_t pressNumber;
 };
 
 static uint64_t now_ms(void)
@@ -80,11 +85,25 @@ static CGEventFlags modifier_flag(CGKeyCode keycode)
 	}
 }
 
-static void post(CGEventRef event)
+static void post_key(mrdp_input* in, CGEventRef event)
 {
-	if (!event)
-		return;
-	CGEventPost(kCGHIDEventTap, event);
+	if (in->aimedAt)
+		mrdp_direct_post_key(event, in->aimedAt);
+	else
+		CGEventPost(kCGHIDEventTap, event);
+	CFRelease(event);
+}
+
+static void post_mouse(mrdp_input* in, CGEventRef event)
+{
+	if (in->aimedAt)
+	{
+		const CGPoint at = CGEventGetLocation(event);
+		mrdp_direct_post_mouse(event, in->aimedAt, in->aimWindow,
+		                       CGPointMake(at.x - in->aimOrigin.x, at.y - in->aimOrigin.y));
+	}
+	else
+		CGEventPost(kCGHIDEventTap, event);
 	CFRelease(event);
 }
 
@@ -119,6 +138,13 @@ void mrdp_input_set_geometry(mrdp_input* in, CGRect bounds, uint32_t width, uint
 	in->bounds = bounds;
 	in->width = width ? width : 1;
 	in->height = height ? height : 1;
+}
+
+void mrdp_input_aim(mrdp_input* in, pid_t pid, uint32_t window, CGPoint origin)
+{
+	in->aimedAt = pid;
+	in->aimWindow = window;
+	in->aimOrigin = origin;
 }
 
 #ifndef MRDP_NO_RDP
@@ -164,7 +190,7 @@ static void key_event(mrdp_input* in, CGKeyCode keycode, bool down)
 		in->keysDown[keycode] = down;
 
 	CGEventSetFlags(event, in->modifiers);
-	post(event);
+	post_key(in, event);
 }
 
 #ifndef MRDP_NO_RDP
@@ -198,7 +224,7 @@ void mrdp_input_unicode(mrdp_input* in, uint16_t flags, uint16_t code)
 		return;
 	const UniChar character = code;
 	CGEventKeyboardSetUnicodeString(event, 1, &character);
-	post(event);
+	post_key(in, event);
 }
 
 static CGPoint to_point(const mrdp_input* in, uint16_t x, uint16_t y)
@@ -227,9 +253,11 @@ static void mouse_event(mrdp_input* in, CGEventType type, CGPoint point, CGMouse
 		CGEventSetIntegerValueField(event, kCGMouseEventDeltaY,
 		                            (int64_t)lround(point.y - in->lastPoint.y));
 	}
+	if (in->aimedAt && type != kCGEventMouseMoved)
+		CGEventSetIntegerValueField(event, kCGMouseEventNumber, in->pressNumber);
 	in->lastPoint = point;
 	CGEventSetFlags(event, in->modifiers);
-	post(event);
+	post_mouse(in, event);
 }
 
 static void mouse_move(mrdp_input* in, CGPoint point)
@@ -276,6 +304,7 @@ static void mouse_button(mrdp_input* in, CGMouseButton button, bool down, CGPoin
 		in->lastClickButton = button;
 		in->lastClickPoint = point;
 		in->buttonsDown |= (1u << button);
+		in->pressNumber++;
 	}
 	else
 		in->buttonsDown &= ~(1u << button);
@@ -309,7 +338,7 @@ static void mouse_wheel(mrdp_input* in, uint16_t flags, bool horizontal)
 	if (!event)
 		return;
 	CGEventSetFlags(event, in->modifiers);
-	post(event);
+	post_mouse(in, event);
 }
 
 void mrdp_input_mouse(mrdp_input* in, uint16_t flags, uint16_t x, uint16_t y)
@@ -369,8 +398,11 @@ static CGPoint to_point_f(const mrdp_input* in, double x, double y)
 {
 	const CGFloat sx = in->bounds.size.width / (CGFloat)in->width;
 	const CGFloat sy = in->bounds.size.height / (CGFloat)in->height;
-	x = fmin(fmax(x, 0), (double)in->width - 0.01);
-	y = fmin(fmax(y, 0), (double)in->height - 0.01);
+	if (!in->aimedAt) // a window can reach past the screens
+	{
+		x = fmin(fmax(x, 0), (double)in->width - 0.01);
+		y = fmin(fmax(y, 0), (double)in->height - 0.01);
+	}
 	return CGPointMake(in->bounds.origin.x + (CGFloat)x * sx, in->bounds.origin.y + (CGFloat)y * sy);
 }
 
@@ -432,9 +464,9 @@ static void scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int m
 	CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis1, dy / 10.0);
 	CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis2, dx / 10.0);
 	CGEventSetFlags(event, in->modifiers);
-	if (at)
-		CGEventSetLocation(event, *at);
-	post(event);
+	if (at || in->aimedAt)
+		CGEventSetLocation(event, at ? *at : in->lastPoint);
+	post_mouse(in, event);
 }
 
 void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int momentum)
@@ -472,7 +504,7 @@ void mrdp_input_text(mrdp_input* in, const uint16_t* utf16, size_t count)
 			if (!event)
 				return;
 			CGEventKeyboardSetUnicodeString(event, (UniCharCount)n, (const UniChar*)utf16);
-			post(event);
+			post_key(in, event);
 		}
 		utf16 += n;
 		count -= n;

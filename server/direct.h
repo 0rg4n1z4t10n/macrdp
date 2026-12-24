@@ -1,0 +1,24 @@
+// macrdp: events to one app's window, past the pointer and the app in front.
+//
+// The window server hands an event posted this way to the app as it is, so the
+// Mac's pointer, its front app and the order of its windows stay as they are.
+// The app takes it as the user's as long as it believes it is active, which it
+// can be told on its own.
+#pragma once
+
+#include <CoreGraphics/CoreGraphics.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+// Whether this macOS has what it takes.
+bool mrdp_direct_available(void);
+
+// local: where in the window a mouse event is, in points from its top left.
+void mrdp_direct_post_mouse(CGEventRef event, pid_t pid, uint32_t window, CGPoint local);
+void mrdp_direct_post_key(CGEventRef event, pid_t pid);
+
+// Tells the app, and only the app, that it is active or no longer is.
+void mrdp_direct_set_active(pid_t pid, uint32_t window, bool active);
+// The same of its key window, as when the window server makes one key.
+void mrdp_direct_make_key(pid_t pid, uint32_t window);

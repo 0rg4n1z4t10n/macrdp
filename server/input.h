@@ -4,6 +4,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 typedef struct mrdp_input mrdp_input;
 
@@ -12,6 +13,10 @@ typedef struct mrdp_input mrdp_input;
 mrdp_input* mrdp_input_new(CGRect bounds, uint32_t width, uint32_t height);
 void mrdp_input_free(mrdp_input* in);
 void mrdp_input_set_geometry(mrdp_input* in, CGRect bounds, uint32_t width, uint32_t height);
+
+// From here on events go to one window of one app (direct.h), without the
+// pointer. origin: its top left, in global points. pid 0: to the pointer again.
+void mrdp_input_aim(mrdp_input* in, pid_t pid, uint32_t window, CGPoint origin);
 
 bool mrdp_input_has_access(void);
 

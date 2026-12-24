@@ -12,6 +12,7 @@
 
 #import "appaudio.h"
 #import "cursor.h"
+#import "direct.h"
 #include "encoder.h"
 #include "input.h"
 #include "log.h"
@@ -304,6 +305,13 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	uint32_t _stuck;
 	uint64_t _stuckNs;
 
+	// Events go straight to the app's windows; this Mac's pointer, its front
+	// app and the order of its windows are left alone (direct.h).
+	BOOL _direct;
+	BOOL _told;         // the app was told that it is active
+	uint32_t _toldKey;  // and that this window is key
+	atomic_bool _active; // it says that it is
+
 	dispatch_queue_t _sizeQueue; // apps can take long to resize
 	NSMutableDictionary<NSNumber*, NSValue*>* _wanted;
 
@@ -338,6 +346,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	_viewerScale = 2;
 	const CGRect all = desktop();
 	_input = mrdp_input_new(all, (uint32_t)all.size.width, (uint32_t)all.size.height);
+	_direct = options.direct && mrdp_direct_available();
 	return self;
 }
 
@@ -371,7 +380,10 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 			const uint32_t n = get32(r);
 			dispatch_async(_inputQueue, ^{
 				[self keep];
-				[self focus:n];
+				if (self->_direct)
+					[self wake:n];
+				else
+					[self focus:n];
 			});
 			return YES;
 		}
@@ -435,7 +447,8 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 					CGPoint p;
 					if ([self point:&p in:n x:x y:y])
 					{
-						[self uncover:n at:p];
+						if (!self->_direct)
+							[self uncover:n at:p];
 						mrdp_input_move_to(self->_input, p.x, p.y);
 						mrdp_input_scroll_pixels_there(self->_input, dx, dy, phase, momentum);
 						[self giveBackSoon];
@@ -451,6 +464,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 				dispatch_async(_inputQueue, ^{
 					if (down)
 						[self hold];
+					[self aimAt:self->_toldKey];
 					mrdp_input_mac_key(self->_input, key, down != 0);
 				});
 			return YES;
@@ -464,6 +478,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 			if (n)
 				dispatch_async(_inputQueue, ^{
 					[self hold];
+					[self aimAt:self->_toldKey];
 					unichar* u = malloc(n * sizeof(unichar));
 					[s getCharacters:u range:NSMakeRange(0, n)];
 					mrdp_input_text(self->_input, u, n);
@@ -493,7 +508,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 			dispatch_async(_queue, ^{
 				NSRunningApplication* app = self->_running;
 				dispatch_async(dispatch_get_main_queue(), ^{
-					if (action == 1)
+					if (action == 1 && !self->_direct)
 						[app activateWithOptions:0];
 					else if (action == 2)
 						[app hide];
@@ -551,7 +566,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 				return;
 			}
 			NSWorkspaceOpenConfiguration* c = [NSWorkspaceOpenConfiguration configuration];
-			c.activates = YES;
+			c.activates = !self->_direct;
 			c.addsToRecentItems = NO;
 			[ws openApplicationAtURL:url
 			           configuration:c
@@ -834,6 +849,8 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 		[self findElements];
 	}
 
+	if (_direct)
+		atomic_store(&_active, ax_flag((__bridge AXUIElementRef)_app, kAXFrontmostAttribute));
 	id focused = ax_value((__bridge AXUIElementRef)_app, kAXFocusedWindowAttribute);
 	const uint32_t front = focused ? ax_window_number((__bridge AXUIElementRef)focused) : 0;
 
@@ -1128,7 +1145,37 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 	mrdp_input_set_geometry(_input, all, (uint32_t)all.size.width, (uint32_t)all.size.height);
 	const CGRect f = NSRectToCGRect(v.rectValue);
 	*out = CGPointMake(f.origin.x + x - all.origin.x, f.origin.y + y - all.origin.y);
+	if (_direct)
+		mrdp_input_aim(_input, _pid, number, f.origin);
 	return YES;
+}
+
+// For keys: which window matters only to the app.
+- (void)aimAt:(uint32_t)number
+{
+	if (_direct)
+		mrdp_input_aim(_input, _pid, number, CGPointZero);
+}
+
+// The app believes that it is active and this window key, whatever is in front
+// at that Mac.
+- (void)wake:(uint32_t)number
+{
+	if (_pid <= 0 || ![self elementOf:number])
+		return;
+	pid_t front = 0;
+	const BOOL inFront = front_process(&front) && front == _pid;
+	if (!inFront && (!_told || !atomic_load(&_active)))
+	{
+		mrdp_direct_set_active(_pid, number, true);
+		_told = YES;
+		_toldKey = 0;
+		atomic_store(&_active, true);
+	}
+	if (_toldKey == number)
+		return;
+	mrdp_direct_make_key(_pid, number);
+	_toldKey = number;
 }
 
 - (id)elementOf:(uint32_t)number
@@ -1357,6 +1404,14 @@ static BOOL front_process(pid_t* out)
 // Keys go to whichever app is in front: this one, before a key of its own.
 - (void)hold
 {
+	if (_direct)
+	{
+		os_unfair_lock_lock(&_frameLock);
+		const uint32_t window = _key;
+		os_unfair_lock_unlock(&_frameLock);
+		[self wake:_toldKey && [self elementOf:_toldKey] ? _toldKey : window];
+		return;
+	}
 	if (atomic_load(&_lentTo))
 		[self giveBack];
 	pid_t pid = 0;
@@ -1373,6 +1428,14 @@ static BOOL front_process(pid_t* out)
 // windows, takes the app's place here, so that its windows look inactive.
 - (void)stepBack
 {
+	if (_direct)
+	{
+		if (_told)
+			mrdp_direct_set_active(_pid, _toldKey, false);
+		_told = NO;
+		_toldKey = 0;
+		return;
+	}
 	pid_t pid = 0;
 	if (!front_process(&pid) || pid != _pid)
 		return;
@@ -1392,7 +1455,7 @@ static BOOL front_process(pid_t* out)
 	if (_swallow || ![self point:&p in:number x:x y:y])
 		return;
 	// Over a covered window it would be a move over what covers it.
-	if (!_buttonDown && ![self attached:number] && [self covered:number at:p])
+	if (!_direct && !_buttonDown && ![self attached:number] && [self covered:number at:p])
 		return;
 	mrdp_input_move_to(_input, p.x, p.y);
 }
@@ -1467,7 +1530,12 @@ static BOOL front_process(pid_t* out)
 		return;
 	}
 	[self keep];
-	if (![self attached:number] && [self soonCovered:number at:p])
+	if (_direct)
+	{
+		if (![self attached:number])
+			[self wake:number];
+	}
+	else if (![self attached:number] && [self soonCovered:number at:p])
 	{
 		[self focus:number];
 		if (![self wait:200 forUncovered:number at:p])
@@ -1528,7 +1596,10 @@ static BOOL front_process(pid_t* out)
 			break;
 		case ACTION_RESTORE:
 			AXUIElementSetAttributeValue(el, kAXMinimizedAttribute, kCFBooleanFalse);
-			[self focus:number];
+			if (_direct)
+				[self wake:number];
+			else
+				[self focus:number];
 			break;
 		case ACTION_FULL_SCREEN:
 			AXUIElementSetAttributeValue(el, CFSTR("AXFullScreen"), kCFBooleanTrue);
@@ -1729,6 +1800,8 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 		self->_sound = nil;
 	});
 	dispatch_sync(_inputQueue, ^{
+		if (self->_direct)
+			[self stepBack];
 		if (self->_input)
 			mrdp_input_free(self->_input);
 		self->_input = NULL;

@@ -40,6 +40,7 @@ else
 	build/viewerhost 3402 "$out/cert.pem" "$out/key.pem" "$@" > "$out/server.log" 2>&1 &
 fi
 pid=$!
+case " $* " in *" apps-input=pointer "*) export APPS_INPUT=pointer ;; esac
 sleep 3
 rc=0
 [ -x build/macrdp ] || export SOUND=1

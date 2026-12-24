@@ -252,6 +252,36 @@ func badges() -> Int {
     }.count
 }
 
+// MARK: The Mac there is left alone
+
+/// macrdp there works apps with that Mac's own pointer (its setting apps-input).
+let byPointer = ProcessInfo.processInfo.environment["APPS_INPUT"] == "pointer"
+
+struct MacState: Equatable {
+    var pointer = CGEvent(source: nil)?.location ?? .zero
+    var front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "nothing"
+    var others: [Int] = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+        .filter { $0[kCGWindowLayer as String] as? Int == 0 }.compactMap { $0[kCGWindowNumber as String] as? Int }
+}
+
+var before = MacState()
+
+/// Since the last time: its pointer, front app and the order of its windows.
+func undisturbed(_ what: String) {
+    pump(0.1)
+    if !byPointer { check(NSApp.isActive && theirs.isKeyWindow && theirText.stringValue.isEmpty, "\(what) took no key from the app in front there") }
+    let now = MacState()
+    if !byPointer {
+        let kept = before.others.filter(now.others.contains), order = now.others.filter(before.others.contains)
+        check(now.pointer == before.pointer && now.front == before.front && kept == order,
+              "\(what) left that Mac's pointer, front app and window order alone"
+                  + (now.pointer == before.pointer ? "" : ": the pointer went from \(before.pointer) to \(now.pointer)")
+                  + (now.front == before.front ? "" : ": \(now.front) is in front, not \(before.front)")
+                  + (kept == order ? "" : ": the order is \(order), not \(kept)"))
+    }
+    before = now
+}
+
 func newWindow(attached: Bool, after known: Set<UInt32>, within: Double = 3) -> Seen? {
     var found: Seen?
     wait(within) {
@@ -447,6 +477,21 @@ check(alpha(first, 0, 0) == 0 && alpha(first, first.width / 2, first.height / 2)
       "its corner is clear (\(alpha(first, 0, 0))) and its middle is not (\(alpha(first, first.width / 2, first.height / 2)))")
 printImage("window", first)
 lock.lock(); measured[one] = 1; lock.unlock()
+
+// Somebody at that Mac is using another app, over the lower right of this one.
+let theirs = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
+theirs.title = "Theirs"
+theirs.isReleasedWhenClosed = false
+let theirText = NSTextField(frame: NSRect(x: 20, y: 40, width: 260, height: 24))
+theirs.contentView?.addSubview(theirText)
+if !byPointer {
+    theirs.setFrameTopLeftPoint(NSPoint(x: first.state.frame.maxX - 60, y: NSScreen.screens[0].frame.maxY - first.state.frame.maxY + 50))
+    theirs.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+    theirs.makeFirstResponder(theirText)
+    check(wait(3) { NSApp.isActive && theirs.isKeyWindow }, "another app is in front there")
+    CGWarpMouseCursorPosition(CGPoint(x: theirs.frame.midX, y: NSScreen.screens[0].frame.maxY - theirs.frame.midY))
+}
 measure("one window", [one])
 
 let cover = NSWindow(contentRect: NSScreen.main!.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -466,10 +511,14 @@ check(padColour.2 > 230 && padColour.0 < 235, "the picture is the window's, not 
 // MARK: Input
 
 mark()
+session.focus(one)
+pump(0.3)
+before = MacState()
 session.button(0, down: true, one, at: pad1)
 session.button(0, down: false, one, at: pad1)
 expect("down w1 pad 170,60 clicks 1", "a click reaches the covered window, where it was made")
 expect("up w1 pad 170,60", "and its release")
+undisturbed("a click in a covered window")
 cover.orderOut(nil)
 pump(0.3)
 mark()
@@ -496,6 +545,12 @@ session.button(0, down: true, one, at: field); session.button(0, down: false, on
 pump(0.2)
 for c: UInt16 in [0x04, 0x22] { session.key(c, down: true); session.key(c, down: false) }
 expect("text w1 'hi'", "typing in a field")
+undisturbed("all that")
+mark()
+session.move(one, to: CGPoint(x: pad1.x - 20, y: pad1.y))
+session.move(one, to: pad1)
+expect("move w1 pad 170,60", "hovering")
+undisturbed("hovering")
 
 drags = []
 mark()
@@ -611,6 +666,8 @@ if let t = openAttached("a tooltip", { session.move(one, to: tip) }) {
     wait(3) { gone.contains(t.state.id) }
 }
 
+undisturbed("menus, a popover, a sheet and a tooltip")
+
 // MARK: The menu bar
 
 var bar: [[String: Any]] = []
@@ -634,6 +691,7 @@ mark()
 session.key(0x37, down: true); session.key(0x11, down: true); session.key(0x11, down: false); session.key(0x37, down: false)
 expect("menu 'Toggle Me' on", "a Command shortcut")
 
+undisturbed("the menu bar")
 mark()
 session.act(.stepBack)
 expect("resigned-key w1", "its window looks inactive while another app is used here")
