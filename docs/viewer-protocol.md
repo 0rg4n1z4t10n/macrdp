@@ -127,7 +127,7 @@ the window into one on its screen.
 | 38 | window button | u32 window, u8 button, u8 down, f32 x, f32 y |
 | 39 | window scroll | u32 window, f32 x, f32 y, then as scroll |
 | 40 | window keyframe | u32 window |
-| 41 | app action | u8 (1 activate, 2 hide, 3 show, 4 quit) |
+| 41 | app action | u8 (1 activate, 2 hide, 3 show, 4 quit, 5 step back: another app is in use on the viewer's side, so this one's windows are to look inactive) |
 | 42 | clipboard | what was copied on the viewer's side |
 
 ### macrdp to viewer

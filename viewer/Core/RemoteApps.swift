@@ -80,6 +80,8 @@ public enum RemoteWindowAction: UInt8, Sendable {
 
 public enum RemoteAppAction: UInt8, Sendable {
     case activate = 1, hide, unhide, quit
+    /// Another app is in use here: its windows are to look inactive.
+    case stepBack
 }
 
 /// One decoded picture of a window. The window is the top left part of the image.

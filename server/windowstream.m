@@ -80,6 +80,26 @@ static int canvas_side(int pixels)
 	return MIN(n, CANVAS_MAX);
 }
 
+// A canvas for a window of w x h, the one there is if it will do: a new one
+// means a new encoder, which would show while a window is being resized.
+static void choose_canvas(int w, int h, int* cw, int* ch)
+{
+	const int nw = canvas_side(w), nh = canvas_side(h);
+	if (*cw <= 0 || *ch <= 0)
+	{
+		*cw = nw;
+		*ch = nh;
+		return;
+	}
+	const BOOL fits = w <= *cw && h <= *ch;
+	if (fits && (double)*cw * *ch <= 2.5 * nw * nh)
+		return;
+	const int wide = w > *cw ? canvas_side(w + w / 6) : fits ? nw : *cw;
+	const int high = h > *ch ? canvas_side(h + h / 6) : fits ? nh : *ch;
+	*cw = wide;
+	*ch = high;
+}
+
 // What one captured picture needs besides its encoded pixels.
 @interface MRDPWindowShot : NSObject
 @property(nonatomic) int width; // the window's part of the canvas, pixels
@@ -188,7 +208,9 @@ static int canvas_side(int pixels)
 		self->_width = w;
 		self->_height = h;
 		self->_scale = scale;
-		const size_t sw = (size_t)canvas_side(w), sh = (size_t)canvas_side(h);
+		int cw = (int)self->_streamWidth, ch = (int)self->_streamHeight;
+		choose_canvas(w, h, &cw, &ch);
+		const size_t sw = (size_t)cw, sh = (size_t)ch;
 		if (sw == self->_streamWidth && sh == self->_streamHeight)
 			return;
 		self->_streamWidth = sw;
@@ -374,7 +396,8 @@ static int canvas_side(int pixels)
 // Queue. A picture the encoder takes, with room for a window of this size.
 - (CVPixelBufferRef)canvasForWidth:(int)w height:(int)h CF_RETURNS_RETAINED
 {
-	const int cw = canvas_side(w), ch = canvas_side(h);
+	int cw = _pool ? _poolWidth : 0, ch = _pool ? _poolHeight : 0;
+	choose_canvas(w, h, &cw, &ch);
 	if (w > cw || h > ch)
 		return NULL;
 	if (!_pool || cw != _poolWidth || ch != _poolHeight)

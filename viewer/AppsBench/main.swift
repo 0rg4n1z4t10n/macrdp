@@ -595,6 +595,13 @@ mark()
 session.key(0x37, down: true); session.key(0x11, down: true); session.key(0x11, down: false); session.key(0x37, down: false)
 expect("menu 'Toggle Me' on", "a Command shortcut")
 
+mark()
+session.act(.stepBack)
+expect("resigned-key w1", "its window looks inactive while another app is used here")
+mark()
+session.focus(one)
+expect("became-key w1", "and active again")
+
 // MARK: Several windows
 
 var known = Set(windows.keys)

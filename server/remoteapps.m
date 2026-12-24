@@ -477,6 +477,13 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 		case MSG_APP_ACTION:
 		{
 			const uint8_t action = get8(r);
+			if (action == 5)
+			{
+				dispatch_async(_inputQueue, ^{
+					[self stepBack];
+				});
+				return YES;
+			}
 			dispatch_async(_queue, ^{
 				NSRunningApplication* app = self->_running;
 				dispatch_async(dispatch_get_main_queue(), ^{
@@ -1158,8 +1165,7 @@ static uint32_t window_under(CGPoint p)
 	return under && under != number;
 }
 
-// Keys go to whichever app is in front: this one, before a key of its own.
-- (void)hold
+static BOOL front_process(pid_t* out)
 {
 	typedef OSStatus (*front_fn)(ProcessSerialNumber*);
 	typedef OSStatus (*pid_fn)(const ProcessSerialNumber*, pid_t*);
@@ -1171,14 +1177,37 @@ static uint32_t window_under(CGPoint p)
 		pidOf = dlsym(RTLD_DEFAULT, "GetProcessPID");
 	});
 	ProcessSerialNumber psn = { 0 };
+	return front && pidOf && front(&psn) == noErr && pidOf(&psn, out) == noErr;
+}
+
+// Keys go to whichever app is in front: this one, before a key of its own.
+- (void)hold
+{
 	pid_t pid = 0;
-	if (!front || !pidOf || front(&psn) != noErr || pidOf(&psn, &pid) != noErr || pid == _pid)
+	if (!front_process(&pid) || pid == _pid)
 		return;
 	os_unfair_lock_lock(&_frameLock);
 	const uint32_t key = _key;
 	os_unfair_lock_unlock(&_frameLock);
 	if (key)
 		[self focus:key];
+}
+
+// Another app is in use on the viewer's side: macrdp itself, which has no
+// windows, takes the app's place here, so that its windows look inactive.
+- (void)stepBack
+{
+	pid_t pid = 0;
+	if (!front_process(&pid) || pid != _pid)
+		return;
+	typedef OSStatus (*psn_fn)(pid_t, ProcessSerialNumber*);
+	typedef CGError (*front_fn)(ProcessSerialNumber*, uint32_t, uint32_t);
+	psn_fn getPSN = dlsym(RTLD_DEFAULT, "GetProcessForPID");
+	front_fn setFront = mrdp_skylight("_SLPSSetFrontProcessWithOptions");
+	ProcessSerialNumber psn = { 0 };
+	const uint32_t noWindows = 0x400;
+	if (getPSN && setFront && getPSN(getpid(), &psn) == noErr)
+		setFront(&psn, 0, noWindows);
 }
 
 - (void)move:(uint32_t)number x:(double)x y:(double)y

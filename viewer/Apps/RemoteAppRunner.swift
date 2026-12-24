@@ -191,6 +191,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
         }
         releaseKeys()
         focusSent = 0
+        session.act(.stepBack)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {

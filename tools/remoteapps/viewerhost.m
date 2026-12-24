@@ -38,6 +38,7 @@ int main(int argc, char** argv)
 		if (!mrdp_viewer_listen(&config, NULL, atol(argv[1])))
 			return 1;
 	}
-	CFRunLoopRun();
+	NSApplication.sharedApplication.activationPolicy = NSApplicationActivationPolicyAccessory;
+	[NSApp run];
 	return 0;
 }

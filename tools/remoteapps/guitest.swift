@@ -73,6 +73,12 @@ func picture(_ label: String, _ rect: CGRect, side: Int = 520) {
     if let d = FileManager.default.contents(atPath: path) { print("IMAGE \(label) \(Int(rect.width))x\(Int(rect.height)) \(d.base64EncodedString())") }
 }
 
+NSApplication.shared.setActivationPolicy(.accessory)
+let backdrop = NSWindow(contentRect: NSScreen.main!.frame, styleMask: .borderless, backing: .buffered, defer: false)
+backdrop.backgroundColor = NSColor(white: 0.85, alpha: 1)
+backdrop.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)
+backdrop.orderFrontRegardless()
+
 let config: [String: Any] = ["host": "127.0.0.1", "port": port, "user": user, "app": app, "name": name,
                              "password": ProcessInfo.processInfo.environment["MACRDP_PASSWORD"] ?? ""]
 let open = Process()
