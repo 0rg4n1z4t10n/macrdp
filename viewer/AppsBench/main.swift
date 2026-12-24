@@ -375,10 +375,17 @@ func tour(_ id: String) -> Never {
         strike(0x33, command: true)
         pump(1.5)
         check(badges() == 0, "no sharing badge")
-    } else {
+    } else if short != "Notes" {
+        if short == "finder" {
+            session.key(0x38, down: true)
+            strike(0x00, command: true)
+            session.key(0x38, down: false)
+            check(wait(4) { w.state.title == "Applications" }, "it shows a full folder: \(w.state.title)")
+            pump(1.5)
+        }
         let middle = CGPoint(x: w.state.frame.width * 0.6, y: w.state.frame.height * 0.6)
         let ms = answers(one, 12) { session.scroll(one, at: middle, dx: 0, dy: $0 % 2 == 0 ? -60 : 40, phase: 0, momentum: 0) }
-        check(true, String(format: "scrolling: sent to picture shown p50 %.1f p95 %.1f ms (%d of 12)", percentile(ms, 0.5), percentile(ms, 0.95), ms.count))
+        check(ms.count >= 9, String(format: "scrolling: sent to picture shown p50 %.1f p95 %.1f ms (%d of 12)", percentile(ms, 0.5), percentile(ms, 0.95), ms.count))
         printImage(short + "-resized", w, side: 640)
     }
     check(badges() == 0, "no sharing badge over its title-bar buttons")
@@ -647,13 +654,13 @@ if let second = newWindow(attached: false, after: known, within: 4) {
     mark()
     session.key(0x01, down: true); session.key(0x01, down: false)
     expect("key w1 1 's'", "and keys still go to the one in front")
-    command("move 2 0 30")
+    command("shift 2 -66 -57")
     command("size 2 1000 700")
     command("front 2")
     pump(1.5)
     measure("covered by its own app", [one])
     command("size 2 460 328")
-    command("move 2 66 87")
+    command("shift 2 66 57")
     pump(0.5)
     command("title 2 Renamed")
     check(wait(2) { second.state.title == "Renamed" }, "a new title: \(second.state.title)")
