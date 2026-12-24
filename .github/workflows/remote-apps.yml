@@ -15,11 +15,28 @@ on:
       - CMakeLists.txt
       - .github/workflows/remote-apps.yml
 
-concurrency:
-  group: remote-apps-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  compile:
+    # Errors sooner: neither part needs FreeRDP.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile
+        run: |
+          rc=0
+          clang -fobjc-arc -fsyntax-only -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=14.0 \
+            server/remoteapps.m server/windowstream.m server/appaudio.m server/viewerencoder.m \
+            tools/remoteapps/wintestapp.m tools/remoteapps/windowprobe.m || rc=1
+          t="$(uname -m)-apple-macos14.0"
+          swiftc -swift-version 5 -typecheck -parse-as-library -target $t viewer/Core/*.swift viewer/App/*.swift viewer/Apps/*.swift || rc=1
+          swiftc -swift-version 5 -typecheck -target $t viewer/Core/*.swift viewer/AppsBench/main.swift || rc=1
+          swiftc -swift-version 5 -typecheck -target $t tools/remoteapps/guitest.swift || rc=1
+          exit $rc
   apps:
     strategy:
       fail-fast: false

@@ -22,7 +22,7 @@ byte, then its fields, little-endian. `str` is a 16-bit length and UTF-8.
 
 | Type | Name | Fields |
 | --- | --- | --- |
-| 1 | hello | u16 version (1), u16 flags (1 picture wanted, 2 can decode HEVC, 4 can try HEVC 4:4:4), u8 codec wanted (0 best, 1 HEVC 4:4:4, 2 HEVC 4:2:0, 3 H.264), u8 frames per second, u16 pictures in flight (0: 2), u32 width, u32 height (the largest picture wanted, pixels; 0: the Mac's size), u32 kbit/s (0: chosen by macrdp), str user, str password |
+| 1 | hello | u16 version (1), u16 flags (1 picture wanted, 2 can decode HEVC, 4 can try HEVC 4:4:4, 8 an app's windows wanted instead of the screen: see [Windows of an app](#windows-of-an-app)), u8 codec wanted (0 best, 1 HEVC 4:4:4, 2 HEVC 4:2:0, 3 H.264), u8 frames per second, u16 pictures in flight (0: 2), u32 width, u32 height (the largest picture wanted, pixels; 0: the Mac's size), u32 kbit/s (0: chosen by macrdp), str user, str password |
 | 2 | ping | u64 viewer's clock (ns) |
 | 3 | ack | u32 picture number, u32 decode time (µs) |
 | 4 | move | f32 x, f32 y (picture pixels) |
@@ -99,3 +99,68 @@ its top left at 0,0.
 
 The pointer request moves in order with the other input on the connection,
 and needs a connection that takes the picture (the hello's flag 1).
+
+## Windows of an app
+
+From version 3. A connection whose hello has flag 8 gets no picture of the
+screen. It names one app, and gets each of that app's windows as a picture of
+its own; several apps are several connections. Requests work as above, and so
+do ping, key, text and release all (keys go to the app's key window). The
+server's side is `server/remoteapps.m` and `server/windowstream.m`, which know
+nothing of the network, and the viewer's is `viewer/Core/RemoteApps.swift`.
+
+Sizes and places are in points. A window's place is from the top left of the
+display it is on. Places inside a window are from the window's top left. The
+viewer may put a window anywhere on its own screen: macrdp turns a place in
+the window into one on its screen.
+
+### Viewer to macrdp
+
+| Type | Name | Fields |
+| --- | --- | --- |
+| 32 | open | str app (a bundle identifier or a path), f32 width, f32 height, f32 scale of the viewer's screen. Opens the app, or finds it open. |
+| 33 | focus | u32 window: make it the key window, with the app in front |
+| 34 | size | u32 window, f32 width, f32 height. Only the last of several waiting ones counts. |
+| 35 | action | u32 window, u8 (1 close, 2 minimise, 3 restore, 4 zoom, 5 full screen, 6 leave full screen) |
+| 36 | window ack | u32 window, u32 picture number, u32 decode time (µs) |
+| 37 | window move | u32 window, f32 x, f32 y |
+| 38 | window button | u32 window, u8 button, u8 down, f32 x, f32 y |
+| 39 | window scroll | u32 window, f32 x, f32 y, then as scroll |
+| 40 | window keyframe | u32 window |
+| 41 | app action | u8 (1 activate, 2 hide, 3 show, 4 quit) |
+| 42 | clipboard | what was copied on the viewer's side |
+
+### macrdp to viewer
+
+| Type | Name | Fields |
+| --- | --- | --- |
+| 68 | pointer shape | as above, in the viewer's pixels |
+| 96 | app | u8 state (1 running, 2 quit, 3 could not open, 4 hidden, 5 shown), u32 process, str name, str bundle identifier, str why not |
+| 97 | window | u32 window, u32 parent (or 0), u8 kind (0 stands on its own; 1 belongs to its parent: a sheet, popover, menu or tooltip), u16 flags, f32 x, f32 y, f32 width, f32 height, f32 pixels a point, str title. Sent when a window opens and whenever any of it changes. |
+| 98 | window gone | u32 window |
+| 99 | window format | u32 window, then as format |
+| 100 | window picture | u32 window, u16 width, u16 height (pixels: the window is this top left part of the picture), then as picture |
+| 101 | window mask | u32 window, u16 width, u16 height, u8 (0 all opaque, 1 LZFSE, 2 as is), then a byte of alpha a pixel. It goes with the picture that follows. |
+| 102 | drag | u32 window: the press just sent was on its title bar and has not been passed on. The viewer moves its window itself. |
+| 103 | front | u32 window: the app's key window is now this one |
+| 104 | clipboard changed | what was copied on macrdp's side |
+| 105 | sound | what the app plays: 48 kHz stereo, 16-bit samples, interleaved. Nothing is sent while it is silent. |
+
+Window flags: 1 can be resized, 2 can be minimised, 4 can be closed,
+8 minimised, 16 full screen, 32 above ordinary windows, 64 changed because
+the viewer asked for a size.
+
+A clipboard is u16 items, each u16 types, each str type (a uniform type
+identifier), u32 length and bytes. Files and promises are left out, and so is
+anything past 12 MB.
+
+Pictures are paced window by window, as the screen's are.
+
+### Requests
+
+| Method | Arguments | Result |
+| --- | --- | --- |
+| apps.list | | apps: name, bundleId, path, running |
+| apps.icon | path, size (pixels) | bytes: a PNG |
+| menu | pid, path ("" for the menu bar), depth | items: title, enabled, mark, char, modifiers and key (the shortcut, as in accessibility), path, submenu, items |
+| menu.press | pid, path, title (picked only if it still matches) | |

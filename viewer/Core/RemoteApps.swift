@@ -30,6 +30,7 @@ extension Msg {
     static let windowDrag: UInt8 = 102
     static let windowFront: UInt8 = 103
     static let clipboardChanged: UInt8 = 104
+    static let sound: UInt8 = 105
 }
 
 public struct RemoteWindowFlags: OptionSet, Sendable {
@@ -107,7 +108,7 @@ public final class RemoteAppSession {
         public init() {}
     }
 
-    /// Everything below except onPicture is called on the main queue, in the order it came.
+    /// Everything below except onPicture and onSound is called on the main queue, in the order it came.
     public var onWelcome: ((ViewerWelcome) -> Void)?
     public var onClose: ((String?) -> Void)?
     public var onApp: ((RemoteAppInfo) -> Void)?
@@ -119,6 +120,8 @@ public final class RemoteAppSession {
     public var onFront: ((UInt32) -> Void)?
     public var onCursorShape: ((CGImage?, CGPoint) -> Void)?
     public var onClipboard: ((Data) -> Void)?
+    /// 48 kHz stereo, 16 bits, interleaved; on the network queue.
+    public var onSound: ((Data) -> Void)?
     /// On the window's decoding queue.
     public var onPicture: ((RemoteWindowPicture) -> Void)?
 
@@ -319,6 +322,8 @@ public final class RemoteAppSession {
         case Msg.clipboardChanged:
             let data = Data(r.rest())
             onMain { self.onClipboard?(data) }
+        case Msg.sound:
+            onSound?(Data(r.rest()))
         case Msg.response:
             let id = r.u32()
             let ok = r.u8() == 1

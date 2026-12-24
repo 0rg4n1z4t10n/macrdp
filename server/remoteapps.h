@@ -17,6 +17,7 @@ typedef struct
 	int fps;
 	int inflight;    // pictures of one window on their way at once
 	int bitrateKbps; // for each window; 0 picks one from its size
+	BOOL sound;      // send what the app plays
 	BOOL ownDisplay; // apps get a virtual display of the viewer's screen size
 } mrdp_remoteapps_options;
 

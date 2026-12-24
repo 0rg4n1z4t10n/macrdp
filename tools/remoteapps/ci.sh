@@ -35,8 +35,15 @@ sleep 3
 rc=0
 perl -e 'alarm 150; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --app "$PWD/$app" \
 	--json "$out/results.json" --images || rc=1
-screencapture -x "$out/after.png"
 pkill -x WinTestApp
+gui="dist/macrdp Viewer.app/Contents/MacOS/macrdp-viewer"
+if [ -x "$gui" ]; then
+	echo "---- macrdp Viewer's own windows"
+	xcrun -sdk macosx swiftc -O tools/remoteapps/guitest.swift -o build/guitest 2>&1 | grep -v warning
+	perl -e 'alarm 100; exec @ARGV' build/guitest "$gui" "$PWD/$app" 3402 runner || rc=1
+	pkill -x macrdp-app
+	pkill -x WinTestApp
+fi
 kill $pid
 sleep 1
 echo "---- server log ----"

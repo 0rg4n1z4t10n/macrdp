@@ -7,15 +7,30 @@ import Network
 
 struct RemoteAppConfig: Codable {
     var host: String
-    var port: UInt16 = 3399
-    var bonjour = false
+    var port: UInt16
+    var bonjour: Bool
     var user: String
     var password: String?
     /// A bundle identifier or a path on the remote Mac.
     var app: String
     var name: String
-    var codec: UInt8 = 0
-    var fps = 60
+    var codec: UInt8
+    var fps: Int
+
+    init(host: String, port: UInt16 = 3399, bonjour: Bool = false, user: String, password: String? = nil, app: String, name: String,
+         codec: UInt8 = 0, fps: Int = 60) {
+        (self.host, self.port, self.bonjour, self.user, self.password) = (host, port, bonjour, user, password)
+        (self.app, self.name, self.codec, self.fps) = (app, name, codec, fps)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(host: try c.decode(String.self, forKey: .host), port: try c.decodeIfPresent(UInt16.self, forKey: .port) ?? 3399,
+                  bonjour: try c.decodeIfPresent(Bool.self, forKey: .bonjour) ?? false, user: try c.decode(String.self, forKey: .user),
+                  password: try c.decodeIfPresent(String.self, forKey: .password), app: try c.decode(String.self, forKey: .app),
+                  name: try c.decode(String.self, forKey: .name), codec: try c.decodeIfPresent(UInt8.self, forKey: .codec) ?? 0,
+                  fps: try c.decodeIfPresent(Int.self, forKey: .fps) ?? 60)
+    }
 
     var hostKey: String { bonjour ? "bonjour:" + host : host + ":\(port)" }
     var account: String { (bonjour ? "bonjour:" : "") + host + "|" + user }
@@ -41,6 +56,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     private var clipboardTimer: Timer?
     private var hiddenByRemote = false
     private var ending = false
+    private let sound = RemoteSound()
 
     static func run(_ config: RemoteAppConfig) -> Never {
         let app = NSApplication.shared
@@ -88,6 +104,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
         session.onFront = { [weak self] id in self?.frontChanged(id) }
         session.onCursorShape = { [weak self] image, hot in self?.cursorChanged(image, hot) }
         session.onClipboard = { [weak self] data in self?.receiveClipboard(data) }
+        session.onSound = { [weak self] d in self?.sound.play(d) }
         session.onPicture = { [weak self] p in self?.show(p) }
         session.start()
 

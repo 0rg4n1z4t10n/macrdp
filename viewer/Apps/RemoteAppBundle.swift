@@ -102,6 +102,18 @@ enum RemoteAppBundle {
 
     /// When this process is a remote app: which one. nil in the viewer itself.
     static func current() -> RemoteAppConfig? {
+        if CommandLine.arguments.contains("--open-app") {
+            // For scripts: a RemoteAppConfig as JSON on stdin, as from the viewer's list.
+            guard let c = try? JSONDecoder().decode(RemoteAppConfig.self, from: FileHandle.standardInput.readDataToEndOfFile()) else {
+                print("no configuration on stdin")
+                exit(2)
+            }
+            do { try launch(c, icon: nil) } catch {
+                print(error.localizedDescription)
+                exit(1)
+            }
+            exit(0)
+        }
         if CommandLine.arguments.contains(argument) {
             return try? JSONDecoder().decode(RemoteAppConfig.self, from: FileHandle.standardInput.readDataToEndOfFile())
         }

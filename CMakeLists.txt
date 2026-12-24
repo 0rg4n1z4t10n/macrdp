@@ -38,6 +38,7 @@ add_executable(macrdp
   server/viewerencoder.m
   server/remoteapps.m
   server/windowstream.m
+  server/appaudio.m
   server/agent.m
   server/latencyclock.m
 )

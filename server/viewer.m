@@ -842,7 +842,7 @@ static SSL_CTX* g_ctx;
 	{
 		const mrdp_remoteapps_options options = {
 			.codec = _codec, .fps = _fps, .inflight = _maxInflight, .bitrateKbps = _bitrateKbps,
-			.ownDisplay = _config.appsDisplay
+			.sound = !_config.noAudio, .ownDisplay = _config.appsDisplay
 		};
 		__weak MRDPViewerSession* weak = self;
 		_apps = [[MRDPRemoteApps alloc] initWithOptions:options

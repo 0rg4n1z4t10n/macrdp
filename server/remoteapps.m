@@ -10,6 +10,7 @@
 #include <os/lock.h>
 #include <stdatomic.h>
 
+#import "appaudio.h"
 #import "cursor.h"
 #include "encoder.h"
 #include "input.h"
@@ -42,6 +43,7 @@ enum
 	MSG_WINDOW_DRAG = 102,
 	MSG_WINDOW_FRONT = 103,
 	MSG_CLIPBOARD_CHANGED = 104,
+	MSG_SOUND = 105,
 };
 
 enum
@@ -270,6 +272,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	NSNumber* _watch;
 	atomic_bool _refreshing;
 	MRDPVirtualDisplay* _display;
+	MRDPAppAudio* _sound;
 	CGSize _viewerScreen;
 	double _viewerScale;
 
@@ -590,6 +593,18 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 		                                           }];
 	}
 	[self watchClipboard];
+	[_sound stop];
+	_sound = nil;
+	if (_options.sound)
+	{
+		_sound = [[MRDPAppAudio alloc] initWithProcess:_pid
+		                                       onSound:^(const int16_t* samples, size_t frames) {
+			                                       NSMutableData* m = message(MSG_SOUND);
+			                                       [m appendBytes:samples length:frames * 4];
+			                                       [weak tell:finish(m)];
+		                                       }];
+		[_sound start];
+	}
 }
 
 // Main queue.
@@ -1343,6 +1358,8 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 		for (MRDPRemoteWindow* w in self->_windows.allValues)
 			[w.stream stop];
 		[self->_windows removeAllObjects];
+		[self->_sound stop];
+		self->_sound = nil;
 	});
 	dispatch_sync(_inputQueue, ^{
 		if (self->_input)
