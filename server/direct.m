@@ -14,6 +14,7 @@
 #include <dlfcn.h>
 #include <libproc.h>
 #include <os/lock.h>
+#include <time.h>
 
 #include "log.h"
 #import "windowstream.h"
@@ -139,14 +140,17 @@ void mrdp_direct_cross(pid_t pid, uint32_t window, uint64_t region, bool in, CGP
 // The window server numbers windows, and the regions in them that it watches
 // the pointer for, each with one counter for the whole Mac. Each region adds 1
 // to its counter, and each program that connects to it 1000. A window's region
-// is made with it, so its number is between those counted before and after.
+// is made with it or as it is first shown, so its number is between those
+// counted before the window and shortly after.
 
 #define FOR_A_PROGRAM 1000
+#define SHORTLY_NS 400000000ull
 
 typedef struct
 {
 	uint32_t window;
 	uint64_t region;
+	uint64_t ns;
 } count;
 
 static os_unfair_lock g_countLock = OS_UNFAIR_LOCK_INIT;
@@ -174,6 +178,7 @@ static bool count_now(count* out)
 	});
 	if (!make || !release || !add || !drop || !area)
 		return false;
+	out->ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 	const int connection = mrdp_skylight_connection(), buffered = 2;
 	const CGRect dot = CGRectMake(0, 0, 1, 1);
 	CFTypeRef shape = NULL;
@@ -216,15 +221,22 @@ void mrdp_direct_count(void)
 size_t mrdp_direct_regions(uint32_t window, uint64_t* out, size_t max)
 {
 	count before = { 0 }, after = { 0 };
+	mrdp_direct_count();
 	os_unfair_lock_lock(&g_countLock);
 	const count* all = g_counts.bytes;
 	const size_t n = g_counts.length / sizeof(count);
-	for (size_t i = 0; i < n && !after.window; i++)
+	uint64_t seen = 0;
+	for (size_t i = 0; i < n; i++)
 	{
 		if (all[i].window < window)
+		{
 			before = all[i];
-		else
-			after = all[i];
+			continue;
+		}
+		seen = seen ?: all[i].ns;
+		after = all[i];
+		if (after.ns >= seen + SHORTLY_NS)
+			break;
 	}
 	os_unfair_lock_unlock(&g_countLock);
 	MRDP_DBG("window %u: between window %u, region %llu and window %u, region %llu", window, before.window,

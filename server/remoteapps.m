@@ -1018,7 +1018,12 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 	if (opened.count)
 	{
 		if (_direct)
+		{
 			mrdp_direct_count();
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), _queue, ^{
+				mrdp_direct_count();
+			});
+		}
 		if (!_looked)
 			[self lookAtToolkit];
 		NSMutableArray* numbers = [NSMutableArray array];
