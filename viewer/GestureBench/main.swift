@@ -150,6 +150,12 @@ if let page = arg("--page") {
         let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         return all.reduce(into: [:]) { $0["\($1["kCGWindowOwnerName"] ?? "?")", default: 0] += 1 }
     }
+    func picture(_ name: String) {
+        let file = NSTemporaryDirectory() + "look.jpg"
+        run("/usr/sbin/screencapture", ["-x", "-t", "jpg", file])
+        run("/usr/bin/sips", ["-Z", "900", "-s", "formatOptions", "35", file])
+        if let d = FileManager.default.contents(atPath: file) { print("IMAGE \(name.replacingOccurrences(of: " ", with: "-")) \(d.base64EncodedString())") }
+    }
     var line = 0
     /// Each on another word. Whatever an earlier one opened is closed first, so that a new window counts.
     @discardableResult
@@ -163,6 +169,7 @@ if let page = arg("--page") {
         var new: [String] = []
         let ok = wait(4) { new = owners().filter { $0.value > before[$0.key] ?? 0 }.map(\.key); return !new.isEmpty }
         check(ok, "\(title): new windows of \(new)")
+        if !ok { picture(title) }
         session.key(0x35, down: true); session.key(0x35, down: false)
         if ok, !wait(2, { owners() == before }) {
             let away = pixel(CGPoint(x: 60, y: middle.y))
@@ -193,16 +200,22 @@ if let page = arg("--page") {
     }
 
     if !forced {
-        for (what, held, after) in [("right after a click", 0.0, 0.0), ("a moment after one", 0.05, 0.5), ("while the button is held", 0.5, -1)] {
-            popup("a look up \(what)") { there in
-                let p = pixel(there)
+        func click(_ at: CGPoint, times: Int = 1) {
+            let p = pixel(at)
+            for _ in 0..<times {
                 session.button(0, down: true, x: p.x, y: p.y)
-                pump(held)
-                if after < 0 { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
+                pump(0.03)
                 session.button(0, down: false, x: p.x, y: p.y)
-                if after > 0 { pump(after) }
-                if after >= 0 { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
+                pump(0.03)
             }
+        }
+        let look = { session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
+        popup("a second look up, with no click") { _ in look() }
+        popup("one half a second after a click") { click($0); pump(0.5); look() }
+        popup("one on a selected word") { click($0, times: 2); pump(0.5); look() }
+        popup("one with the keys held for it") { _ in
+            for k: UInt16 in [0x3B, 0x37, 0x02] { session.key(k, down: true); pump(0.02) }
+            for k: UInt16 in [0x02, 0x37, 0x3B] { session.key(k, down: false); pump(0.02) }
         }
     }
 
