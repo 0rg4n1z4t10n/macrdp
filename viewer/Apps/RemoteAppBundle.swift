@@ -40,7 +40,8 @@ enum RemoteAppBundle {
         let copy = macOS.appendingPathComponent("macrdp-app")
         if !fm.contentsEqual(atPath: program.path, andPath: copy.path) {
             try? fm.removeItem(at: copy)
-            try fm.copyItem(at: program, to: copy)
+            try Data(contentsOf: program, options: .alwaysMapped).write(to: copy)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: copy.path)
         }
         if let icon, let icns = icns(icon) { try icns.write(to: resources.appendingPathComponent("AppIcon.icns")) }
         var saved = config
