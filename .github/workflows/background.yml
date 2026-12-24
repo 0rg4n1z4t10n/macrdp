@@ -9,7 +9,7 @@ on:
         default: '["macos-15", "macos-26", "xcode-27"]'
       modes:
         description: Parts of the probe
-        default: switching regions held ways states hover menus parts keys latency
+        default: raising numbers panels switching held ways states hover menus parts keys latency
   push:
     branches: [claude/project-thread-svq31p]
     paths:
@@ -26,11 +26,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: AppKit
-        run: perl -e 'alarm 200; exec @ARGV' tools/background/appkit.sh
       - name: Probe
-        if: always()
         env:
-          MODES: ${{ inputs.modes || 'switching held' }}
+          MODES: ${{ inputs.modes || 'raising numbers panels held' }}
           NO_PAGES: ${{ github.event_name == 'push' && '1' || '' }}
         run: tools/background/probe.sh out/background

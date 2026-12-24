@@ -189,6 +189,7 @@ static void deliver(CGEventRef e, App *a, uint32_t window, CGPoint local, BOOL m
 }
 
 static int64_t g_group = 1000, g_number = 100;
+static BOOL g_real; // events carry the time that they were made
 
 static uint64_t mouse_in(App *a, uint32_t window, CGEventType type, CGPoint local, int button, int clicks) {
 	const CGRect f = frame_of(window);
@@ -203,7 +204,7 @@ static uint64_t mouse_in(App *a, uint32_t window, CGEventType type, CGPoint loca
 		CGEventSetDoubleValueField(e, kCGMouseEventPressure, type == kCGEventLeftMouseUp ? 0 : 1);
 	}
 	CGEventSetIntegerValueField(e, kCGMouseEventSubtype, g_subtype);
-	if (g_route != HID) set(e, 58, g_group);
+	if (g_route != HID && !g_real) set(e, 58, g_group);
 	const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 	deliver(e, a, window, local, YES);
 	CFRelease(e);
@@ -674,20 +675,6 @@ static void regions(void) {
 		spin(0.15);
 		printf("window %ld %s: region %ld\n", (long)w.windowNumber, steps[i], number_member([w valueForKey:@"trackingAreaManager"], "_structuralRegionID"));
 	}
-	// What the window server says of regions of others, and of none.
-	CGError (*clip)(int, uint64_t, int) = sky("SLSStructuralRegionSetClippedByWindow");
-	const long own = number_member([kept.lastObject valueForKey:@"trackingAreaManager"], "_structuralRegionID");
-	printf("clipped by window: own %d", clip(connection, (uint64_t)own, 0));
-	const uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-	NSMutableDictionary<NSNumber *, NSNumber *> *answers = [NSMutableDictionary dictionary];
-	NSMutableArray *odd = [NSMutableArray array];
-	for (long id = 1; id <= own + 5; id++) {
-		const CGError e = clip(connection, (uint64_t)id, 0);
-		answers[@(e)] = @(answers[@(e)].intValue + 1);
-		if (answers[@(e)].intValue < 40 && id > 5) [odd addObject:[NSString stringWithFormat:@"%ld:%d", id, e]];
-	}
-	printf(", %ld asked in %.0f ms: %s\n  %s\n", own + 5, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from) / 1e6,
-	       [answers.description stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String, [odd componentsJoinedByString:@" "].UTF8String);
 	fflush(stdout);
 }
 
@@ -736,6 +723,198 @@ static id ax_window(App *a, uint32_t number) {
 		if (numberOf && numberOf((__bridge AXUIElementRef)w, &n) == kAXErrorSuccess && n == number) return w;
 	}
 	return nil;
+}
+
+// Whether a click brings its window forward, by the time on the event.
+static void raising(void) {
+	App *t = g_target;
+	rest();
+	activate(t);
+	result("told active", NO);
+	for (int i = 0; i < 4; i++) {
+		g_real = i & 1;
+		hid(^{
+			press(g_front, g_front.window, centre(g_front, @"field"), 0, 1);
+		});
+		usleep(300000);
+		rest();
+		printf("windows, front to back: %s\n", [order() componentsJoinedByString:@" "].UTF8String);
+		press(t, t.window, centre(t, @"always"), 0, 1);
+		result(g_real ? "a click with the real time" : "a click with a time long past", NO);
+		printf("windows, front to back: %s\n", [order() componentsJoinedByString:@" "].UTF8String);
+	}
+	g_real = NO;
+	record(t, t.window, 0x0d, 2);
+}
+
+// How the window server numbers regions: ours, those of new connections and
+// those of a process started in between.
+static uint64_t region_of(int connection) {
+	CGError (*make)(int, int, float, float, CFTypeRef, uint32_t *) = sky("SLSNewWindow");
+	uint64_t (*add)(int, uint32_t, int, CFTypeRef) = sky("SLSAddTrackingRegion");
+	CGError (*release)(int, uint32_t) = sky("SLSReleaseWindow");
+	CGError (*area)(const CGRect *, CFTypeRef *) = sky("CGSNewRegionWithRect");
+	const CGRect dot = CGRectMake(0, 0, 1, 1);
+	CFTypeRef shape = NULL;
+	uint32_t window = 0;
+	area(&dot, &shape);
+	const CGError e = make(connection, 2, 0, 0, shape, &window);
+	const uint64_t id = window ? add(connection, window, 0, shape) : 0;
+	if (e) printf("(window: %d) ", e);
+	if (window) release(connection, window);
+	CFRelease(shape);
+	return id;
+}
+
+static void sample(const char *when) {
+	const int own = ((int (*)(void))sky("SLSMainConnectionID"))();
+	CGError (*new)(int, int *) = sky("SLSNewConnection");
+	CGError (*drop)(int) = sky("SLSReleaseConnection");
+	int c = 0;
+	const CGError e = new ? new(0, &c) : -1;
+	const uint64_t mine = region_of(own), others = c ? region_of(c) : 0;
+	printf("%s: ours %llu, a new connection's (%#x, %d) %llu\n", when, mine, c, e, others);
+	if (c && drop) drop(c);
+}
+
+static void numbers(void) {
+	[NSApplication sharedApplication];
+	sample("first");
+	sample("again");
+	spin(5.5);
+	sample("5 s later");
+	hid(^{
+		move(g_target, CGPointMake(300, 20));
+		move(g_target, CGPointMake(305, 20));
+	});
+	result("the target's", NO);
+	sample("before a new process");
+	NSTask *third = [NSTask new];
+	third.executableURL = [NSURL fileURLWithPath:@"build/target"];
+	third.arguments = @[ [g_dir stringByAppendingPathComponent:@"third.log"], [g_dir stringByAppendingPathComponent:@"third.json"], @"100", @"560" ];
+	[third launchAndReturnError:nil];
+	spin(3);
+	sample("after it opened a window");
+	App *a = load(@"third");
+	hid(^{
+		move(a, CGPointMake(300, 10));
+		move(a, CGPointMake(305, 10));
+	});
+	usleep(300000);
+	printf("the new process's: %s\n", brief(fresh(a, NO), YES).UTF8String);
+	[third terminate];
+	const int own = ((int (*)(void))sky("SLSMainConnectionID"))();
+	for (int i = 0; i < 1100; i++) region_of(own);
+	sample("after 1100 more regions");
+}
+
+static id ax_find(id el, NSString *role, NSString *title, int depth) {
+	if ([ax_get(el, @"AXRole") isEqual:role] && (!title || [ax_get(el, @"AXTitle") isEqual:title])) return el;
+	if (depth == 0) return nil;
+	for (id child in ax_get(el, @"AXChildren")) {
+		id found = ax_find(child, role, title, depth - 1);
+		if (found) return found;
+	}
+	return nil;
+}
+
+// Open and save panels, whose contents another process draws.
+static void panels(void) {
+	App *t = g_target;
+	pid_t (*responsible)(pid_t) = sky("responsibility_get_pid_responsible_for_pid");
+	id app = CFBridgingRelease(AXUIElementCreateApplication(t.pid));
+	for (int kind = 0; kind < 2; kind++) {
+		__block App *service = nil, *host = nil;
+		id (^open)(void) = ^id {
+			rest();
+			activate(t);
+			key(t, kind ? 31 : 1, kCGEventFlagMaskCommand);
+			usleep(2500000);
+			id w = ax_get(app, @"AXFocusedWindow");
+			uint32_t n = 0;
+			AXError (*numberOf)(AXUIElementRef, uint32_t *) = dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+			if (w) numberOf((__bridge AXUIElementRef)w, &n);
+			const CGRect f = frame_of(n);
+			host = [App new];
+			host.pid = t.pid;
+			host.window = n;
+			service = nil;
+			for (NSDictionary *o in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID))) {
+				CGRect r;
+				CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)o[(__bridge NSString *)kCGWindowBounds], &r);
+				const pid_t p = [o[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+				if (p == t.pid || (responsible && responsible(p) != t.pid)) continue;
+				printf("    window %s of %s (%d), %.0fx%.0f at %.0f,%.0f layer %s%s\n", [o[(__bridge NSString *)kCGWindowNumber] description].UTF8String,
+				       [o[(__bridge NSString *)kCGWindowOwnerName] description].UTF8String, p, r.size.width, r.size.height, r.origin.x, r.origin.y,
+				       [o[(__bridge NSString *)kCGWindowLayer] description].UTF8String, CGRectEqualToRect(r, f) ? ", just over it" : "");
+				if (!CGRectEqualToRect(r, f)) continue;
+				service = [App new];
+				service.pid = p;
+				service.window = [o[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+			}
+			id focus = ax_get(app, @"AXFocusedUIElement");
+			pid_t owner = 0;
+			if (focus) AXUIElementGetPid((__bridge AXUIElementRef)focus, &owner);
+			printf("%s panel: window %u, %.0fx%.0f; focused %s '%s' of process %d\n", kind ? "open" : "save", n, f.size.width, f.size.height,
+			       [ax_get(focus, @"AXRole") description].UTF8String, [ax_get(focus, @"AXValue") description].UTF8String, owner);
+			result("  opened", NO);
+			return w;
+		};
+		void (^typed)(const char *, App *) = ^(const char *what, App *to) {
+			if (!to) return;
+			rest();
+			key(to, 0, 0);
+			key(to, 11, 0);
+			usleep(200000);
+			id focus = ax_get(app, @"AXFocusedUIElement");
+			printf("  the field says '%s'\n", [ax_get(focus, @"AXValue") description].UTF8String);
+			result(what, NO);
+		};
+		id w = open();
+		typed("  a, b to the app", t);
+		typed("  a, b to the service", service);
+		if (service) {
+			record(service, service.window, 0x0d, 1);
+			record(service, service.window, 1, 0);
+			record(service, service.window, 2, 0);
+			typed("  a, b to the service, told that it is active", service);
+		}
+		for (int way = 0; way < 6; way++) {
+			App *to = way == 0 || way == 3 ? host : way == 1 || way == 4 ? service : nil;
+			if (way == 2 || way == 5) {
+				if (!service) continue;
+				to = [App new];
+				to.pid = service.pid;
+				to.window = host.window;
+			}
+			if (!to) continue;
+			if (![ax_get(app, @"AXFocusedWindow") isEqual:w] || !w) w = open();
+			const char *const whom[] = { "to the app", "to the service, in its window", "to the service, in the app's window" };
+			rest();
+			if (way < 3) key(to, 53, 0);
+			else {
+				id cancel = ax_find(w, @"AXButton", @"Cancel", 8);
+				CGRect f = { { 0 } };
+				id p = ax_get(cancel, @"AXPosition"), z = ax_get(cancel, @"AXSize");
+				if (p) AXValueGetValue((__bridge AXValueRef)p, kAXValueTypeCGPoint, &f.origin);
+				if (z) AXValueGetValue((__bridge AXValueRef)z, kAXValueTypeCGSize, &f.size);
+				const CGRect h = frame_of(host.window);
+				pid_t owner = 0;
+				if (cancel) AXUIElementGetPid((__bridge AXUIElementRef)cancel, &owner);
+				printf("  Cancel: %.0fx%.0f at %.0f,%.0f of process %d\n", f.size.width, f.size.height, f.origin.x - h.origin.x, f.origin.y - h.origin.y, owner);
+				press(to, to.window, CGPointMake(CGRectGetMidX(f) - h.origin.x, CGRectGetMidY(f) - h.origin.y), 0, 1);
+			}
+			usleep(900000);
+			result([NSString stringWithFormat:@"  %s %s", way < 3 ? "Escape" : "a click on Cancel", whom[way % 3]].UTF8String, NO);
+		}
+		if ([ax_get(app, @"AXFocusedWindow") isEqual:w]) {
+			id cancel = ax_find(w, @"AXButton", @"Cancel", 8);
+			if (cancel) AXUIElementPerformAction((__bridge AXUIElementRef)cancel, kAXPressAction);
+			usleep(900000);
+			result("  Cancel by accessibility", NO);
+		}
+	}
+	record(t, t.window, 0x0d, 2);
 }
 
 static int ax_set(id el, CFStringRef name, CFTypeRef value) {
@@ -1047,6 +1226,9 @@ int main(int argc, char **argv) {
 		else if ([mode isEqual:@"regions"]) regions();
 		else if ([mode isEqual:@"held"]) held();
 		else if ([mode isEqual:@"switching"]) switching();
+		else if ([mode isEqual:@"raising"]) raising();
+		else if ([mode isEqual:@"numbers"]) numbers();
+		else if ([mode isEqual:@"panels"]) panels();
 		else if ([mode isEqual:@"latency"]) latency();
 		else if ([mode isEqual:@"browser"]) browser(@(argv[2]));
 	}

@@ -55,6 +55,8 @@ struct mrdp_input
 	uint32_t aimWindow;
 	CGPoint aimOrigin;
 	int64_t pressNumber;
+	uint64_t pressNs;
+	uint64_t clicksNs; // the first of the presses that came soon after each other
 };
 
 static uint64_t now_ms(void)
@@ -254,7 +256,21 @@ static void mouse_event(mrdp_input* in, CGEventType type, CGPoint point, CGMouse
 		                            (int64_t)lround(point.y - in->lastPoint.y));
 	}
 	if (in->aimedAt && type != kCGEventMouseMoved)
+	{
 		CGEventSetIntegerValueField(event, kCGMouseEventNumber, in->pressNumber);
+		// A click puts its window over those of the app in front, unless
+		// something was done at this Mac after the time on the event. The time
+		// between clicks stays right.
+		const int time = 58; // of the event, in ns
+		const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+		if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown)
+		{
+			if (now - in->pressNs > 5 * NSEC_PER_SEC)
+				in->clicksNs = now;
+			in->pressNs = now;
+		}
+		CGEventSetIntegerValueField(event, (CGEventField)time, (int64_t)(NSEC_PER_SEC + now - in->clicksNs));
+	}
 	in->lastPoint = point;
 	CGEventSetFlags(event, in->modifiers);
 	post_mouse(in, event);

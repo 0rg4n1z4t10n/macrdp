@@ -157,6 +157,8 @@ final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextField
         bar.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
         app.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         app.addItem(withTitle: "Hello", action: #selector(hello), keyEquivalent: "j").target = self
+        app.addItem(withTitle: "Save", action: #selector(save), keyEquivalent: "s").target = self
+        app.addItem(withTitle: "Open", action: #selector(open), keyEquivalent: "o").target = self
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         NSApp.mainMenu = bar
@@ -226,7 +228,7 @@ final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextField
             let split = NSSplitView(frame: NSRect(x: 320, y: 170, width: 300, height: 60))
             split.isVertical = true
             split.dividerStyle = .thick
-            for _ in 0..<2 { split.addArrangedSubview(NSTextField(labelWithString: "side")) }
+            for _ in 0..<2 { split.addArrangedSubview(NSView(frame: NSRect(x: 0, y: 0, width: 140, height: 60))) }
             split.delegate = self
             split.setPosition(146, ofDividerAt: 0)
             add("split", split)
@@ -258,6 +260,14 @@ final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextField
         say("ready")
     }
     @objc func hello(_ s: Any) { say("menu.hello") }
+    @objc func save(_ s: Any) {
+        let p = NSSavePanel()
+        p.beginSheetModal(for: window) { say("save.closed", "\($0.rawValue) \(p.url?.lastPathComponent ?? "")") }
+    }
+    @objc func open(_ s: Any) {
+        let p = NSOpenPanel()
+        p.begin { say("open.closed", "\($0.rawValue)") }
+    }
     @objc func press(_ s: Any) { say("button.pressed") }
     @objc func popped(_ s: NSPopUpButton) { say("popup.picked", s.titleOfSelectedItem ?? "") }
     @objc func slid(_ s: NSSlider) { say("slider.value", "\(Int(s.doubleValue))") }

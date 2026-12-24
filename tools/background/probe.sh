@@ -24,7 +24,7 @@ for mode in ${MODES-ways states parts keys latency}; do
 	target "$dir"
 	unset SECOND
 	front "$dir"
-	limit 150 build/inputprobe $mode "$dir"
+	limit 240 build/inputprobe $mode "$dir"
 	pkill -x target
 	sleep 1
 done
