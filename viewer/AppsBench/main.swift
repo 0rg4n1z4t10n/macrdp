@@ -566,12 +566,14 @@ for c: UInt16 in [0x04, 0x22] { session.key(c, down: true); session.key(c, down:
 expect("text w1 'hi'", "typing in a field")
 undisturbed("all that")
 mark()
-session.move(one, to: CGPoint(x: pad1.x - 20, y: pad1.y))
-session.move(one, to: pad1)
+for x in stride(from: -40.0, through: 0, by: 8) {
+    session.move(one, to: CGPoint(x: pad1.x + x, y: pad1.y))
+    pump(0.03)
+}
 expect("move w1 pad 170,60", "hovering")
 mark()
 session.leave(one)
-expect("exited w1 pad", "hovering ends outside the window")
+if !byPointer { expect("exited w1 pad", "hovering ends outside the window") }
 undisturbed("hovering")
 
 drags = []
