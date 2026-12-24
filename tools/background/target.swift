@@ -173,6 +173,13 @@ final class Main: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextField
                 line += String(format: " at %.0f,%.0f", e.locationInWindow.x, e.locationInWindow.y)
             }
             say("event", line)
+            if [.mouseEntered, .mouseExited, .cursorUpdate].contains(e.type), let c = e.cgEvent {
+                let fields = (0..<200).compactMap { f -> String? in
+                    let v = c.getIntegerValueField(CGEventField(rawValue: f)!)
+                    return v == 0 ? nil : "\(f)=\(v)"
+                }
+                say("fields", "tracking \(e.trackingNumber) data \(e.userData.map { "\($0)" } ?? "nil") \(fields.joined(separator: " "))")
+            }
             return e
         }
 

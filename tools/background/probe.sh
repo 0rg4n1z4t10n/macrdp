@@ -15,9 +15,9 @@ sw_vers
 limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 
 target() { build/target "$1/target.log" "$1/target.json" 40 50 & sleep 3; }
-front() { build/target "$1/front.log" "$1/front.json" 480 330 front & sleep 3; }
+front() { build/target "$1/front.log" "$1/front.json" 620 330 front & sleep 3; }
 
-for mode in ways states parts keys latency; do
+for mode in ${MODES-ways states parts keys latency}; do
 	echo "######## $mode"
 	dir=$(mktemp -d "$out/$mode.XXXX")
 	target "$dir"
@@ -47,6 +47,7 @@ page() { # bundle identifier, name, command...
 	sleep 3
 }
 url=http://127.0.0.1:8099/
+[ -n "${NO_PAGES-}" ] && exit 0
 page com.apple.Safari Safari open -a Safari $url
 [ -d "/Applications/Google Chrome.app" ] && page com.google.Chrome Chrome \
 	"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --no-first-run --no-default-browser-check \
