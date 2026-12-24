@@ -280,7 +280,11 @@ static void mouse_button(mrdp_input* in, CGMouseButton button, bool down, CGPoin
 		in->buttonsDown |= (1u << button);
 	}
 	else
+	{
+		if (!(in->buttonsDown & (1u << button)))
+			return;
 		in->buttonsDown &= ~(1u << button);
+	}
 
 	const int64_t clicks = (button == in->lastClickButton) ? in->clickCount : 1;
 	mouse_event(in, type, point, button, clicks);
@@ -465,6 +469,9 @@ void mrdp_input_gesture(mrdp_input* in, const mrdp_gesture* g)
 	if (g->kind == MRDP_GESTURE_LOOK_UP)
 	{
 		// Look Up has a shortcut, Control-Command-D, and no event of its own.
+		// Apps ignore it while a button is held, as it is in a force click.
+		if (in->buttonsDown & (1u << kCGMouseButtonLeft))
+			mouse_button(in, kCGMouseButtonLeft, false, in->lastPoint);
 		const CGEventFlags held = in->modifiers;
 		in->modifiers = kCGEventFlagMaskControl | kCGEventFlagMaskCommand;
 		key_event(in, KEY_D, true);
