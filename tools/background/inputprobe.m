@@ -1172,6 +1172,16 @@ static void settings(void) {
 	t.pid = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.systempreferences"].firstObject.processIdentifier;
 	t.window = main_window(t.pid);
 	g_target = t;
+	id w = ax_window(t, t.window);
+	CGPoint corner = { 20, 30 };
+	id where = CFBridgingRelease(AXValueCreate(kAXValueTypeCGPoint, &corner));
+	AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXPositionAttribute, (__bridge CFTypeRef)where);
+	usleep(500000);
+	void (^behind)(void) = ^{
+		[[NSRunningApplication runningApplicationWithProcessIdentifier:g_front.pid] activateWithOptions:NSApplicationActivateAllWindows];
+		usleep(700000);
+	};
+	behind();
 	const CGRect f = frame_of(t.window);
 	printf("System Settings: pid %d window %u %gx%g at %g,%g\n", t.pid, t.window, f.size.width, f.size.height, f.origin.x, f.origin.y);
 	NSMutableArray<App *> *others = [NSMutableArray array];
@@ -1192,7 +1202,6 @@ static void settings(void) {
 		in.window = t.window;
 		if (others.count < 4 && r.size.height > 200) [others addObjectsFromArray:@[ own, in ]];
 	}
-	id w = ax_window(t, t.window);
 	NSString *(^state)(void) = ^NSString * {
 		NSMutableArray *bars = [NSMutableArray array], *seen = [NSMutableArray array];
 		collect(w, @"AXScrollBar", 9, bars);
@@ -1242,6 +1251,7 @@ static void settings(void) {
 			if (![ax_get(w, @"AXTitle") isEqual:@"General"]) {
 				[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.systempreferences.GeneralSettings"]];
 				sleep(3);
+				behind();
 				rest();
 				if (active) activate(t);
 			}
