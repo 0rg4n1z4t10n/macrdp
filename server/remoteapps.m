@@ -299,6 +299,8 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	atomic_uint _lentTo; // the window made key only to be scrolled, or 0
 	uint32_t _lender;    // the window that was key before, or 0: another app was in front
 	uint64_t _loan;
+	uint32_t _raised;
+	uint64_t _raisedNs;
 	uint32_t _stuck;
 	uint64_t _stuckNs;
 
@@ -1222,6 +1224,13 @@ static BOOL front_process(pid_t* out)
 	else
 		[_running activateWithOptions:0];
 	AXUIElementPerformAction((__bridge AXUIElementRef)el, kAXRaiseAction);
+	[self raised:number];
+}
+
+- (void)raised:(uint32_t)number
+{
+	_raised = number;
+	_raisedNs = mrdp_now_ns();
 }
 
 // Whether another window is over this one where the event goes.
@@ -1230,6 +1239,29 @@ static BOOL front_process(pid_t* out)
 	const CGRect all = desktop();
 	const uint32_t under = window_under(CGPointMake(p.x + all.origin.x, p.y + all.origin.y));
 	return under && under != number;
+}
+
+// The same, or about to be: a window comes up a little after it was told to.
+- (BOOL)soonCovered:(uint32_t)number at:(CGPoint)p
+{
+	if ([self covered:number at:p])
+		return YES;
+	const uint64_t now = mrdp_now_ns();
+	if (_raised == number || now - _raisedNs > 100 * NSEC_PER_MSEC)
+		return NO;
+	const CGRect all = desktop();
+	os_unfair_lock_lock(&_frameLock);
+	const CGRect f = NSRectToCGRect(_frames[@(_raised)].rectValue);
+	os_unfair_lock_unlock(&_frameLock);
+	if (!CGRectContainsPoint(f, CGPointMake(p.x + all.origin.x, p.y + all.origin.y)))
+		return NO;
+	while (![self covered:number at:p])
+	{
+		if (mrdp_now_ns() - now > 60 * NSEC_PER_MSEC)
+			return NO;
+		usleep(2000);
+	}
+	return YES;
 }
 
 // The window that was key before one was scrolled is key again.
@@ -1285,7 +1317,7 @@ static BOOL front_process(pid_t* out)
 // there it has to be uncovered for that, which nobody sees.
 - (void)uncover:(uint32_t)number at:(CGPoint)p
 {
-	if ([self attached:number] || ![self covered:number at:p])
+	if ([self attached:number] || ![self soonCovered:number at:p])
 		return;
 	id el = [self elementOf:number];
 	if (!el)
@@ -1303,6 +1335,7 @@ static BOOL front_process(pid_t* out)
 	}
 	atomic_store(&_lentTo, number);
 	AXUIElementPerformAction((__bridge AXUIElementRef)el, kAXRaiseAction);
+	[self raised:number];
 	BOOL done = [self wait:60 forUncovered:number at:p];
 	if (!done)
 	{
@@ -1433,7 +1466,7 @@ static BOOL front_process(pid_t* out)
 		return;
 	}
 	[self keep];
-	if (![self attached:number] && [self covered:number at:p])
+	if (![self attached:number] && [self soonCovered:number at:p])
 	{
 		[self focus:number];
 		if (![self wait:200 forUncovered:number at:p])
