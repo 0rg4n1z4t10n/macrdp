@@ -146,6 +146,9 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	int _outstanding;
 	uint32_t _next;
 	BOOL _needKeyframe, _refreshDue;
+	BOOL _noEncoder; // a virtual machine may have none
+	uint64_t _stillNs;
+	BOOL _stillWaits;
 	int _refreshesLeft;
 	uint64_t _refreshGeneration, _lastAckNs;
 
@@ -660,6 +663,8 @@ static void own_colours(uint8_t* row, int w)
 		_pendingShot = nil;
 		if (_last)
 			CVPixelBufferRelease(_last);
+		if (_lastShot.mask && !shot.mask)
+			shot.mask = _lastShot.mask;
 		_last = frame;
 		_lastShot = shot;
 		_refreshesLeft = 3;
@@ -678,9 +683,14 @@ static void own_colours(uint8_t* row, int w)
 	else
 		return;
 
-	if (![self encoderForWidth:(int)CVPixelBufferGetWidth(frame) height:(int)CVPixelBufferGetHeight(frame)])
+	if (_noEncoder || ![self encoderForWidth:(int)CVPixelBufferGetWidth(frame) height:(int)CVPixelBufferGetHeight(frame)])
 	{
-		MRDP_ERR("window %u: no video encoder", _window);
+		if (!_noEncoder)
+			MRDP_ERR("window %u: no video encoder: sending still pictures", _window);
+		_noEncoder = YES;
+		_needKeyframe = NO;
+		_refreshesLeft = 0;
+		[self stillInstead:frame shot:shot];
 		return;
 	}
 	MRDPViewerPicture* picture = [MRDPViewerPicture new];
@@ -710,6 +720,34 @@ static void own_colours(uint8_t* row, int w)
 		[self lost:encoder mask:mask shot:shot];
 	if (!refresh || _refreshesLeft > 0)
 		[self scheduleRefresh];
+}
+
+// Queue. Up to 20 a second.
+- (void)stillInstead:(CVPixelBufferRef)frame shot:(MRDPWindowShot*)shot
+{
+	const uint64_t now = mrdp_now_ns(), gap = 50000000ull;
+	if (now - _stillNs < gap)
+	{
+		if (_stillWaits)
+			return;
+		_stillWaits = YES;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gap - (now - _stillNs))), _queue, ^{
+			self->_stillWaits = NO;
+			if (self->_last && !atomic_load(&self->_stopped))
+				[self stillInstead:self->_last shot:self->_lastShot];
+		});
+		return;
+	}
+	_stillNs = now;
+	if (shot.mask)
+		_send(shot.mask);
+	shot.mask = nil;
+	CVPixelBufferLockBaseAddress(frame, kCVPixelBufferLock_ReadOnly);
+	[self sendStill:CVPixelBufferGetBaseAddress(frame)
+	         stride:CVPixelBufferGetBytesPerRow(frame)
+	          width:shot.width
+	         height:shot.height];
+	CVPixelBufferUnlockBaseAddress(frame, kCVPixelBufferLock_ReadOnly);
 }
 
 // Queue: the encoder dropped a picture.
