@@ -133,19 +133,6 @@ if let page = arg("--page") {
     let middle = CGPoint(x: w.displayWidth / 2, y: w.displayHeight / 2)
     move(middle)
     pump(0.3)
-    gesture(RemoteGesture.magnify, 0.5)
-    check(wait(5) { number("zoom") > 1.2 }, "a pinch zooms the page: \(title())")
-    gesture(RemoteGesture.magnify, -0.9)
-    check(wait(5) { number("zoom") < 1.05 }, "and back: \(title())")
-    gesture(RemoteGesture.rotate, 40)
-    check(wait(5) { abs(number("turn")) > 20 }, "the page sees a turn: \(title())")
-    session.gesture(RemoteGesture(RemoteGesture.smartMagnify))
-    let smart = wait(5) { number("zoom") > 1.05 }
-    print("          smart zoom: \(smart) \(title())")
-    session.gesture(RemoteGesture(RemoteGesture.smartMagnify))
-    wait(3) { number("zoom") < 1.05 }
-    pump(1)
-
     func owners() -> [String: Int] {
         let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
         return all.reduce(into: [:]) { $0["\($1["kCGWindowOwnerName"] ?? "?")", default: 0] += 1 }
@@ -180,6 +167,7 @@ if let page = arg("--page") {
         pump(0.5)
         return ok
     }
+    picture("page")
     popup("a tap of three fingers looks a word up") { _ in session.gesture(RemoteGesture(RemoteGesture.lookUp)) }
     let forced = popup("a force click does") { there in
         let p = pixel(there)
@@ -219,6 +207,22 @@ if let page = arg("--page") {
         }
     }
 
+    move(middle)
+    pump(0.3)
+    gesture(RemoteGesture.magnify, 0.5)
+    check(wait(5) { number("zoom") > 1.2 }, "a pinch zooms the page: \(title())")
+    gesture(RemoteGesture.magnify, -0.9)
+    check(wait(5) { number("zoom") < 1.05 }, "and back: \(title())")
+    gesture(RemoteGesture.rotate, 40)
+    check(wait(5) { abs(number("turn")) > 20 }, "the page sees a turn: \(title())")
+    session.gesture(RemoteGesture(RemoteGesture.smartMagnify))
+    let smart = wait(5) { number("zoom") > 1.05 }
+    print("          smart zoom: \(smart) \(title())")
+    session.gesture(RemoteGesture(RemoteGesture.smartMagnify))
+    wait(3) { number("zoom") < 1.05 }
+    pump(1)
+
+    picture("page-after-zooms")
     func other() {
         session.key(0x2D, down: true)
         session.key(0x2D, down: false)
