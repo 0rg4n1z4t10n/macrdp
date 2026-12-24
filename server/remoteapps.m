@@ -14,9 +14,9 @@
 #import "cursor.h"
 #import "direct.h"
 #include "encoder.h"
-#import "handle.h"
 #include "input.h"
 #include "log.h"
+#import "slider.h"
 #import "vdisplay.h"
 #import "windowstream.h"
 
@@ -375,7 +375,7 @@ static uint32_t top_window(pid_t pid)
 	uint64_t _pressNs;
 	int _pressButton;
 	BOOL _pressInMenu;
-	MRDPHandle* _handle; // what the press took hold of
+	MRDPSlider* _slider; // that the press took hold of
 
 	dispatch_queue_t _sizeQueue; // apps can take long to resize
 	NSMutableDictionary<NSNumber*, NSValue*>* _wanted;
@@ -574,7 +574,7 @@ static uint32_t top_window(pid_t pid)
 				mrdp_input_release_all(self->_input);
 				self->_buttonDown = NO;
 				self->_swallow = NO;
-				self->_handle = nil;
+				self->_slider = nil;
 				if (self->_borrowed)
 					[self returnPointer];
 			});
@@ -1282,7 +1282,7 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 	mrdp_input_release_all(_input);
 	_buttonDown = NO;
 	_swallow = NO;
-	_handle = nil;
+	_slider = nil;
 	[self stepBack];
 	mrdp_input_aim(_input, 0, 0, CGPointZero);
 	_cursor.instead = nil;
@@ -1741,9 +1741,9 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	// Over a covered window it would be a move over what covers it.
 	if (!_direct && !_buttonDown && ![self attached:number] && [self covered:number at:p])
 		return;
-	if (_handle)
+	if (_slider)
 	{
-		[self dragHandleTo:p];
+		[self dragSliderTo:p];
 		return;
 	}
 	if (_direct && !_borrowed)
@@ -1764,10 +1764,10 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	mrdp_input_move_to(_input, p.x, p.y);
 }
 
-- (void)dragHandleTo:(CGPoint)p
+- (void)dragSliderTo:(CGPoint)p
 {
 	const CGRect all = desktop();
-	[_handle dragTo:CGPointMake(p.x + all.origin.x, p.y + all.origin.y)];
+	[_slider dragTo:CGPointMake(p.x + all.origin.x, p.y + all.origin.y)];
 }
 
 // ---- Drag and drop ----
@@ -1887,10 +1887,10 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 			_swallow = NO;
 			return;
 		}
-		if (_handle && button == 0)
+		if (_slider && button == 0)
 		{
-			[self dragHandleTo:p];
-			_handle = nil;
+			[self dragSliderTo:p];
+			_slider = nil;
 			return;
 		}
 		if (_borrowed)
@@ -1959,8 +1959,8 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	if (_direct && button == 0)
 	{
 		const CGRect all = desktop();
-		_handle = [MRDPHandle at:CGPointMake(p.x + all.origin.x, p.y + all.origin.y) of:(__bridge AXUIElementRef)_app];
-		if (_handle)
+		_slider = [MRDPSlider at:CGPointMake(p.x + all.origin.x, p.y + all.origin.y) of:(__bridge AXUIElementRef)_app];
+		if (_slider)
 			return;
 	}
 	mrdp_input_button_at(_input, button, true, p.x, p.y);

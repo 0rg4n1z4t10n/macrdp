@@ -1,6 +1,6 @@
-// macrdp: sliders and dividers by accessibility. See handle.h.
+// macrdp: sliders by accessibility. See slider.h.
 
-#import "handle.h"
+#import "slider.h"
 
 #include <math.h>
 #include <os/lock.h>
@@ -42,7 +42,7 @@ static BOOL in_a_page(id el)
 	return NO;
 }
 
-@implementation MRDPHandle
+@implementation MRDPSlider
 {
 	id _element;
 	BOOL _across;
@@ -68,39 +68,30 @@ static BOOL in_a_page(id el)
 		el = value_of(el, kAXParentAttribute);
 		role = value_of(el, kAXRoleAttribute);
 	}
-	const BOOL divider = [role isEqual:(__bridge NSString*)kAXSplitterRole];
-	if (!divider && ![role isEqual:(__bridge NSString*)kAXSliderRole])
+	if (![role isEqual:(__bridge NSString*)kAXSliderRole])
 		return nil;
 	Boolean settable = false;
 	if (AXUIElementIsAttributeSettable((__bridge AXUIElementRef)el, kAXValueAttribute, &settable) != kAXErrorSuccess ||
 	    !settable || in_a_page(el))
 		return nil;
-	MRDPHandle* h = [MRDPHandle new];
-	return [h take:el divider:divider at:point] ? h : nil;
+	MRDPSlider* s = [MRDPSlider new];
+	return [s take:el at:point] ? s : nil;
 }
 
-- (BOOL)take:(id)el divider:(BOOL)divider at:(CGPoint)point
+- (BOOL)take:(id)el at:(CGPoint)point
 {
 	CGRect track;
 	if (!number_of(el, kAXValueAttribute, &_from) || !frame_of(el, &track))
 		return NO;
 	_element = el;
 	_lock = OS_UNFAIR_LOCK_INIT;
-	_queue = dispatch_queue_create("macrdp.apps.handle", DISPATCH_QUEUE_SERIAL);
-	const BOOL upright = [value_of(el, kAXOrientationAttribute) isEqual:(__bridge NSString*)kAXVerticalOrientationValue];
-	_across = divider ? upright : !upright;
+	_queue = dispatch_queue_create("macrdp.apps.slider", DISPATCH_QUEUE_SERIAL);
+	_across = ![value_of(el, kAXOrientationAttribute) isEqual:(__bridge NSString*)kAXVerticalOrientationValue];
 	_start = _across ? point.x : point.y;
-	_least = -HUGE_VAL;
-	_most = HUGE_VAL;
-	number_of(el, kAXMinValueAttribute, &_least);
-	number_of(el, kAXMaxValueAttribute, &_most);
-	if (divider)
-	{
-		_perPoint = 1;
-		return YES;
-	}
+	if (!number_of(el, kAXMinValueAttribute, &_least) || !number_of(el, kAXMaxValueAttribute, &_most))
+		return NO;
 	const double length = _across ? track.size.width : track.size.height, width = _across ? track.size.height : track.size.width;
-	if (length < 1.5 * width || !(_most > _least) || !isfinite(_most - _least)) // or a dial
+	if (length < 1.5 * width || !(_most > _least)) // or a dial
 		return NO;
 	CGRect knob = CGRectZero;
 	for (id child in value_of(el, kAXChildrenAttribute))

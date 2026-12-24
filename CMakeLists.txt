@@ -39,7 +39,7 @@ add_executable(macrdp
   server/remoteapps.m
   server/windowstream.m
   server/direct.m
-  server/handle.m
+  server/slider.m
   server/appaudio.m
   server/agent.m
   server/latencyclock.m
