@@ -33,7 +33,7 @@ bench() { # network, then options
 	[ "${PIPESTATUS[0]}" = 0 ] || rc=1
 	sleep 1
 }
-for name in ${*:-clean wifi loss1 loss3 bursts gaps jitter}; do
+for name in ${*:-clean clean clean clean wifi wifi loss1 loss3 bursts gaps jitter}; do
 	bench "$name" --tcp
 	bench "$name" --expect-udp
 done
