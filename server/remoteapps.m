@@ -1400,8 +1400,7 @@ static pid_t panel_service(CGRect frame)
 }
 
 // System Settings' panes are other processes', each in a window of its own that
-// is not on screen. Scrolling and typing sent to the app reach only what it
-// draws itself.
+// is not on screen. Events sent to the app reach only what it draws itself.
 - (void)lookForPanesIn:(CGRect)host
 {
 	const uint64_t now = mrdp_now_ns();
@@ -2134,12 +2133,6 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	return NO;
 }
 
-// What another process draws takes no clicks sent to it.
-- (BOOL)clicksNeedPointer:(uint32_t)number
-{
-	return (_aim.host == number && _aim.pid != _pid) || [self panel:number] != 0;
-}
-
 - (void)button:(int)button down:(BOOL)down on:(uint32_t)number x:(double)x y:(double)y
 {
 	CGPoint p;
@@ -2178,7 +2171,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 				usleep(120000);
 			}
 			mrdp_input_button_at(_input, button, false, p.x, p.y);
-			[self returnPointerAfter:[self clicksNeedPointer:number] ? 600 : 150];
+			[self returnPointerAfter:[self panel:number] ? 600 : 150];
 			return;
 		}
 		// The release of the click that opened a menu, over it by now, picks nothing.
@@ -2195,8 +2188,8 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		return;
 	}
 	[self keep];
-	const BOOL lent = _direct && [self clicksNeedPointer:number];
-	if (_borrowed && !lent)
+	const BOOL panel = _direct && [self panel:number];
+	if (_borrowed && !panel)
 	{
 		[self returnPointer];
 		[self point:&p in:number x:x y:y];
@@ -2211,8 +2204,11 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		return;
 	if (_direct)
 	{
-		if (![self attached:number] && !lent)
+		if (![self attached:number] && !panel)
 			[self wake:number];
+		// A pane hears that its app is active a little after the app.
+		while (_aim.pid != _pid && !panel && mrdp_now_ns() - _toldNs < 300 * NSEC_PER_MSEC)
+			usleep(10000);
 	}
 	else if (![self attached:number] && [self soonCovered:number at:p])
 	{
@@ -2244,10 +2240,10 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 			mrdp_input_button_at(_input, 0, false, p.x, p.y);
 		}
 	}
-	if (lent)
+	if (panel)
 		[self borrow:number at:p];
 	_buttonDown = YES;
-	if (_direct && !lent && button == 0)
+	if (_direct && !panel && button == 0)
 	{
 		const CGRect all = desktop();
 		_slider = [MRDPSlider at:CGPointMake(p.x + all.origin.x, p.y + all.origin.y) of:(__bridge AXUIElementRef)_app];
