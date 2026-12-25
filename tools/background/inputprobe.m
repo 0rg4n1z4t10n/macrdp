@@ -1237,16 +1237,6 @@ static void settings(void) {
 		printf("    %s%s\n", after.UTF8String, [before isEqual:after] ? " (NOTHING)" : "");
 		result(what, NO);
 	};
-	CGPoint (^row)(App *, NSString *) = ^CGPoint(App *a, NSString *name) {
-		NSMutableArray *texts = [NSMutableArray array];
-		collect(w, @"AXStaticText", 14, texts);
-		id b = nil;
-		for (id one in texts)
-			if (!b && [ax_get(one, @"AXValue") isEqual:name]) b = one;
-		const CGRect r = ax_frame(b), g = frame_of(a.window);
-		if (!b) printf("    (no '%s')\n", name.UTF8String);
-		return CGPointMake(CGRectGetMidX(r) - g.origin.x, CGRectGetMidY(r) - g.origin.y);
-	};
 	void (^again)(BOOL) = ^(BOOL active) {
 		[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.systempreferences.GeneralSettings"]];
 		sleep(4);
@@ -1255,6 +1245,15 @@ static void settings(void) {
 		if (active) activate(t);
 		told = NO;
 	};
+	again(NO);
+	App *drawn = drawer();
+	if (drawn) {
+		const CGPoint in = CGPointMake(250, 380);
+		try("  scroll the pane, sent to the app", ^{ scroll(t, pane); });
+		try("  scroll the pane, sent to its own process", ^{ scroll(drawn, in); });
+		try("  scroll up", ^{ for (int i = 0; i < 12; i++) wheel(drawn, in, 100, 0, 0), usleep(30000); });
+		try("  scroll the list, sent to the app", ^{ scroll(t, list); });
+	}
 	NSString *(^shown)(void) = ^NSString * {
 		NSMutableArray *names = [NSMutableArray array];
 		__block void (^walk)(id, int);
@@ -1272,81 +1271,35 @@ static void settings(void) {
 		walk = nil;
 		return [[names componentsJoinedByString:@"; "] substringToIndex:MIN((NSUInteger)500, [names componentsJoinedByString:@"; "].length)];
 	};
-	const char *const kinds[] = { "a click", "two clicks", "a click after telling the pane that it is active", "a click after telling it that it is key",
-		"a move, then a click", "a click by the pointer" };
-	for (int kind = 0; kind < 6; kind++) {
+	const char *const kinds[] = { "a click, the app told long before that it is active", "told just then", "told 100 ms before", "told 300 ms before",
+		"never told", "told long before, up at once", "two clicks, told just then", "by the pointer, in front for long", "by the pointer, in front just then" };
+	for (int kind = 0; kind < 9; kind++) {
 		record(t, t.window, 0x0d, 2);
-		again(YES);
+		const BOOL before = kind == 0 || kind == 5;
+		again(before);
+		usleep(300000);
 		App *d = drawer();
 		if (!d) break;
 		const CGPoint at = CGPointMake(213, 250);
-		NSString *before = shown();
-		if (kind == 0) printf("  the pane: %s\n", before.UTF8String);
-		if (kind == 2) record(d, d.window, 0x0d, 1);
-		if (kind == 2 || kind == 3) record(d, d.window, 1, 0), record(d, d.window, 2, 0);
-		if (kind == 4) for (int i = 0; i < 6; i++) move(d, CGPointMake(at.x - 20 + 4 * i, at.y));
-		usleep(100000);
-		if (kind == 5) {
+		NSString *was = shown();
+		if (kind == 0) printf("  the pane: %s\n", was.UTF8String);
+		if (kind == 1 || kind == 2 || kind == 3 || kind == 6) activate(t);
+		if (kind == 2) usleep(100000);
+		if (kind == 3) usleep(300000);
+		if (kind >= 7) {
 			[[NSRunningApplication runningApplicationWithProcessIdentifier:t.pid] activateWithOptions:NSApplicationActivateAllWindows];
-			usleep(700000);
+			usleep(kind == 7 ? 700000 : 20000);
 			hid(^{ press(d, d.window, at, 0, 1); });
+		} else if (kind == 5) {
+			mouse_in(d, d.window, kCGEventLeftMouseDown, at, 0, 1);
+			mouse_in(d, d.window, kCGEventLeftMouseUp, at, 0, 1);
 		} else press(d, d.window, at, 0, 1);
-		if (kind == 1) usleep(900000), press(d, d.window, at, 0, 1);
-		usleep(3500000);
+		if (kind == 6) usleep(700000), press(d, d.window, at, 0, 1);
+		usleep(3000000);
 		NSString *after = shown();
-		printf("%s on a row: %s\n", kinds[kind], [before isEqual:after] ? "NOTHING" : after.UTF8String);
+		printf("%s: %s\n", kinds[kind], [was isEqual:after] ? "NOTHING" : [@"opened " stringByAppendingString:[after substringToIndex:MIN((NSUInteger)120, after.length)]].UTF8String);
 		result("  and", NO);
 	}
-	[NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings"]];
-	sleep(8);
-	behind();
-	rest();
-	activate(t);
-	told = NO;
-	App *d = drawer();
-	NSMutableArray *fields = [NSMutableArray array];
-	collect(w, @"AXTextField", 16, fields);
-	id field = nil;
-	for (id one in fields) {
-		const CGRect r = ax_frame(one);
-		printf("a field %.0fx%.0f at %.0f,%.0f: '%s' '%s'\n", r.size.width, r.size.height, r.origin.x, r.origin.y,
-		       [ax_get(one, @"AXPlaceholderValue") description].UTF8String, [ax_get(one, @"AXValue") description].UTF8String);
-		if (r.origin.x > f.origin.x + 220) field = one;
-	}
-	if (d && field) {
-		const CGRect r = ax_frame(field), g = frame_of(d.window);
-		void (^says)(const char *) = ^(const char *what) {
-			usleep(400000);
-			printf("%s: the field says '%s', focused %s\n", what, [ax_get(field, @"AXValue") description].UTF8String, [ax_get(field, @"AXFocused") description].UTF8String);
-			result("  and", NO);
-		};
-		rest();
-		press(d, d.window, CGPointMake(CGRectGetMidX(r) - g.origin.x, CGRectGetMidY(r) - g.origin.y), 0, 1);
-		says("a click on it");
-		key(t, 0, 0);
-		says("a, to the app");
-		key(d, 11, 0);
-		says("b, to the drawer");
-		record(d, d.window, 0x0d, 1);
-		record(d, d.window, 1, 0);
-		record(d, d.window, 2, 0);
-		key(d, 8, 0);
-		says("c, to the drawer, told that it is active");
-		for (int i = 0; i < 2; i++) {
-			key(i ? t : d, 0, kCGEventFlagMaskCommand);
-			usleep(200000);
-			key(d, 7, 0);
-			says(i ? "Command-A to the app, then x" : "Command-A to the drawer, then x");
-			key(d, 2, 0);
-		}
-		key(d, 13, kCGEventFlagMaskCommand);
-		usleep(500000);
-		printf("Command-W to the drawer: %s\n", frame_of(t.window).size.width > 0 ? "NOTHING" : "the window closed");
-		key(t, 13, kCGEventFlagMaskCommand);
-		usleep(500000);
-		printf("Command-W to the app: %s\n", frame_of(t.window).size.width > 0 ? "NOTHING" : "the window closed");
-	}
-	record(t, t.window, 0x0d, 2);
 }
 
 int main(int argc, char **argv) {

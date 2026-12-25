@@ -1737,26 +1737,19 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	[self raised:number];
 }
 
-// Whether a window of the app covers some of this one of another.
+// Whether a window of the app is in front of this one of another.
 - (BOOL)isOver:(uint32_t)other
 {
 	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(
 	    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-	NSMutableArray<NSValue*>* ours = [NSMutableArray array];
 	for (NSDictionary* w in list)
 	{
-		CGRect f;
-		if ([w[(__bridge NSString*)kCGWindowLayer] intValue] != 0 ||
-		    !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString*)kCGWindowBounds], &f))
+		if ([w[(__bridge NSString*)kCGWindowLayer] intValue] != 0)
 			continue;
+		if ([w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue] == other)
+			return NO;
 		if ([w[(__bridge NSString*)kCGWindowOwnerPID] intValue] == _pid)
-			[ours addObject:[NSValue valueWithRect:NSRectFromCGRect(f)]];
-		if ([w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue] != other)
-			continue;
-		for (NSValue* v in ours)
-			if (CGRectIntersectsRect(NSRectToCGRect(v.rectValue), f))
-				return YES;
-		return NO;
+			return YES;
 	}
 	return NO;
 }

@@ -461,8 +461,11 @@ func tour(_ id: String) -> Never {
             let before = pane()
             let row = CGPoint(x: middle.x, y: 250)
             session.move(one, to: row)
-            session.button(0, down: true, one, at: row); session.button(0, down: false, one, at: row)
-            pump(3)
+            pump(0.3)
+            session.button(0, down: true, one, at: row)
+            pump(0.08)
+            session.button(0, down: false, one, at: row)
+            pump(4)
             let after = pane()
             let other = zip(before, after).filter { abs($0 - $1) > 12 }.count
             check(before.count == after.count && other * 20 > before.count, "a click on a row in the pane opens it: \(other) of \(before.count) points changed")
