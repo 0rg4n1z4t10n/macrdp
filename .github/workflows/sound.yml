@@ -21,7 +21,8 @@ jobs:
             -framework AppKit -framework AVFoundation -framework CoreAudio -framework CoreMedia -framework ScreenCaptureKit
       - run: |
           sw_vers -productVersion; sysctl -n hw.ncpu
-          for how in "fresh streams" "silence streams" "fresh streams" "fresh streams awake"; do
+          for how in "fresh loose" "fresh loose busy" "fresh loose streams" "fresh busy"; do
             perl -e 'alarm 110; exec @ARGV' build/soundprobe $how || true
             pkill -9 soundprobe || true
+            pkill -x yes || true
           done

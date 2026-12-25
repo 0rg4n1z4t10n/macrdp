@@ -1,12 +1,12 @@
 // soundprobe: whether a capture of one app hears the app's first sound, and
 // what makes it miss one.
 //
-//   soundprobe fresh|silence [busy] [awake] [streams]
+//   soundprobe fresh|silence [busy] [awake] [streams] [loose]
 //
 // fresh: new apps, each playing two sounds. silence: one app, after longer and
 // longer silences. busy: with every processor taken. awake: with the output
 // device kept running by this program. streams: the app draws in seven windows
-// all the time, and each is captured.
+// all the time, and each is captured. loose: the app doesn't keep the sound.
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <CoreAudio/CoreAudio.h>
@@ -55,7 +55,7 @@ static void run_for(double s)
 }
 @end
 
-static int player(BOOL draws)
+static int player(BOOL draws, BOOL loose)
 {
 	NSApplication* app = NSApplication.sharedApplication;
 	app.activationPolicy = NSApplicationActivationPolicyRegular;
@@ -84,7 +84,7 @@ static int player(BOOL draws)
 				                                  v.needsDisplay = YES;
 		                                  }];
 	Player* delegate = [Player new];
-	NSSound* glass = [NSSound soundNamed:@"Glass"];
+	NSSound* glass = loose ? nil : [NSSound soundNamed:@"Glass"];
 	glass.delegate = delegate;
 	NSFileHandle* in = NSFileHandle.fileHandleWithStandardInput;
 	in.readabilityHandler = ^(NSFileHandle* h) {
@@ -93,7 +93,7 @@ static int player(BOOL draws)
 			exit(0);
 		dispatch_async(dispatch_get_main_queue(), ^{
 			const double from = now();
-			const BOOL ok = [glass play];
+			const BOOL ok = [glass ?: [NSSound soundNamed:@"Glass"] play];
 			printf("      %.3f the app: play took %.0f ms, %d\n", from, (now() - from) * 1000, ok);
 			fflush(stdout);
 		});
@@ -283,7 +283,7 @@ static void one(int to, NSArray<Ear*>* ears, const char* what)
 	fflush(stdout);
 }
 
-static pid_t launch(const char* self, BOOL draws, int* to)
+static pid_t launch(const char* self, BOOL draws, BOOL loose, int* to)
 {
 	int p[2];
 	pipe(p);
@@ -292,7 +292,7 @@ static pid_t launch(const char* self, BOOL draws, int* to)
 	posix_spawn_file_actions_adddup2(&actions, p[0], 0);
 	posix_spawn_file_actions_addclose(&actions, p[1]);
 	pid_t pid = 0;
-	char* args[] = { (char*)self, "player", draws ? "draws" : NULL, NULL };
+	char* args[] = { (char*)self, "player", draws ? "draws" : "-", loose ? "loose" : "-", NULL };
 	posix_spawn(&pid, self, &actions, NULL, args, environ);
 	close(p[0]);
 	*to = p[1];
@@ -306,21 +306,22 @@ int main(int argc, char** argv)
 		setvbuf(stdout, NULL, _IOLBF, 0);
 		signal(SIGPIPE, SIG_IGN);
 		if (argc > 1 && !strcmp(argv[1], "player"))
-			return player(argc > 2);
+			return player(!strcmp(argv[2], "draws"), !strcmp(argv[3], "loose"));
 		[NSApplication sharedApplication];
-		BOOL busy = NO, awake = NO, silence = NO, streams = NO;
+		BOOL busy = NO, awake = NO, silence = NO, streams = NO, loose = NO;
 		for (int i = 1; i < argc; i++)
 		{
 			busy = busy || !strcmp(argv[i], "busy");
 			awake = awake || !strcmp(argv[i], "awake");
+			loose = loose || !strcmp(argv[i], "loose");
 			streams = streams || !strcmp(argv[i], "streams");
 			silence = silence || !strcmp(argv[i], "silence");
 		}
-		printf("==== %s%s%s%s\n", silence ? "silence" : "fresh", busy ? " busy" : "", awake ? " awake" : "",
-		       streams ? " streams" : "");
+		printf("==== %s%s%s%s%s\n", silence ? "silence" : "fresh", busy ? " busy" : "", awake ? " awake" : "",
+		       streams ? " streams" : "", loose ? " loose" : "");
 		watch_output();
 		NSMutableArray* tasks = [NSMutableArray array];
-		for (NSUInteger i = 0; busy && i < NSProcessInfo.processInfo.activeProcessorCount * 3; i++)
+		for (NSUInteger i = 0; busy && i < NSProcessInfo.processInfo.activeProcessorCount; i++)
 		{
 			NSTask* t = [NSTask new];
 			t.launchPath = @"/usr/bin/yes";
@@ -342,11 +343,11 @@ int main(int argc, char** argv)
 		}
 		Ear* mac = listen_to(0);
 		const double gaps[] = { 1, 5, 15, 30 };
-		const int rounds = silence ? 1 : 5;
+		const int rounds = silence ? 1 : loose ? 10 : 5;
 		for (int r = 0; r < rounds; r++)
 		{
 			int to = -1;
-			const pid_t pid = launch(argv[0], streams, &to);
+			const pid_t pid = launch(argv[0], streams, loose, &to);
 			Ear* its = nil;
 			for (int i = 0; i < 40 && !its; i++)
 			{
@@ -370,7 +371,7 @@ int main(int argc, char** argv)
 					snprintf(what, sizeof what, "after %.0f s", gaps[i]);
 					one(to, ears, what);
 				}
-			else
+			else if (!loose)
 				one(to, ears, "second sound");
 			for (Eye* e in eyes)
 				[e.stream stopCaptureWithCompletionHandler:^(NSError* x){
