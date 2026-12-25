@@ -14,7 +14,12 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
-**What's new in 0.0.15:**
+**What's new in 0.0.16:**
+- **Only watch, or point things out, without taking over.** In macrdp Viewer, choose before you connect or at any time while connected. While you point things out, the person at the Mac keeps their pointer and sees yours beside it, with your name: click or hold for a ring, drag to draw. While you only watch, nothing you do reaches the Mac. For a single app, the choice is in its Dock icon's menu. [How it works](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/viewer.md#watch-or-point-things-out-without-taking-over).
+- **The Mac decides what others may do.** **People Who Connect May**, in macrdp's menu, limits everyone to pointing things out or watching, Windows App and AI agents too. A line for each connection there changes it for that one. Both apply at once.
+- Both sides need this version to point things out.
+
+**In 0.0.15:**
 - **A remote app leaves the remote Mac alone.** What you click, type and scroll in an app's window goes straight to that app. The remote Mac's pointer stays where it is, the app in use there stays in front, and its windows keep their order, so somebody can go on working at it.
 - That Mac's pointer is still used for a moment for Look Up, and for drag and drop on macOS 15 and 26. System Settings, LibreOffice, and apps made with Tk or GTK 3 use it all the time.
 - If another app takes no notice of your clicks, choose **Use That Mac's Own Pointer** in its Dock icon's menu, on your Mac. **With This Mac's Pointer**, in macrdp's menu on the remote Mac, does the same for every app. [How it works](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/remote-apps.md).

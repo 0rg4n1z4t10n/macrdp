@@ -114,6 +114,21 @@ from macrdp Viewer**, in macrdp's menu on the remote Mac.
 macOS offers no public way to do this, so macrdp uses private ones, which a
 new version of macOS can change.
 
+## Only watching, or pointing things out
+
+The Dock icon's menu of a remote app has **Control**, **Point Things Out** and
+**Only Watch**; see [viewer.md](viewer.md#watch-or-point-things-out-without-taking-over).
+What is different for single apps:
+
+- Without control you can't open an app: it has to be open on the remote Mac.
+  Quitting it on your Mac leaves it open there.
+- Its windows keep the size they have there. You can still move them on your
+  screen: by any part while watching, by the title bar while pointing things out.
+- What you point out shows on the remote Mac where that window is in sight. Where
+  another window covers it, or on a screen of the app's own, nobody would see it,
+  so nothing is shown.
+- The clipboard isn't shared.
+
 ## How fast it is
 
 Measured on GitHub's test Macs, which are virtual machines without a screen,

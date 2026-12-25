@@ -84,6 +84,14 @@ Coordinates: the pointer tools take the pixel coordinates of the latest
 `screenshot_after: true` to wait for the screen to settle and return a
 screenshot.
 
+## When the Mac lets others only watch
+
+macrdp's menu on the controlled Mac has **People Who Connect May**. While it says
+Only Watch or Point Things Out, an agent can take screenshots and read the screen's
+state and the accessibility tree. Input, the clipboard, files and opening things
+fail with an error that says why. It can be changed at any time, for one
+connection too; the agent's is called macrdp-mcp there.
+
 ## What macrdp needs on the controlled Mac
 
 Screen Recording and Accessibility, as for any client. The accessibility tree
