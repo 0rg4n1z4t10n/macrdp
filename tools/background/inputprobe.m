@@ -568,45 +568,6 @@ static long region_of(App *a) {
 	return n;
 }
 
-// What it takes for a tooltip to come.
-static void tips(void) {
-	App *t = g_target;
-	const CGPoint button = centre(t, @"button"), always = centre(t, @"always");
-	hid(^{ mouse_in(t, t.window, kCGEventMouseMoved, CGPointMake(400, 400), 0, 0); });
-	usleep(300000);
-	const long region = region_of(t);
-	printf("the window's region is %ld\n", region);
-	rest();
-	activate(t);
-	usleep(400000);
-	id w = ax_window(t, t.window);
-	const char *const kinds[] = { "entered elsewhere, moved there", "entered there, one move", "entered there, then 8 moves", "without entering again",
-		"resized, entered there, 8 moves", "resized, entered with the next 300 numbers too, 8 moves", "resized, not entered again" };
-	for (int kind = 0; kind < 7; kind++) {
-		rest();
-		activate(t);
-		if (kind >= 4) {
-			CGSize size = { 560 + 20 * kind, 470 };
-			id v = CFBridgingRelease(AXValueCreate(kAXValueTypeCGSize, &size));
-			AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXSizeAttribute, (__bridge CFTypeRef)v);
-			usleep(500000);
-		}
-		g_target = load(@"target");
-		const CGPoint at = kind ? centre(g_target, @"button") : button;
-		if (kind != 3 && kind != 6) cross(t, YES, region, kind ? at : always);
-		if (kind == 5) for (int i = 1; i <= 300; i++) cross(t, YES, region + i, at);
-		if (kind == 0) for (int i = 0; i < 4; i++) move(t, CGPointMake(always.x + i, always.y));
-		if (kind == 1) move(t, at);
-		else for (int i = 0; i < 8; i++) move(t, CGPointMake(at.x - 8 + i, at.y));
-		usleep(2600000);
-		printf("%s: %lu windows above\n", kinds[kind], (unsigned long)raised_windows(t.pid).count);
-		result("  and", NO);
-		move(t, CGPointMake(-20, -20));
-		if (kind != 2 && kind != 5) cross(t, NO, region, CGPointMake(-20, -20));
-		usleep(600000);
-	}
-}
-
 static void hover(void) {
 	App *t = g_target;
 	const CGPoint always = centre(t, @"always"), whenkey = centre(t, @"whenkey");
@@ -799,6 +760,45 @@ static id ax_find(id el, NSString *role, NSString *title, int depth) {
 		if (found) return found;
 	}
 	return nil;
+}
+
+// What it takes for a tooltip to come.
+static void tips(void) {
+	App *t = g_target;
+	const CGPoint button = centre(t, @"button"), always = centre(t, @"always");
+	hid(^{ mouse_in(t, t.window, kCGEventMouseMoved, CGPointMake(400, 400), 0, 0); });
+	usleep(300000);
+	const long region = region_of(t);
+	printf("the window's region is %ld\n", region);
+	rest();
+	activate(t);
+	usleep(400000);
+	id w = ax_window(t, t.window);
+	const char *const kinds[] = { "entered elsewhere, moved there", "entered there, one move", "entered there, then 8 moves", "without entering again",
+		"resized, entered there, 8 moves", "resized, entered with the next 300 numbers too, 8 moves", "resized, not entered again" };
+	for (int kind = 0; kind < 7; kind++) {
+		rest();
+		activate(t);
+		if (kind >= 4) {
+			CGSize size = { 560 + 20 * kind, 470 };
+			id v = CFBridgingRelease(AXValueCreate(kAXValueTypeCGSize, &size));
+			AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXSizeAttribute, (__bridge CFTypeRef)v);
+			usleep(500000);
+		}
+		g_target = load(@"target");
+		const CGPoint at = kind ? centre(g_target, @"button") : button;
+		if (kind != 3 && kind != 6) cross(t, YES, region, kind ? at : always);
+		if (kind == 5) for (int i = 1; i <= 300; i++) cross(t, YES, region + i, at);
+		if (kind == 0) for (int i = 0; i < 4; i++) move(t, CGPointMake(always.x + i, always.y));
+		if (kind == 1) move(t, at);
+		else for (int i = 0; i < 8; i++) move(t, CGPointMake(at.x - 8 + i, at.y));
+		usleep(2600000);
+		printf("%s: %lu windows above\n", kinds[kind], (unsigned long)raised_windows(t.pid).count);
+		result("  and", NO);
+		move(t, CGPointMake(-20, -20));
+		if (kind != 2 && kind != 5) cross(t, NO, region, CGPointMake(-20, -20));
+		usleep(600000);
+	}
 }
 
 // Open and save panels, whose contents another process draws.
