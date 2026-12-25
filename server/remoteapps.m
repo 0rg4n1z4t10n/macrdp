@@ -412,6 +412,7 @@ typedef struct
 
 	MRDPCursor* _cursor;
 	dispatch_queue_t _shapeQueue;
+	dispatch_queue_t _orderQueue;
 	CGPoint _shapeAt;      // under _frameLock
 	BOOL _shapeWaiting;    // under _frameLock
 	uint64_t _shapeSerial;
@@ -435,6 +436,7 @@ typedef struct
 	                                                             DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
 	_sizeQueue = dispatch_queue_create("macrdp.apps.size", DISPATCH_QUEUE_SERIAL);
 	_shapeQueue = dispatch_queue_create("macrdp.apps.shape", DISPATCH_QUEUE_SERIAL);
+	_orderQueue = dispatch_queue_create("macrdp.apps.order", DISPATCH_QUEUE_SERIAL);
 	_windows = [NSMutableDictionary dictionary];
 	_frames = [NSMutableDictionary dictionary];
 	_elements = [NSMutableDictionary dictionary];
@@ -1815,7 +1817,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 
 - (void)keep:(uint32_t)top of:(pid_t)front
 {
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC), _shapeQueue, ^{
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), _orderQueue, ^{
 		pid_t now = 0;
 		if (front_process(&now) && now == front && top_window(front) == top && [self isOver:top])
 		{
