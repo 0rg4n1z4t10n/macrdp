@@ -3,8 +3,9 @@
 //   macrdp-bench --host 127.0.0.1 [--port 3399] [--user NAME] [--seconds 10]
 //                [--codec auto|hevc444|hevc|h264] [--fps 60] [--size WxH]
 //                [--latency FILE] [--min-frames N] [--expect-codec NAME]
-//                [--move-test] [--json FILE] [--tcp] [--expect-udp] [--expect-tcp]
+//                [--ask NAME] [--ask-code FILE] [--move-test] [--json FILE] [--tcp] [--expect-udp] [--expect-tcp]
 //
+// --ask: asks the person at the Mac to be let in, and writes the code to FILE.
 // The password comes from the MACRDP_PASSWORD environment variable. With
 // --latency, it reads the colour of capturebench --animate's square in every
 // picture and, from when capturebench drew that colour, measures latency
@@ -32,6 +33,7 @@ var options = ViewerOptions()
 options.user = arg("--user") ?? NSUserName()
 options.password = ProcessInfo.processInfo.environment["MACRDP_PASSWORD"] ?? ""
 options.fps = Int(arg("--fps") ?? "60") ?? 60
+options.askAs = arg("--ask")
 options.decodeBGRA = true
 options.trustNewCertificate = true
 options.udp = !flag("--tcp")
@@ -133,6 +135,11 @@ func readFrame(_ image: CVPixelBuffer, captureNs: UInt64, decodedNs: UInt64, ref
 let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!)
 let session = ViewerSession(endpoint: endpoint, hostKey: "bench:\(host):\(port)", options: options, renderer: nil)
 session.onFrame = { image, captureNs, decodedNs, refresh in readFrame(image, captureNs: captureNs, decodedNs: decodedNs, refresh: refresh) }
+session.onAsking = { code, seconds in
+    print("macrdp-bench: asking, code \(code), \(seconds) s")
+    fflush(stdout)
+    if let file = arg("--ask-code") { try? Data(code.utf8).write(to: URL(fileURLWithPath: file)) }
+}
 session.onWelcome = { w in
     welcome = w
     print("macrdp-bench: connected to \(w.hostName): \(w.width)x\(w.height) \(w.codec.shortName), display \(Int(w.displayWidth))x\(Int(w.displayHeight)) points")

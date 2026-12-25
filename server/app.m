@@ -11,12 +11,14 @@
 #include <stdlib.h>
 
 #import "app.h"
+#import "ask.h"
 #import "capture.h"
 #import "log.h"
 #include "settings.h"
 #import "latencyclock.h"
 #include "viewer.h"
 
+static NSString* const kAsk = @"LetPeopleAsk";
 static NSString* const kVirtualDisplay = @"VirtualDisplay";
 static NSString* const kAVC444 = @"AVC444"; // before 0.0.8; now the codec setting
 
@@ -77,6 +79,7 @@ void mrdp_app_prepare(bool appMode, mrdp_config* config)
 
 		NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
 		config->virtualDisplay = [d boolForKey:kVirtualDisplay];
+		config->ask = [d boolForKey:kAsk];
 		load_settings(config);
 		char line[1024];
 		mrdp_settings_describe(config, line, sizeof(line));
@@ -151,7 +154,7 @@ static NSArray<NSString*>* addresses(void)
 - (void)updateIcon
 {
 	const BOOL ok = mrdp_capture_has_access() && AXIsProcessTrusted();
-	NSString* symbol = ok ? @"display" : @"exclamationmark.triangle";
+	NSString* symbol = !ok ? @"exclamationmark.triangle" : MRDPVisit.all.count ? @"eye.fill" : @"display";
 	NSImage* image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:@"macrdp"];
 	image.template = YES;
 	self.item.button.image = image;
@@ -241,6 +244,22 @@ static NSArray<NSString*>* addresses(void)
 		v.toolTip = @"The macrdp Viewer app for iPhone, iPad and Mac connects over its own fast "
 		            @"protocol (HEVC); other apps use RDP on the port above.";
 	}
+	NSMenuItem* ask = [self add:menu title:@"Let People Ask to Connect" action:@selector(toggleAsk:)];
+	ask.state = self.config->ask ? NSControlStateValueOn : NSControlStateValueOff;
+	ask.toolTip = @"Someone with macrdp Viewer can ask to connect without a password. A popup here shows who it "
+	              @"is, and you accept or decline. The password still works too.";
+	if (self.config->ask && mrdp_ask_paused() > 0)
+		[self add:menu
+		     title:[NSString stringWithFormat:@"    No requests for another %.0f minutes: take them again",
+		                                      ceil(mrdp_ask_paused() / 60)]
+		    action:@selector(resumeAsking:)];
+	for (MRDPVisit* visit in MRDPVisit.all)
+	{
+		NSMenuItem* mi = [self add:menu
+		                     title:[NSString stringWithFormat:@"    \u201c%@\u201d sees this Mac: stop", visit.name]
+		                    action:@selector(stopVisit:)];
+		mi.representedObject = visit;
+	}
 	[menu addItem:NSMenuItem.separatorItem];
 
 	NSMenuItem* vd = [self add:menu
@@ -277,6 +296,23 @@ static NSArray<NSString*>* addresses(void)
 {
 	[NSPasteboard.generalPasteboard clearContents];
 	[NSPasteboard.generalPasteboard setString:sender.representedObject forType:NSPasteboardTypeString];
+}
+
+- (void)toggleAsk:(NSMenuItem*)sender
+{
+	self.config->ask = !self.config->ask;
+	[NSUserDefaults.standardUserDefaults setBool:self.config->ask forKey:kAsk];
+	MRDP_INFO("macrdp Viewer %s ask to be let in", self.config->ask ? "can now" : "can no longer");
+}
+
+- (void)resumeAsking:(id)sender
+{
+	mrdp_ask_pause(0);
+}
+
+- (void)stopVisit:(NSMenuItem*)sender
+{
+	[(MRDPVisit*)sender.representedObject stop];
 }
 
 - (void)toggleVirtualDisplay:(NSMenuItem*)sender

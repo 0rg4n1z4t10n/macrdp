@@ -1,7 +1,7 @@
 // viewerhost: macrdp's side of the viewer's protocol alone, without RDP or
 // FreeRDP: what tests, or another program, need to serve a Mac's apps.
 //
-//   viewerhost PORT CERTIFICATE KEY [--set KEY=VALUE]...
+//   viewerhost PORT CERTIFICATE KEY [--ask] [--set KEY=VALUE]...
 //
 // The password is MACRDP_PASSWORD. Built by build-viewerhost.sh.
 
@@ -30,7 +30,8 @@ int main(int argc, char** argv)
 		config.certFile = argv[2];
 		config.keyFile = argv[3];
 		mrdp_settings_defaults(&config);
-		for (int i = 4; i + 1 < argc; i += 2)
+		config.ask = argc > 4 && strcmp(argv[4], "--ask") == 0;
+		for (int i = config.ask ? 5 : 4; i + 1 < argc; i += 2)
 			if (strcmp(argv[i], "--set") || !mrdp_settings_parse(&config, argv[i + 1]))
 				return 2;
 		setvbuf(stderr, NULL, _IOLBF, 0);

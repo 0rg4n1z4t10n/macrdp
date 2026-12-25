@@ -10,6 +10,9 @@
 
 typedef struct mrdp_input mrdp_input;
 
+// The user data (kCGEventSourceUserData) of the events made here, so that macrdp knows its own.
+#define MRDP_INPUT_MARK 0x6d72647000000001ll
+
 // bounds: the shared display in global points. width/height: the RDP desktop
 // size in pixels. Client coordinates are scaled from one to the other.
 mrdp_input* mrdp_input_new(CGRect bounds, uint32_t width, uint32_t height);

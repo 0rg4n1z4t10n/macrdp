@@ -49,6 +49,8 @@ static void usage(const char* app)
 	        "  --auth MODE       system (default): the macOS password of this user\n"
 	        "                    password: the MACRDP_PASSWORD environment variable\n"
 	        "                    none: no password (testing only)\n"
+	        "  --ask             let macrdp Viewer ask the person at this Mac to accept it,\n"
+	        "                    instead of a password (as in the app's menu)\n"
 	        "  --nla             require Network Level Authentication: the password is checked\n"
 	        "                    before the session starts (needs --auth password for now)\n"
 	        "  --display ID      display to share (default: main display)\n"
@@ -259,6 +261,7 @@ int main(int argc, char* argv[])
 			OPT_CERT,
 			OPT_KEY,
 			OPT_AUTH,
+			OPT_ASK,
 			OPT_DISPLAY,
 			OPT_FPS,
 			OPT_MAX_WIDTH,
@@ -283,6 +286,7 @@ int main(int argc, char* argv[])
 			{ "cert", required_argument, NULL, OPT_CERT },
 			{ "key", required_argument, NULL, OPT_KEY },
 			{ "auth", required_argument, NULL, OPT_AUTH },
+			{ "ask", no_argument, NULL, OPT_ASK },
 			{ "display", required_argument, NULL, OPT_DISPLAY },
 			{ "fps", required_argument, NULL, OPT_FPS },
 			{ "max-width", required_argument, NULL, OPT_MAX_WIDTH },
@@ -332,6 +336,9 @@ int main(int argc, char* argv[])
 						usage(argv[0]);
 						return 2;
 					}
+					break;
+				case OPT_ASK:
+					g_config.ask = true;
 					break;
 				case OPT_DISPLAY:
 					g_config.display = (CGDirectDisplayID)strtoul(optarg, NULL, 10);

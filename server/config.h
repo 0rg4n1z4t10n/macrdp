@@ -40,6 +40,7 @@ typedef struct
 	int appsDisplay;    // remote apps' windows go on a virtual display of their own
 	int appsPointer;    // remote apps are worked with this Mac's own pointer
 	int viewerUDP;      // macrdp Viewer gets its pictures by UDP where that works
+	bool ask;           // macrdp Viewer can ask the person at this Mac to let it in (ask.h)
 } mrdp_config;
 
 typedef enum

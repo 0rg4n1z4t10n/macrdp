@@ -31,6 +31,8 @@ add_executable(macrdp
   server/input.m
   server/gestures.m
   server/auth.m
+  server/ask.m
+  server/askcode.c
   server/vdisplay.m
   server/app.m
   server/settings.c

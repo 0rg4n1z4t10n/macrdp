@@ -34,9 +34,12 @@
 #include <unistd.h>
 
 #include <openssl/err.h>
+#include <openssl/rand.h>
 #include <openssl/ssl.h>
 
 #import "agent.h"
+#import "ask.h"
+#include "askcode.h"
 #import "auth.h"
 #import "capture.h"
 #import "cursor.h"
@@ -70,6 +73,7 @@ enum
 	MSG_GESTURE = 13,
 	MSG_LINKED = 14, // from here on the viewer numbers its messages (viewerlink.h)
 	MSG_NUMBERED = 15,
+	MSG_ASK_NUMBER = 20, // asking to be let in (ask.h)
 	// server -> viewer
 	MSG_WELCOME = 64,
 	MSG_FORMAT = 65,
@@ -78,6 +82,9 @@ enum
 	MSG_CURSOR_SHAPE = 68,
 	MSG_CURSOR_POS = 69,
 	MSG_RESPONSE = 70,
+	MSG_ASK_COMMITMENT = 80,
+	MSG_ASK_REVEAL = 81,
+	MSG_ENDED = 82,
 };
 
 enum
@@ -87,6 +94,7 @@ enum
 	HELLO_HEVC444 = 4, // can decode HEVC 4:4:4
 	HELLO_APPS = 8,    // wants an app's windows rather than the whole screen
 	HELLO_UDP = 16,    // can take messages by UDP
+	HELLO_ASK = 128,   // asks the person at this Mac to be let in, rather than with a password
 };
 
 static atomic_int g_sessions;
@@ -117,6 +125,10 @@ int mrdp_viewer_sessions(void)
 	size_t _writeOffset;
 	atomic_bool _closing;
 	MRDPViewerLink* _link;
+	MRDPPermission* _permission;
+	MRDPVisit* _visit; // let in by the person here
+	atomic_bool _ending; // once what is queued is sent
+	uint64_t _endNs;
 	NSMutableArray<NSData*>* _in; // what came by UDP, under _outLock
 	uint64_t _rateNs;
 
@@ -166,14 +178,14 @@ int mrdp_viewer_sessions(void)
 
 - (void)queue:(NSData*)data
 {
-	if (atomic_load(&_closing) || [_link send:data])
+	if (atomic_load(&_closing) || atomic_load(&_ending) || [_link send:data])
 		return;
 	[self queueTCP:data];
 }
 
 - (void)queueTCP:(NSData*)data
 {
-	if (atomic_load(&_closing))
+	if (atomic_load(&_closing) || atomic_load(&_ending))
 		return;
 	os_unfair_lock_lock(&_outLock);
 	[_out addObject:data];
@@ -421,6 +433,8 @@ int mrdp_viewer_sessions(void)
 
 - (void)handle:(uint8_t)type reader:(reader*)r
 {
+	if (atomic_load(&_ending))
+		return;
 	if (_apps && [_apps handle:type reader:r])
 		return;
 	switch (type)
@@ -550,6 +564,7 @@ int mrdp_viewer_sessions(void)
 // then bytes.
 - (void)request:(reader*)r
 {
+	const BOOL visitor = _visit != nil;
 	const uint32_t rid = get32(r);
 	char* name = getstr(r);
 	const uint32_t jsonLength = get32(r);
@@ -572,7 +587,7 @@ int mrdp_viewer_sessions(void)
 	};
 	__weak MRDPViewerSession* weak = self;
 	MRDP_DBG("viewer %s: request %u %s", _peerName, rid, method.UTF8String);
-	mrdp_agent_request(&ctx, method, args, payload, ^(BOOL ok, NSString* error, NSDictionary* result, NSData* bytes) {
+	MRDPAgentReply reply = ^(BOOL ok, NSString* error, NSDictionary* result, NSData* bytes) {
 		MRDPViewerSession* s = weak;
 		if (!s)
 			return;
@@ -587,7 +602,133 @@ int mrdp_viewer_sessions(void)
 		if (bytes)
 			[m appendData:bytes];
 		[s queue:finish(m)];
-	});
+	};
+	// The person who let it in sees the screen, not what requests do: files, the clipboard, other apps.
+	if (visitor)
+		return reply(NO, @"Only a connection signed in with the password can do that.", nil, nil);
+	mrdp_agent_request(&ctx, method, args, payload, reply);
+}
+
+// ---- Being let in by the person at this Mac (ask.h) ----
+
+// The viewer is told why and the connection ends. Any thread.
+- (void)endVisit:(NSString*)why
+{
+	NSMutableData* m = message(MSG_ENDED);
+	putstr(m, why.UTF8String);
+	os_unfair_lock_lock(&_outLock);
+	[_out removeAllObjects];
+	_outBytes = _writing.length;
+	[_out addObject:finish(m)];
+	_outBytes += m.length;
+	os_unfair_lock_unlock(&_outLock);
+	_endNs = mrdp_now_ns() + 1000000000ull;
+	atomic_store(&_ending, true);
+	[self wake];
+}
+
+- (void)refuse:(NSString*)why
+{
+	NSMutableData* m = message(MSG_ENDED);
+	putstr(m, why.UTF8String);
+	[self sendNow:finish(m)];
+}
+
+// Before the socket stops blocking. 0: not let in, and the viewer knows why.
+- (mrdp_mode)ask:(NSString*)who wantsApps:(BOOL)apps name:(NSString**)name
+{
+	uint8_t secret[MRDP_ASK_BYTES], ours[MRDP_ASK_BYTES], commitment[MRDP_ASK_BYTES];
+	NSString* why = nil;
+	if (!_config.ask)
+		why = @"That Mac takes no requests. The person there can allow them in macrdp's menu, with Let People "
+		      @"Ask to Connect. Or sign in with the Mac's password.";
+	else if (apps)
+		why = @"Asking is for the whole screen. To open single apps, sign in with the Mac's password.";
+	else if (SSL_version(_ssl) != TLS1_3_VERSION || RAND_bytes(ours, sizeof(ours)) != 1 ||
+	         SSL_export_keying_material(_ssl, secret, sizeof(secret), MRDP_ASK_LABEL, strlen(MRDP_ASK_LABEL), NULL, 0,
+	                                    0) != 1)
+		why = @"This connection is not one that can be checked at both ends.";
+	else
+		why = mrdp_ask_nobody_there();
+	if (why)
+	{
+		[self refuse:why];
+		return 0;
+	}
+	mrdp_ask_commitment(ours, commitment);
+	NSMutableData* m = message(MSG_ASK_COMMITMENT);
+	[m appendBytes:commitment length:sizeof(commitment)];
+	if (![self sendNow:finish(m)])
+		return 0;
+	NSData* answer = [self readMessage:64];
+	if (answer.length != 1 + MRDP_ASK_BYTES || ((const uint8_t*)answer.bytes)[0] != MSG_ASK_NUMBER)
+		return 0;
+	const uint32_t code = mrdp_ask_code(secret, (const uint8_t*)answer.bytes + 1, ours);
+
+	__weak MRDPViewerSession* weak = self;
+	MRDPAsk* ask = [[MRDPAsk alloc] initWithName:who
+	                                     address:@(_peerName)
+	                                        code:code
+	                                    answered:^{
+		                                    [weak wake];
+	                                    }];
+	why = [ask begin];
+	if (why)
+	{
+		[self refuse:why];
+		return 0;
+	}
+	m = message(MSG_ASK_REVEAL);
+	[m appendBytes:ours length:sizeof(ours)];
+	put16(m, (uint16_t)mrdp_ask_seconds);
+	if (![self sendNow:finish(m)])
+	{
+		[ask withdraw];
+		return 0;
+	}
+	while (!ask.isAnswered)
+	{
+		struct pollfd fds[2] = { { .fd = _fd, .events = POLLIN }, { .fd = _wake[0], .events = POLLIN } };
+		if (poll(fds, 2, -1) < 0 && errno != EINTR)
+			break;
+		if (fds[0].revents) // it has nothing to say now: it left
+			break;
+		char drain[16];
+		while (read(_wake[0], drain, sizeof(drain)) > 0)
+		{
+		}
+	}
+	[ask withdraw];
+	if (ask.why)
+		[self refuse:ask.why];
+	*name = ask.name;
+	return ask.mode;
+}
+
+- (NSData*)readMessage:(uint32_t)most
+{
+	uint8_t head[4];
+	if (![self read:head length:4])
+		return nil;
+	const uint32_t len = (uint32_t)head[0] | ((uint32_t)head[1] << 8) | ((uint32_t)head[2] << 16) |
+	                     ((uint32_t)head[3] << 24);
+	if (len < 1 || len > most)
+		return nil;
+	NSMutableData* body = [NSMutableData dataWithLength:len];
+	return [self read:body.mutableBytes length:len] ? body : nil;
+}
+
+- (BOOL)read:(uint8_t*)to length:(uint32_t)length
+{
+	uint32_t got = 0;
+	while (got < length)
+	{
+		const int n = SSL_read(_ssl, to + got, (int)(length - got));
+		if (n <= 0)
+			return NO;
+		got += (uint32_t)n;
+	}
+	return YES;
 }
 
 - (void)sendCursor
@@ -763,6 +904,8 @@ int mrdp_viewer_sessions(void)
 		os_unfair_lock_lock(&_outLock);
 		const BOOL more = _out.count > 0 || _writing != nil;
 		os_unfair_lock_unlock(&_outLock);
+		if (atomic_load(&_ending) && (!more || mrdp_now_ns() > _endNs))
+			return;
 		if (more && !wantWrite)
 			continue;
 		struct pollfd fds[2] = {
@@ -817,29 +960,10 @@ static SSL_CTX* g_ctx;
 	}
 
 	// The hello: who it is and what it can show.
-	uint8_t head[4];
-	int got = 0;
-	while (got < 4)
-	{
-		const int n = SSL_read(_ssl, head + got, 4 - got);
-		if (n <= 0)
-			return;
-		got += n;
-	}
-	const uint32_t len = (uint32_t)head[0] | ((uint32_t)head[1] << 8) | ((uint32_t)head[2] << 16) |
-	                     ((uint32_t)head[3] << 24);
-	if (len < 1 || len > 8192)
+	NSData* body = [self readMessage:8192];
+	if (!body)
 		return;
-	NSMutableData* body = [NSMutableData dataWithLength:len];
-	got = 0;
-	while (got < (int)len)
-	{
-		const int n = SSL_read(_ssl, (uint8_t*)body.mutableBytes + got, (int)len - got);
-		if (n <= 0)
-			return;
-		got += n;
-	}
-	reader r = { (const uint8_t*)body.bytes + 1, len - 1, false };
+	reader r = { (const uint8_t*)body.bytes + 1, body.length - 1, false };
 	if (((const uint8_t*)body.bytes)[0] != MSG_HELLO)
 		return;
 	const uint16_t version = get16(&r);
@@ -851,15 +975,30 @@ static SSL_CTX* g_ctx;
 	const uint32_t kbps = get32(&r);
 	char* user = getstr(&r);
 	char* password = getstr(&r);
+	const BOOL asks = (flags & HELLO_ASK) != 0;
+	NSString* visitor = nil;
+	mrdp_mode let = 0;
+	if (asks)
+	{
+		char* who = getstr(&r);
+		if (!r.bad && version >= 1)
+			let = [self ask:(who ? [NSString stringWithUTF8String:who] : nil) ?: @"" wantsApps:(flags & HELLO_APPS) != 0
+			           name:&visitor];
+		free(who);
+	}
 	const BOOL ok = !r.bad && version >= 1 &&
-	                mrdp_authenticate(_config.auth, user ? user : "", "", password ? password : "");
+	                (asks ? let != 0
+	                      : mrdp_authenticate(_config.auth, user ? user : "", "", password ? password : ""));
 	if (password)
 	{
 		memset(password, 0, strlen(password));
 		free(password);
 	}
-	MRDP_INFO("viewer %s: user '%s' %s", _peerName, user ? user : "", ok ? "signed in" : "refused");
+	MRDP_INFO("viewer %s: %s '%s' %s", _peerName, asks ? "visitor" : "user", asks ? visitor.UTF8String : user ? user : "",
+	          ok ? (asks ? "let in" : "signed in") : "refused");
 	free(user);
+	if (asks && !ok)
+		return;
 
 	// The picture: the Mac's screen scaled down (never up) to fit the
 	// viewer's box, in the Mac's own shape.
@@ -963,9 +1102,22 @@ static SSL_CTX* g_ctx;
 			MRDP_ERR("viewer %s: could not start capture", _peerName);
 	}
 
+	_permission = [[MRDPPermission alloc] initWithName:visitor ?: @(_peerName)];
+	if (asks)
+	{
+		_permission.most = let;
+		__weak MRDPViewerSession* weak = self;
+		_visit = [[MRDPVisit alloc] initWithName:visitor
+		                              permission:_permission
+		                                    stop:^(NSString* why) {
+			                                    [weak endVisit:why];
+		                                    }];
+	}
 	[self runLoop];
 
 	atomic_store(&_closing, true);
+	[_visit ended];
+	[_permission end];
 	[_apps stop];
 	_apps = nil;
 	dispatch_sync(_encodeQueue, ^{

@@ -46,6 +46,7 @@ enum Msg {
     /// From here on this side's messages are numbered (Link.swift).
     static let linked: UInt8 = 14
     static let numbered: UInt8 = 15
+    static let askNumber: UInt8 = 20
     // server -> viewer
     static let welcome: UInt8 = 64
     static let format: UInt8 = 65
@@ -55,6 +56,9 @@ enum Msg {
     static let cursorPos: UInt8 = 69
     static let linkOffer: UInt8 = 71
     static let numberedBack: UInt8 = 72
+    static let askCommitment: UInt8 = 80
+    static let askReveal: UInt8 = 81
+    static let ended: UInt8 = 82
 }
 
 enum HelloFlag {
@@ -62,6 +66,7 @@ enum HelloFlag {
     static let hevc: UInt16 = 2
     static let hevc444: UInt16 = 4
     static let udp: UInt16 = 16
+    static let ask: UInt16 = 128
 }
 
 struct MessageWriter {

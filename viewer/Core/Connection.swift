@@ -39,6 +39,8 @@ final class ViewerConnection {
     private let endpoint: NWEndpoint
     private let hostKey: String
     private let trustNewCertificate: Bool
+    /// Asking to be let in: the certificate is remembered only once someone has compared the code.
+    private let asking: Bool
     private var seenFingerprint: String?
     private var closed = false
 
@@ -52,17 +54,19 @@ final class ViewerConnection {
     var onReady: (() -> Void)?
     var onClose: ((ConnectionError?) -> Void)?
 
-    init(endpoint: NWEndpoint, hostKey: String, trustNewCertificate: Bool) {
+    init(endpoint: NWEndpoint, hostKey: String, trustNewCertificate: Bool, asking: Bool = false) {
         self.endpoint = endpoint
         self.hostKey = hostKey
         self.trustNewCertificate = trustNewCertificate
+        self.asking = asking
     }
 
     func start() {
         let tls = NWProtocolTLS.Options()
         let hostKey = self.hostKey
         let trustNew = trustNewCertificate
-        sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
+        let asking = self.asking
+        sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, asking ? .TLSv13 : .TLSv12)
         sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { [weak self] _, trust, complete in
             let secTrust = sec_trust_copy_ref(trust).takeRetainedValue()
             guard let chain = SecTrustCopyCertificateChain(secTrust) as? [SecCertificate],
@@ -77,7 +81,7 @@ final class ViewerConnection {
                 complete(false)
                 return
             }
-            CertificateStore.remember(fp, for: hostKey)
+            if !asking { CertificateStore.remember(fp, for: hostKey) }
             complete(true)
         }, queue)
 
@@ -126,6 +130,19 @@ final class ViewerConnection {
         connection?.cancel()
         currentLink?.stop()
         onClose?(error)
+    }
+
+    func rememberCertificate() {
+        if let fp = seenFingerprint { CertificateStore.remember(fp, for: hostKey) }
+    }
+
+    /// A secret that only the two ends of this TLS connection have (RFC 9266).
+    func secret(label: String, count: Int) -> Data? {
+        guard let tls = connection?.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
+              let made = label.withCString({ sec_protocol_metadata_create_secret(tls.securityProtocolMetadata, label.utf8.count, $0, count) })
+        else { return nil }
+        let secret = Data(made as DispatchData)
+        return secret.count == count ? secret : nil
     }
 
     func cancel() {

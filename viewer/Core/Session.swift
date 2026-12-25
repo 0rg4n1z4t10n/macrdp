@@ -10,6 +10,8 @@ import Network
 public struct ViewerOptions {
     public var user = ""
     public var password = ""
+    /// The name to ask the person at the Mac under to be let in, rather than with a password.
+    public var askAs: String?
     public var codec: ViewerCodec = .auto
     public var fps: Int = 60
     public var inflight: Int = 2
@@ -120,7 +122,12 @@ public final class ViewerSession {
     public private(set) var welcome: ViewerWelcome?
     public private(set) var codec: ViewerCodec = .hevc
 
+    private var ask: AskCode?
+    private var endedWhy: String?
+
     // Callbacks, all on the main queue except onFrame.
+    /// The person at the Mac is being asked: the code that their screen shows too, and how many seconds they have.
+    public var onAsking: ((String, Int) -> Void)?
     public var onWelcome: ((ViewerWelcome) -> Void)?
     public var onClose: ((String?, String?) -> Void)? // message, a new certificate's fingerprint
     public var onStats: ((ViewerStats) -> Void)?
@@ -133,7 +140,8 @@ public final class ViewerSession {
     public init(endpoint: NWEndpoint, hostKey: String, options: ViewerOptions, renderer: FrameRenderer?) {
         self.options = options
         self.renderer = renderer
-        connection = ViewerConnection(endpoint: endpoint, hostKey: hostKey, trustNewCertificate: options.trustNewCertificate)
+        connection = ViewerConnection(endpoint: endpoint, hostKey: hostKey, trustNewCertificate: options.trustNewCertificate,
+                                      asking: options.askAs != nil)
         decoder.wantBGRA = options.decodeBGRA
         decoder.onDecoded = { [weak self] image, info, decodedNs in self?.decoded(image, info, decodedNs) }
         decoder.onError = { [weak self] status in self?.decodeFailed(status) }
@@ -143,7 +151,7 @@ public final class ViewerSession {
             guard let self else { return }
             self.pingTimer?.cancel()
             var fingerprint: String?
-            var message = error?.description
+            var message = self.endedWhy ?? error?.description
             if case .certificateChanged(let fp)? = error { fingerprint = fp }
             if !self.welcomed && message == nil { message = "macrdp closed the connection." }
             DispatchQueue.main.async { self.onClose?(message, fingerprint) }
@@ -171,6 +179,7 @@ public final class ViewerSession {
         var flags = options.video ? HelloFlag.video : 0
         if VideoDecoder.canDecodeHEVC { flags |= HelloFlag.hevc | HelloFlag.hevc444 }
         if options.udp { flags |= HelloFlag.udp }
+        if options.askAs != nil { flags |= HelloFlag.ask }
         send { w in
             w = MessageWriter(Msg.hello, capacity: 128)
             w.u16(1)
@@ -181,8 +190,9 @@ public final class ViewerSession {
             w.u32(UInt32(clamping: options.maxWidth))
             w.u32(UInt32(clamping: options.maxHeight))
             w.u32(UInt32(clamping: options.bitrateKbps))
-            w.str(options.user)
-            w.str(options.password)
+            w.str(options.askAs == nil ? options.user : "")
+            w.str(options.askAs == nil ? options.password : "")
+            if let name = options.askAs { w.str(name) }
         }
     }
 
@@ -246,11 +256,14 @@ public final class ViewerSession {
             let codec = ViewerCodec(rawValue: r.u8()) ?? .hevc
             let dw = Double(r.f32()), dh = Double(r.f32())
             let host = r.str()
-            guard ok else {
+            guard ok, options.askAs == nil || ask?.revealed == true else {
                 connection.cancel()
-                DispatchQueue.main.async { self.onClose?(message.isEmpty ? "Sign-in failed." : message, nil) }
+                let why = options.askAs != nil ? "\(host) runs an older macrdp, which can't be asked. Update it there, or sign in with the password."
+                    : message.isEmpty ? "Sign-in failed." : message
+                DispatchQueue.main.async { self.onClose?(why, nil) }
                 return
             }
+            if options.askAs != nil { connection.rememberCertificate() }
             welcomed = true
             self.codec = codec
             var w = ViewerWelcome(width: width, height: height, codec: codec, displayWidth: dw, displayHeight: dh, hostName: host)
@@ -258,6 +271,19 @@ public final class ViewerSession {
             welcome = w
             DispatchQueue.main.async { self.onWelcome?(w) }
             startPings()
+        case Msg.askCommitment:
+            guard options.askAs != nil, ask == nil, let secret = connection.secret(label: AskCode.label, count: AskCode.size),
+                  let a = AskCode(secret: secret, commitment: Data(r.rest())) else { return askFailed() }
+            ask = a
+            send { w in w = MessageWriter(Msg.askNumber, capacity: 64); w.raw(a.number) }
+        case Msg.askReveal:
+            let number = Data(r.bytes(AskCode.size))
+            let seconds = Int(r.u16())
+            guard !r.bad, let code = ask?.reveal(number) else { return askFailed() }
+            DispatchQueue.main.async { self.onAsking?(code, seconds) }
+        case Msg.ended:
+            endedWhy = r.str()
+            connection.cancel()
         case Msg.pong:
             let sent = r.u64(), server = r.u64()
             clock.add(sent: sent, server: server, received: uptimeNs())
@@ -304,6 +330,11 @@ public final class ViewerSession {
         default:
             onOtherMessage?(type, body)
         }
+    }
+
+    private func askFailed() {
+        endedWhy = "This connection could not be checked at both ends, so nobody was asked."
+        connection.cancel()
     }
 
     /// Messages this session does not handle itself (a request's response),

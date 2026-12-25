@@ -62,6 +62,7 @@ enum Keychain {
 final class ViewerModel: ObservableObject {
     enum Phase: Equatable {
         case idle, connecting, connected
+        case asking(code: String, until: Date)
         case failed(String)
     }
 
@@ -110,6 +111,9 @@ final class ViewerModel: ObservableObject {
         lastTarget = (host, port, bonjour)
         let s = ViewerSession(endpoint: endpoint, hostKey: bonjour ? "bonjour:" + host : host + ":\(port)",
                               options: options, renderer: renderer)
+        s.onAsking = { [weak self] code, seconds in
+            self?.phase = .asking(code: code, until: Date().addingTimeInterval(Double(seconds)))
+        }
         s.onWelcome = { [weak self] w in
             self?.welcome = w
             self?.phase = .connected

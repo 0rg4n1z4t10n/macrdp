@@ -49,7 +49,9 @@ struct RootView: View {
 
     private var desktop: some View {
         Group {
-            if model.phase == .connected || model.phase == .connecting {
+            if case .asking(let code, let until) = model.phase {
+                AskingView(code: code, until: until) { model.disconnect() }
+            } else if model.phase == .connected || model.phase == .connecting {
                 ScreenView()
             } else {
                 ConnectView()
@@ -68,6 +70,8 @@ struct ConnectView: View {
     @AppStorage("fps") private var fps = 60
     @AppStorage("size") private var size = PictureSize.fit.rawValue
     @AppStorage("showStats") private var showStats = true
+    @AppStorage("signIn") private var signIn = SignIn.password
+    @AppStorage("askAs") private var askAs = SignIn.defaultName
     #if os(macOS)
     @EnvironmentObject var apps: AppsModel
     @AppStorage("singleApps") private var singleApps = false
@@ -115,12 +119,24 @@ struct ConnectView: View {
                         #endif
                         .autocorrectionDisabled()
                     TextField("Port", value: $port, format: .number.grouping(.never))
-                    TextField("User name on the Mac", text: $user)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                    SecureField("Password", text: $password)
+                    if canAsk {
+                        Picker("Sign in", selection: $signIn) {
+                            ForEach(SignIn.allCases) { s in Text(s.label).tag(s) }
+                        }
+                    }
+                    if asks {
+                        TextField("Your name, for them to see", text: $askAs)
+                            .autocorrectionDisabled()
+                        Text("Someone has to be at that Mac to accept. Its macrdp takes requests once they turn on Let People Ask to Connect in its menu.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        TextField("User name on the Mac", text: $user)
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .autocorrectionDisabled()
+                        SecureField("Password", text: $password)
+                    }
                 }
                 #if os(macOS)
                 Section {
@@ -172,6 +188,17 @@ struct ConnectView: View {
         }
     }
 
+    /// Not for single apps: the person there would not see what goes on in them.
+    private var canAsk: Bool {
+        #if os(macOS)
+        return !singleApps
+        #else
+        return true
+        #endif
+    }
+
+    private var asks: Bool { canAsk && signIn == .ask }
+
     private var target: (String, Bool)? {
         if let b = bonjourName { return (b, true) }
         let h = host.trimmingCharacters(in: .whitespaces)
@@ -189,10 +216,11 @@ struct ConnectView: View {
     private func connect(trustNew: Bool) {
         guard let t = target else { return }
         let (name, bonjour) = t
-        if let a = account { Keychain.save(password, for: a) }
+        if !asks, let a = account { Keychain.save(password, for: a) }
         var o = ViewerOptions()
         o.user = user
         o.password = password
+        if asks { o.askAs = askAs.trimmingCharacters(in: .whitespaces) }
         o.codec = ViewerCodec(rawValue: UInt8(codec)) ?? .auto
         o.fps = fps
         o.trustNewCertificate = trustNew

@@ -131,6 +131,8 @@ mrdp_input* mrdp_input_new(CGRect bounds, uint32_t width, uint32_t height)
 	if (!in)
 		return NULL;
 	in->source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+	if (in->source)
+		CGEventSourceSetUserData(in->source, MRDP_INPUT_MARK);
 	mrdp_input_set_geometry(in, bounds, width, height);
 	in->lastClickButton = (CGMouseButton)UINT32_MAX;
 	return in;
