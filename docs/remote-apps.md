@@ -101,7 +101,9 @@ the remote Mac to it, as it always does.
 
 In an app that was open there before macrdp started, buttons may not light up
 under your pointer and tooltips may not come, though clicks work. Quit the app
-and open it again, or have macrdp start when you sign in.
+and open it again, or have macrdp start when you sign in. On macOS 27 tooltips
+often don't come in any app; in the tests they were rare with that Mac's own
+pointer too.
 
 If an app takes no notice of your clicks, open its Dock icon's menu here and
 choose **Use That Mac's Own Pointer**. It is remembered for that app, and turned
