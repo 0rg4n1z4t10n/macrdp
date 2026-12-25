@@ -11,6 +11,8 @@
 
 #import <Foundation/Foundation.h>
 
+#import "modes.h"
+
 #include <freerdp/freerdp.h>
 #include <winpr/wtypes.h>
 
@@ -19,6 +21,9 @@
 // vcm: the connection's virtual channel manager. wake: an event the peer
 // thread waits on, set when the Mac's clipboard changes.
 - (instancetype)initWithChannelManager:(HANDLE)vcm context:(rdpContext*)context wake:(HANDLE)wake;
+
+// Set before open: while it does not control, neither side gets the other's.
+@property(nonatomic) MRDPPermission* permission;
 
 // Peer thread only, from here on.
 

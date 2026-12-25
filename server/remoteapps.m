@@ -482,8 +482,32 @@ typedef struct
 
 // ---- Messages ----
 
+static BOOL works_the_app(uint8_t type, const reader* r)
+{
+	switch (type)
+	{
+		case MSG_KEY:
+		case MSG_TEXT:
+		case MSG_WINDOW_FOCUS:
+		case MSG_WINDOW_SIZE:
+		case MSG_WINDOW_ACTION:
+		case MSG_WINDOW_MOVE:
+		case MSG_WINDOW_BUTTON:
+		case MSG_WINDOW_SCROLL:
+		case MSG_WINDOW_GESTURE:
+		case MSG_CLIPBOARD:
+			return YES;
+		case MSG_APP_ACTION:
+			return r->n && r->p[0] <= 4;
+		default:
+			return NO;
+	}
+}
+
 - (BOOL)handle:(uint8_t)type reader:(reader*)r
 {
+	if (!_options.permission.controls && works_the_app(type, r))
+		return YES;
 	if (type == MSG_KEY || type == MSG_WINDOW_FOCUS || type == MSG_WINDOW_SIZE || type == MSG_WINDOW_ACTION ||
 	    type == MSG_WINDOW_BUTTON)
 	{
@@ -742,7 +766,8 @@ typedef struct
 			self->_viewerScreen = screen;
 		if (scale >= 1 && scale <= 4)
 			self->_viewerScale = scale;
-		if (self->_options.ownDisplay && !self->_display)
+		const BOOL controls = self->_options.permission.controls;
+		if (self->_options.ownDisplay && !self->_display && controls)
 			[self makeDisplay];
 		if (!AXIsProcessTrusted())
 			return [self appState:APP_FAILED
@@ -756,6 +781,23 @@ typedef struct
 			{
 				dispatch_async(self->_queue, ^{
 					[self appState:APP_FAILED why:[NSString stringWithFormat:@"%@ is not on that Mac.", what]];
+				});
+				return;
+			}
+			if (!controls)
+			{
+				NSRunningApplication* open = nil;
+				for (NSRunningApplication* a in ws.runningApplications)
+					if ([a.bundleURL.URLByStandardizingPath isEqual:url.URLByStandardizingPath])
+						open = a;
+				dispatch_async(self->_queue, ^{
+					if (open)
+						[self attach:open];
+					else
+						[self appState:APP_FAILED
+						           why:[NSString stringWithFormat:@"%@ isn't open on that Mac, and this connection is "
+						                                          @"only watching or guiding, so it can't open it.",
+						                                          url.lastPathComponent.stringByDeletingPathExtension]];
 				});
 				return;
 			}
@@ -1356,6 +1398,7 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 		                                               send:^(NSData* data) {
 			                                               [self tell:data];
 		                                               }];
+		w.stream.showsPointer = !_options.permission.controls;
 		[w.stream setSize:w.frame.size scale:w.scale];
 		[w.stream limitKbps:_limitKbps];
 		[w.stream start];
@@ -2600,6 +2643,12 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 - (void)clipboardTick
 {
 	NSPasteboard* pb = NSPasteboard.generalPasteboard;
+	if (!_options.permission.controls)
+	{
+		_clipboardCount = pb.changeCount;
+		_clipboardTries = 0;
+		return;
+	}
 	// An app empties it first and fills it a moment later.
 	if (pb.changeCount != _clipboardCount)
 	{
@@ -2616,6 +2665,38 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 	NSMutableData* m = message(MSG_CLIPBOARD_CHANGED);
 	[m appendData:packed];
 	[self tell:finish(m)];
+}
+
+- (void)modeChanged
+{
+	const BOOL controls = _options.permission.controls;
+	dispatch_async(_queue, ^{
+		for (MRDPRemoteWindow* w in self->_windows.allValues)
+			w.stream.showsPointer = !controls;
+	});
+	if (controls)
+		return;
+	dispatch_async(_inputQueue, ^{
+		if (!self->_input)
+			return;
+		[self releaseAll];
+		[self returnPointer];
+		if (self->_direct)
+			[self leave];
+	});
+}
+
+- (BOOL)place:(CGPoint*)out in:(uint32_t)number x:(double)x y:(double)y besides:(uint32_t)ours
+{
+	os_unfair_lock_lock(&_frameLock);
+	NSValue* v = _frames[@(number)];
+	os_unfair_lock_unlock(&_frameLock);
+	if (!v)
+		return NO;
+	const CGRect f = NSRectToCGRect(v.rectValue);
+	*out = CGPointMake(f.origin.x + x, f.origin.y + y);
+	const uint32_t under = window_under(*out);
+	return !under || under == number || under == ours;
 }
 
 - (void)limitKbps:(int)kbps

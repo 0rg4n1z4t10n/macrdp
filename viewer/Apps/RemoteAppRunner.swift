@@ -16,13 +16,14 @@ struct RemoteAppConfig: Codable {
     var name: String
     var codec: UInt8
     var fps: Int
+    var mode: ViewerMode
     /// The certificate the viewer trusts that Mac by (its SHA-256).
     var certificate: String?
 
     init(host: String, port: UInt16 = 3399, bonjour: Bool = false, user: String, password: String? = nil, app: String, name: String,
-         codec: UInt8 = 0, fps: Int = 60) {
+         codec: UInt8 = 0, fps: Int = 60, mode: ViewerMode = .control) {
         (self.host, self.port, self.bonjour, self.user, self.password) = (host, port, bonjour, user, password)
-        (self.app, self.name, self.codec, self.fps) = (app, name, codec, fps)
+        (self.app, self.name, self.codec, self.fps, self.mode) = (app, name, codec, fps, mode)
     }
 
     init(from decoder: Decoder) throws {
@@ -31,7 +32,8 @@ struct RemoteAppConfig: Codable {
                   bonjour: try c.decodeIfPresent(Bool.self, forKey: .bonjour) ?? false, user: try c.decode(String.self, forKey: .user),
                   password: try c.decodeIfPresent(String.self, forKey: .password), app: try c.decode(String.self, forKey: .app),
                   name: try c.decode(String.self, forKey: .name), codec: try c.decodeIfPresent(UInt8.self, forKey: .codec) ?? 0,
-                  fps: try c.decodeIfPresent(Int.self, forKey: .fps) ?? 60)
+                  fps: try c.decodeIfPresent(Int.self, forKey: .fps) ?? 60,
+                  mode: try c.decodeIfPresent(ViewerMode.self, forKey: .mode) ?? .control)
         certificate = try c.decodeIfPresent(String.self, forKey: .certificate)
     }
 
@@ -61,6 +63,9 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     private var clipboardTries = 0
     private var clipboardTimer: Timer?
     private var hiddenByRemote = false
+    private var guideCursor: NSCursor?
+    private var shownMode = ViewerMode.control
+    private var mode: ViewerMode { session.modes.mode }
     private var ending = false
     private let sound = RemoteSound()
 
@@ -80,6 +85,8 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
         o.password = config.password ?? ""
         o.codec = ViewerCodec(rawValue: config.codec) ?? .auto
         o.fps = config.fps
+        o.mode = config.mode
+        o.name = Person.name
         session = RemoteAppSession(endpoint: config.endpoint, hostKey: config.hostKey, options: o)
         super.init()
         if let c = config.certificate { CertificateStore.remember(c, for: config.hostKey) }
@@ -97,6 +104,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
 
         session.onWelcome = { [weak self] _ in
             guard let self else { return }
+            self.modeChanged()
             if let p = self.config.password, !p.isEmpty { Keychain.save(p, for: self.config.account) }
             self.session.act(self.usesPointer ? .usePointer : .sparePointer)
             let screens = NSScreen.screens
@@ -106,6 +114,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
             self.sendClipboard(always: true)
         }
         session.onClose = { [weak self] message in self?.closed(message) }
+        session.onMode = { [weak self] in self?.modeChanged() }
         session.onApp = { [weak self] info in self?.appChanged(info) }
         session.onWindow = { [weak self] s in self?.windowChanged(s) }
         session.onWindowGone = { [weak self] id in self?.windowGone(id) }
@@ -159,7 +168,8 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
 
     /// Quit asks the remote app, which may have something to save.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if ending || app == nil {
+        // An app that is only watched is not this side's to quit.
+        if ending || app == nil || mode != .control {
             session.stop()
             return .terminateNow
         }
@@ -169,11 +179,43 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let m = NSMenu()
+        for choice in ViewerMode.allCases.reversed() {
+            let i = m.addItem(withTitle: choice.label, action: session.modes.allows(choice) ? #selector(chooseMode(_:)) : nil, keyEquivalent: "")
+            i.target = self
+            i.tag = Int(choice.rawValue)
+            i.state = choice == mode ? .on : .off
+        }
+        m.addItem(.separator())
         let pointer = m.addItem(withTitle: "Use That Mac’s Own Pointer", action: #selector(switchPointer), keyEquivalent: "")
         pointer.target = self
         pointer.state = usesPointer ? .on : .off
         m.addItem(withTitle: "Disconnect from \(config.host)", action: #selector(disconnect), keyEquivalent: "").target = self
         return m
+    }
+
+    @objc private func chooseMode(_ sender: NSMenuItem) {
+        guard let m = ViewerMode(rawValue: UInt8(clamping: sender.tag)) else { return }
+        session.setMode(m)
+        modeChanged()
+    }
+
+    private func modeChanged() {
+        let now = mode
+        guideCursor = now == .guide ? GuidePointer.image(session.modes.colour).map {
+            NSCursor(image: NSImage(cgImage: $0, size: GuidePointer.size), hotSpot: GuidePointer.tip)
+        } : nil
+        showCursor()
+        guard now != shownMode else { return }
+        shownMode = now
+        modifiers = []
+        for w in windows.values {
+            w.controlled = now == .control
+            w.view.ink.clear()
+        }
+        guard now == .control else { return }
+        focusSent = 0
+        sendClipboard()
+        if let w = NSApp.keyWindow as? RemoteWindow { becameKey(w) }
     }
 
     /// For an app that takes no notice of clicks that don't come from the pointer. System Settings loses some.
@@ -246,6 +288,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
             let rebuilt = windows[s.id] != nil
             if let old = windows[s.id] { remove(old) }
             let w = RemoteWindow(state: s, frame: place(s), events: self)
+            w.controlled = mode == .control
             windows[s.id] = w
             shownLock.lock()
             views[s.id] = w.view
@@ -373,10 +416,21 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
         return CGPoint(x: p.x * s.width / b.width, y: p.y * s.height / b.height)
     }
 
-    func mouse(_ w: RemoteWindow, moved event: NSEvent) { session.move(w.state.id, to: remotePoint(w, event)) }
+    func mouse(_ w: RemoteWindow, moved event: NSEvent) {
+        if mode == .guide { w.view.ink.move(w.view.convert(event.locationInWindow, from: nil)) }
+        session.move(w.state.id, to: remotePoint(w, event))
+    }
     func mouseLeft(_ w: RemoteWindow) { session.leave(w.state.id) }
 
     func mouse(_ w: RemoteWindow, button: Int, down: Bool, _ event: NSEvent) {
+        if mode != .control {
+            let p = w.view.convert(event.locationInWindow, from: nil)
+            // The remote app is not told, so what moves the window is up to here.
+            if down, button == 0, mode == .watch || (p.y < 28 && !w.state.attached) { return w.performDrag(with: event) }
+            guard mode == .guide, button == 0 else { return }
+            if down { w.view.ink.press(p, session.modes.colour) } else { w.view.ink.release(p) }
+            return session.button(button, down: down, w.state.id, at: remotePoint(w, event))
+        }
         if down { sync(event.modifierFlags) }
         if down, !w.state.attached, focusSent != w.state.id {
             focusSent = w.state.id
@@ -415,6 +469,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     }
 
     func key(_ w: RemoteWindow, _ event: NSEvent, down: Bool) {
+        guard mode == .control else { return }
         if down {
             // What was copied here has to be there before a paste.
             if event.modifierFlags.contains(.command) { sendClipboard() }
@@ -426,6 +481,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     }
 
     func flags(_ w: RemoteWindow, _ event: NSEvent) {
+        guard mode == .control else { return }
         if event.keyCode == 0x39 {
             session.key(0x39, down: true)
             session.key(0x39, down: false)
@@ -435,7 +491,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
     }
 
     func becameKey(_ w: RemoteWindow) {
-        guard !w.state.attached, focusSent != w.state.id || !NSApp.isActive else { return }
+        guard mode == .control, !w.state.attached, focusSent != w.state.id || !NSApp.isActive else { return }
         focusSent = w.state.id
         session.focus(w.state.id)
     }
@@ -457,7 +513,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
         session.act(now ? .minimise : .restore, on: w.state.id)
     }
 
-    func cursor() -> NSCursor { arrow }
+    func cursor() -> NSCursor { mode == .control ? arrow : guideCursor ?? .arrow }
 
     private func cursorChanged(_ image: CGImage?, _ hot: CGPoint) {
         if let image {
@@ -467,16 +523,21 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
         } else {
             arrow = .arrow
         }
+        showCursor()
+    }
+
+    private func showCursor() {
         let at = NSEvent.mouseLocation
         for w in windows.values where w.isVisible {
             w.invalidateCursorRects(for: w.view)
-            if w.frame.contains(at), NSWindow.windowNumber(at: at, belowWindowWithWindowNumber: 0) == w.windowNumber { arrow.set() }
+            if w.frame.contains(at), NSWindow.windowNumber(at: at, belowWindowWithWindowNumber: 0) == w.windowNumber { cursor().set() }
         }
     }
 
     // MARK: The clipboard
 
     private func sendClipboard(always: Bool = false) {
+        guard mode == .control else { return }
         let pb = NSPasteboard.general
         if pb.changeCount != clipboardCount || always {
             clipboardCount = pb.changeCount

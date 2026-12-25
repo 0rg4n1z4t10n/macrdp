@@ -13,11 +13,13 @@
 #import "app.h"
 #import "capture.h"
 #import "log.h"
+#import "modes.h"
 #include "settings.h"
 #import "latencyclock.h"
 #include "viewer.h"
 
 static NSString* const kVirtualDisplay = @"VirtualDisplay";
+static NSString* const kOthersMay = @"others-may"; // its own menu
 static NSString* const kAVC444 = @"AVC444"; // before 0.0.8; now the codec setting
 
 static NSString* setting_key(const mrdp_setting* setting)
@@ -249,6 +251,7 @@ static NSArray<NSString*>* addresses(void)
 	vd.state = self.config->virtualDisplay ? NSControlStateValueOn : NSControlStateValueOff;
 	vd.toolTip = @"Gives each session a virtual screen the size of the client's window, "
 	             @"which the Mac's own screens mirror. Applies to new connections.";
+	[self addOthers:menu];
 	[self addSettings:menu];
 	[menu addItem:NSMenuItem.separatorItem];
 
@@ -300,32 +303,75 @@ static NSArray<NSString*>* addresses(void)
 	for (int i = 0; i < mrdp_settings_count; i++)
 	{
 		const mrdp_setting* setting = &mrdp_settings[i];
-		const int value = *mrdp_setting_field(self.config, setting);
-		changed |= value != setting->defaultValue;
-		const mrdp_choice* current = mrdp_setting_choice(setting, value);
-		NSString* now = current ? @(current->label) : [NSString stringWithFormat:@"%d", value];
-		NSMenuItem* item = [self add:sub
-		                       title:[NSString stringWithFormat:@"%s: %@", setting->title, now]
-		                      action:NULL];
-		item.enabled = YES;
-		item.toolTip = @(setting->help);
-		NSMenu* choices = [NSMenu new];
-		choices.autoenablesItems = NO;
-		for (int c = 0; c < setting->count; c++)
-		{
-			const mrdp_choice* choice = &setting->choices[c];
-			NSString* label = @(choice->label);
-			if (choice->value == setting->defaultValue)
-				label = [label stringByAppendingString:@" (default)"];
-			NSMenuItem* mi = [self add:choices title:label action:@selector(chooseSetting:)];
-			mi.tag = i * 100 + c;
-			mi.state = choice->value == value ? NSControlStateValueOn : NSControlStateValueOff;
-			mi.toolTip = @(setting->help);
-		}
-		item.submenu = choices;
+		if ([kOthersMay isEqual:@(setting->key)])
+			continue;
+		changed |= *mrdp_setting_field(self.config, setting) != setting->defaultValue;
+		[self add:sub setting:i];
 	}
 	[sub addItem:NSMenuItem.separatorItem];
 	[self add:sub title:@"Restore the Defaults" action:changed ? @selector(restoreSettings:) : NULL];
+}
+
+- (void)add:(NSMenu*)sub setting:(int)i
+{
+	const mrdp_setting* setting = &mrdp_settings[i];
+	const int value = *mrdp_setting_field(self.config, setting);
+	const mrdp_choice* current = mrdp_setting_choice(setting, value);
+	NSString* now = current ? @(current->label) : [NSString stringWithFormat:@"%d", value];
+	NSMenuItem* item = [self add:sub
+	                       title:[NSString stringWithFormat:@"%s: %@", setting->title, now]
+	                      action:NULL];
+	item.enabled = YES;
+	item.toolTip = @(setting->help);
+	NSMenu* choices = [NSMenu new];
+	choices.autoenablesItems = NO;
+	for (int c = 0; c < setting->count; c++)
+	{
+		const mrdp_choice* choice = &setting->choices[c];
+		NSString* label = @(choice->label);
+		if (choice->value == setting->defaultValue)
+			label = [label stringByAppendingString:@" (default)"];
+		NSMenuItem* mi = [self add:choices title:label action:@selector(chooseSetting:)];
+		mi.tag = i * 100 + c;
+		mi.state = choice->value == value ? NSControlStateValueOn : NSControlStateValueOff;
+		mi.toolTip = @(setting->help);
+	}
+	item.submenu = choices;
+}
+
+// What those who connect may do, for all and for each of them.
+- (void)addOthers:(NSMenu*)menu
+{
+	for (int i = 0; i < mrdp_settings_count; i++)
+		if ([kOthersMay isEqual:@(mrdp_settings[i].key)])
+			[self add:menu setting:i];
+	for (MRDPPermission* p in MRDPPermission.all)
+	{
+		static NSString* const doing[] = { nil, @"Watching", @"Pointing Things Out", @"In Control" };
+		NSString* who = p.called.length ? [NSString stringWithFormat:@"%@ (%@)", p.called, p.who] : p.who;
+		NSMenuItem* item = [self add:menu title:[NSString stringWithFormat:@"    %@: %@", who, doing[p.mode]] action:NULL];
+		item.enabled = YES;
+		NSMenu* sub = [NSMenu new];
+		sub.autoenablesItems = NO;
+		[self add:sub title:@"May" action:NULL];
+		static NSString* const may[] = { nil, @"Only Watch", @"Point Things Out", @"Control This Mac" };
+		for (mrdp_mode m = MRDP_CONTROL; m >= MRDP_WATCH; m--)
+		{
+			if (m == MRDP_GUIDE && !p.canGuide)
+				continue;
+			NSMenuItem* mi = [self add:sub title:may[m] action:@selector(choosePermission:)];
+			mi.tag = m;
+			mi.representedObject = p;
+			mi.state = p.most == m || (!p.canGuide && m == MRDP_WATCH && p.most == MRDP_GUIDE) ? NSControlStateValueOn
+			                                                                                   : NSControlStateValueOff;
+		}
+		item.submenu = sub;
+	}
+}
+
+- (void)choosePermission:(NSMenuItem*)sender
+{
+	((MRDPPermission*)sender.representedObject).most = (mrdp_mode)sender.tag;
 }
 
 - (void)chooseSetting:(NSMenuItem*)sender
@@ -336,10 +382,13 @@ static NSArray<NSString*>* addresses(void)
 	const mrdp_setting* setting = &mrdp_settings[i];
 	const int value = setting->choices[c].value;
 	*mrdp_setting_field(self.config, setting) = value;
+	const BOOL others = [kOthersMay isEqual:@(setting->key)];
+	if (others)
+		mrdp_modes_set_most((mrdp_mode)value);
 	[NSUserDefaults.standardUserDefaults setInteger:value forKey:setting_key(setting)];
 	[NSUserDefaults.standardUserDefaults removeObjectForKey:kAVC444];
-	MRDP_INFO("setting %s is now %s (for the next connection)", setting->key,
-	          setting->choices[c].name);
+	MRDP_INFO("setting %s is now %s%s", setting->key, setting->choices[c].name,
+	          others ? "" : " (for the next connection)");
 }
 
 - (void)restoreSettings:(id)sender
@@ -347,6 +396,8 @@ static NSArray<NSString*>* addresses(void)
 	for (int i = 0; i < mrdp_settings_count; i++)
 	{
 		const mrdp_setting* setting = &mrdp_settings[i];
+		if ([kOthersMay isEqual:@(setting->key)])
+			continue;
 		*mrdp_setting_field(self.config, setting) = setting->defaultValue;
 		[NSUserDefaults.standardUserDefaults removeObjectForKey:setting_key(setting)];
 	}

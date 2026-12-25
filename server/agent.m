@@ -845,6 +845,12 @@ static NSArray* methods(void)
 	] arrayByAddingObjectsFromArray:mrdp_remoteapps_methods()];
 }
 
+BOOL mrdp_agent_only_looks(NSString* method)
+{
+	return [@[ @"info", @"displays", @"screenshot", @"state", @"ui.tree", @"apps.list", @"apps.icon", @"menu" ]
+	    containsObject:method];
+}
+
 void mrdp_agent_request(const mrdp_agent_context* ctx, NSString* method, NSDictionary* args, NSData* payload,
                         MRDPAgentReply reply)
 {

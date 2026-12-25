@@ -21,6 +21,7 @@ typedef NS_ENUM(uint8_t, mrdp_mode) {
 // control. It is listed until end. who: what the menu calls it.
 - (instancetype)initWithName:(NSString*)who;
 @property(nonatomic, readonly) NSString* who;
+@property(copy) NSString* called; // the name the client gave, if any
 // NO for RDP, which has no way to point things out: guiding is then watching.
 @property(nonatomic) BOOL canGuide;
 

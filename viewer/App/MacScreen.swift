@@ -20,6 +20,7 @@ enum Screen {
 
 struct RemoteScreen: NSViewRepresentable {
     let model: ViewerModel
+    let mode: ViewerMode
     func makeNSView(context: Context) -> MacScreenView { MacScreenView(model: model) }
     func updateNSView(_ view: MacScreenView, context: Context) { view.updateCursor() }
 }
@@ -29,6 +30,8 @@ final class MacScreenView: NSView {
     private var tracking: NSTrackingArea?
     private var cursor = NSCursor.arrow
     private var shapeKey: ObjectIdentifier?
+    private var guideColour: UInt32?
+    private var shownMode: ViewerMode?
     private var swipes: SwipeTap?
     private var observers: [NSObjectProtocol] = []
 
@@ -52,6 +55,7 @@ final class MacScreenView: NSView {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         if let window {
+            observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in self?.model.session?.leave() })
             for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in self?.updateSwipes() })
             }
@@ -80,6 +84,20 @@ final class MacScreenView: NSView {
     // MARK: The pointer
 
     func updateCursor() {
+        if shownMode != model.mode {
+            shownMode = model.mode
+            shapeKey = nil
+            guideColour = nil
+            if model.mode == .watch { show(.arrow) }
+            updateSwipes()
+        }
+        if model.mode == .watch { return }
+        if model.mode == .guide {
+            let colour = model.session?.modes.colour ?? 0
+            guard colour != guideColour, let image = GuidePointer.image(colour) else { return }
+            guideColour = colour
+            return show(NSCursor(image: NSImage(cgImage: image, size: GuidePointer.size), hotSpot: GuidePointer.tip))
+        }
         guard let image = model.cursorImage else {
             if shapeKey != nil {
                 shapeKey = nil
@@ -95,9 +113,13 @@ final class MacScreenView: NSView {
         let scale = pictureScale
         let size = NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         let ns = NSImage(cgImage: image, size: size)
-        cursor = NSCursor(image: ns, hotSpot: NSPoint(x: model.cursorHot.x / scale, y: model.cursorHot.y / scale))
+        show(NSCursor(image: ns, hotSpot: NSPoint(x: model.cursorHot.x / scale, y: model.cursorHot.y / scale)))
+    }
+
+    private func show(_ new: NSCursor) {
+        cursor = new
         window?.invalidateCursorRects(for: self)
-        cursor.set()
+        if let w = window, w.isKeyWindow, bounds.contains(convert(w.mouseLocationOutsideOfEventStream, from: nil)) { new.set() }
     }
 
     override func resetCursorRects() {
@@ -137,12 +159,15 @@ final class MacScreenView: NSView {
     override func rightMouseDragged(with event: NSEvent) { move(event) }
     override func otherMouseDragged(with event: NSEvent) { move(event) }
 
+    override func mouseExited(with event: NSEvent) { model.session?.leave() }
+
     private func move(_ event: NSEvent) {
         let p = picturePoint(event)
         model.session?.move(x: p.x, y: p.y)
     }
 
     private func button(_ event: NSEvent, _ b: Int, _ down: Bool) {
+        if down, model.mode == .watch || (model.mode == .guide && b != 0) { model.refused() }
         let p = picturePoint(event)
         model.session?.button(b, down: down, x: p.x, y: p.y)
     }
@@ -188,7 +213,7 @@ final class MacScreenView: NSView {
     }
 
     private var takesSwipes: Bool {
-        guard let w = window, w.isKeyWindow, model.welcome?.takesGestures == true else { return false }
+        guard let w = window, w.isKeyWindow, model.mode == .control, model.welcome?.takesGestures == true else { return false }
         switch SwipesFor.chosen {
         case .thisMac: return false
         case .remote: return w.frame.contains(NSEvent.mouseLocation)
@@ -198,11 +223,15 @@ final class MacScreenView: NSView {
 
     // MARK: Keyboard
 
-    override func keyDown(with event: NSEvent) { model.session?.key(event.keyCode, down: true) }
+    override func keyDown(with event: NSEvent) {
+        if model.mode != .control { return model.refused() }
+        model.session?.key(event.keyCode, down: true)
+    }
     override func keyUp(with event: NSEvent) { model.session?.key(event.keyCode, down: false) }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Command shortcuts go to the Mac being controlled, as in Windows App.
+        guard model.mode == .control else { return super.performKeyEquivalent(with: event) }
         guard window?.firstResponder === self, event.type == .keyDown else { return false }
         model.session?.key(event.keyCode, down: true)
         return true

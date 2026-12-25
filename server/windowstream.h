@@ -19,6 +19,8 @@
 - (void)start;
 // Whether other windows cover all of it: macOS would then stop drawing it.
 @property(nonatomic) BOOL hidden;
+// Whether the Mac's pointer is part of the picture.
+@property(nonatomic) BOOL showsPointer;
 - (void)acknowledged:(uint32_t)number decodeUs:(uint32_t)us;
 - (void)needKeyframe;
 // As the encoder's: at most this many kbit/s from now on; 0: no limit.

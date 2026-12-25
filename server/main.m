@@ -25,6 +25,7 @@
 #include "config.h"
 #include "input.h"
 #include "log.h"
+#import "modes.h"
 #include "peer.h"
 #include "settings.h"
 #import "vdisplay.h"
@@ -428,6 +429,8 @@ int main(int argc, char* argv[])
 				return 1;
 			}
 		}
+
+		mrdp_modes_set_most((mrdp_mode)g_config.othersMay);
 
 		if (!certFile && !ensure_certificate(&certFile, &keyFile))
 			return 1;

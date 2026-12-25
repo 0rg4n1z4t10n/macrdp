@@ -25,6 +25,9 @@ public struct ViewerOptions {
     /// Read the latency clock's strip from each picture.
     public var readClock = true
     public var trustNewCertificate = false
+    /// The mode to start in, and the name shown on the remote Mac.
+    public var mode: ViewerMode = .control
+    public var name = ""
     public init() {}
 }
 
@@ -119,11 +122,14 @@ public final class ViewerSession {
 
     public private(set) var welcome: ViewerWelcome?
     public private(set) var codec: ViewerCodec = .hevc
+    public let modes: ModeState
 
     // Callbacks, all on the main queue except onFrame.
     public var onWelcome: ((ViewerWelcome) -> Void)?
     public var onClose: ((String?, String?) -> Void)? // message, a new certificate's fingerprint
     public var onStats: ((ViewerStats) -> Void)?
+    /// The remote Mac said what this connection may do.
+    public var onMode: (() -> Void)?
     public var onCursorShape: ((CGImage?, CGPoint) -> Void)?
     public var onCursorPosition: ((CGPoint) -> Void)?
     /// Each decoded picture, on the decoding thread: the image, when the
@@ -133,6 +139,7 @@ public final class ViewerSession {
     public init(endpoint: NWEndpoint, hostKey: String, options: ViewerOptions, renderer: FrameRenderer?) {
         self.options = options
         self.renderer = renderer
+        modes = ModeState(options.mode, name: options.name)
         connection = ViewerConnection(endpoint: endpoint, hostKey: hostKey, trustNewCertificate: options.trustNewCertificate)
         decoder.wantBGRA = options.decodeBGRA
         decoder.onDecoded = { [weak self] image, info, decodedNs in self?.decoded(image, info, decodedNs) }
@@ -190,12 +197,30 @@ public final class ViewerSession {
         send { w in w = MessageWriter(Msg.ping); w.u64(uptimeNs()) }
     }
 
+    private var controls: Bool { modes.mode == .control }
+
+    public func setMode(_ m: ViewerMode) {
+        if m != .control { releaseAll() }
+        if let message = modes.want(m) { connection.send(message) }
+    }
+
+    private func guide(_ act: GuideAct, _ x: Double, _ y: Double) {
+        send { w in w = MessageWriter(Msg.guide); w.u8(act.rawValue); w.f32(Float(x)); w.f32(Float(y)) }
+    }
+
+    /// The pointer went out of the picture.
+    public func leave() { if modes.mode == .guide { guide(.leave, 0, 0) } }
+
     public func move(x: Double, y: Double) {
+        if modes.mode == .guide { return guide(.move, x, y) }
+        guard controls else { return }
         send { w in w = MessageWriter(Msg.move); w.f32(Float(x)); w.f32(Float(y)) }
     }
 
     /// button: 0 left, 1 right, 2 middle.
     public func button(_ button: Int, down: Bool, x: Double, y: Double) {
+        if button == 0, modes.mode == .guide { return guide(down ? .press : .release, x, y) }
+        guard controls else { return }
         send { w in
             w = MessageWriter(Msg.button); w.u8(UInt8(clamping: button)); w.u8(down ? 1 : 0)
             w.f32(Float(x)); w.f32(Float(y))
@@ -205,6 +230,7 @@ public final class ViewerSession {
     /// Pixel deltas as NSEvent's scrollingDeltaX/Y. phase: 0 none, 1 began, 2 changed, 3 ended,
     /// 4 cancelled, 5 may begin; momentum: 0 none, 1 began, 2 changed, 3 ended.
     public func scroll(dx: Double, dy: Double, phase: Int = 0, momentum: Int = 0) {
+        guard controls else { return }
         send { w in
             w = MessageWriter(Msg.scroll); w.f32(Float(dx)); w.f32(Float(dy))
             w.u8(UInt8(clamping: phase)); w.u8(UInt8(clamping: momentum))
@@ -213,16 +239,18 @@ public final class ViewerSession {
 
     /// At the pointer.
     public func gesture(_ g: RemoteGesture) {
-        guard welcome?.takesGestures == true else { return }
+        guard controls, welcome?.takesGestures == true else { return }
         send { w in w = MessageWriter(Msg.gesture); g.write(&w) }
     }
 
     /// A Mac virtual key code.
     public func key(_ code: UInt16, down: Bool) {
+        guard controls else { return }
         send { w in w = MessageWriter(Msg.key); w.u16(code); w.u8(down ? 1 : 0) }
     }
 
     public func text(_ s: String) {
+        guard controls else { return }
         send { w in w = MessageWriter(Msg.text, capacity: 16 + s.utf8.count); w.str(s) }
     }
 
@@ -256,8 +284,12 @@ public final class ViewerSession {
             var w = ViewerWelcome(width: width, height: height, codec: codec, displayWidth: dw, displayHeight: dh, hostName: host)
             w.version = version
             welcome = w
+            if let message = modes.welcomed(version: version) { connection.send(message) }
             DispatchQueue.main.async { self.onWelcome?(w) }
             startPings()
+        case Msg.modeNow:
+            modes.received(body)
+            DispatchQueue.main.async { self.onMode?() }
         case Msg.pong:
             let sent = r.u64(), server = r.u64()
             clock.add(sent: sent, server: server, received: uptimeNs())
