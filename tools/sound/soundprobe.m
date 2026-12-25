@@ -1,9 +1,10 @@
 // soundprobe: whether a capture of one app hears the app's first sound, and
 // what makes it miss one.
 //
+//   soundprobe listen SECONDS
 //   soundprobe fresh|silence [busy] [awake] [streams] [loose]
 //
-// fresh: new apps, each playing two sounds. silence: one app, after longer and
+// listen: what the whole Mac plays, and when its output runs. fresh: new apps, each playing two sounds. silence: one app, after longer and
 // longer silences. busy: with every processor taken. awake: with the output
 // device kept running by this program. streams: the app draws in seven windows
 // all the time, and each is captured. loose: the app doesn't keep the sound.
@@ -308,6 +309,25 @@ int main(int argc, char** argv)
 		if (argc > 1 && !strcmp(argv[1], "player"))
 			return player(!strcmp(argv[2], "draws"), !strcmp(argv[3], "loose"));
 		[NSApplication sharedApplication];
+		if (argc > 2 && !strcmp(argv[1], "listen"))
+		{
+			watch_output();
+			Ear* mac = listen_to(0);
+			const double end = now() + atof(argv[2]);
+			while (now() < end)
+			{
+				run_for(0.1);
+				@synchronized(mac)
+				{
+					if (mac.first && now() - mac.first > 2.5)
+					{
+						printf("%.0f MAC    %.0f ms heard\n", mac.first * 1e9, mac.heard * 1000);
+						[mac reset];
+					}
+				}
+			}
+			return 0;
+		}
 		BOOL busy = NO, awake = NO, silence = NO, streams = NO, loose = NO;
 		for (int i = 1; i < argc; i++)
 		{
@@ -333,13 +353,17 @@ int main(int argc, char** argv)
 		if (awake)
 		{
 			engine = [AVAudioEngine new];
-			AVAudioPlayerNode* node = [AVAudioPlayerNode new];
+			AVAudioSourceNode* node = [[AVAudioSourceNode alloc]
+			    initWithRenderBlock:^OSStatus(BOOL* silent, const AudioTimeStamp* t, AVAudioFrameCount n, AudioBufferList* l) {
+				    for (UInt32 i = 0; i < l->mNumberBuffers; i++)
+					    memset(l->mBuffers[i].mData, 0, l->mBuffers[i].mDataByteSize);
+				    return noErr;
+			    }];
 			[engine attachNode:node];
 			[engine connect:node to:engine.mainMixerNode format:nil];
 			NSError* e = nil;
 			if (![engine startAndReturnError:&e])
 				printf("no engine: %s\n", e.localizedDescription.UTF8String);
-			[node play];
 		}
 		Ear* mac = listen_to(0);
 		const double gaps[] = { 1, 5, 15, 30 };

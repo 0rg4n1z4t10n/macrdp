@@ -352,7 +352,7 @@ static void write_layout(void)
 	[j writeToFile:g_layoutPath atomically:YES];
 }
 
-@interface Delegate : NSObject <NSApplicationDelegate>
+@interface Delegate : NSObject <NSApplicationDelegate, NSSoundDelegate>
 @property(nonatomic) int count;
 @end
 
@@ -446,6 +446,11 @@ static void write_layout(void)
 	}];
 }
 
+- (void)sound:(NSSound*)sound didFinishPlaying:(BOOL)ok
+{
+	say("sound finished %d", ok);
+}
+
 // A command: a word and a window's number, then its arguments.
 - (void)command:(NSString*)line
 {
@@ -500,7 +505,17 @@ static void write_layout(void)
 	else if ([c isEqualToString:@"thaw"])
 		g_shm->windows[n - 1].frozen = 0;
 	else if ([c isEqualToString:@"sound"])
-		[[NSSound soundNamed:@"Glass"] play];
+	{
+		static NSSound* sound;
+		if (!sound)
+		{
+			sound = [NSSound soundNamed:@"Glass"];
+			sound.delegate = self;
+		}
+		say("sound told");
+		const BOOL ok = [sound play];
+		say("sound started %d", ok);
+	}
 	else if ([c isEqualToString:@"quit"])
 		[NSApp terminate:nil];
 }
