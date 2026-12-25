@@ -23,22 +23,28 @@ jobs:
       - run: |
           tools/build-viewer.sh 0.0.0 build/viewer bench
           tools/remoteapps/build-viewerhost.sh build/viewerhost
-          (sleep 57; sample WinTestApp 2 -file /tmp/sample.txt > /dev/null 2>&1; sample viewerhost 2 -file /tmp/host.txt > /dev/null 2>&1) &
-          TOUR=0 GUI=0 perl -e 'alarm 75; exec @ARGV' tools/remoteapps/ci.sh out/sound --set apps-screen=own | cut -c1-200 || true
-          pkill viewerhost; pkill -x WinTestApp; pkill apps-bench
-          echo "---- the app while its sheet should open"; sed -n '/Call graph/,/Total number/p' /tmp/sample.txt | cut -c1-170 | head -70
-          echo "---- the server"; sed -n '/Call graph/,/Total number/p' /tmp/host.txt | grep -i "ax\|accessib\|hiservices" | head -20
+          set +e
+          ROUNDS=1 TOUR=0 GUI=0 perl -e 'alarm 15; exec @ARGV' tools/remoteapps/ci.sh out/first > /dev/null 2>&1
+          pkill viewerhost; pkill -f macrdp-apps-bench; pkill -x WinTestApp
           echo "---- the app alone"
           for i in 1 2; do
             open -n -g build/WinTestApp.app; sleep 5
-            echo "title 1 asked" > /tmp/wintestapp.cmd; echo "sheet 1" > /tmp/wintestapp.cmd; sleep 25
+            echo "title 1 asked" 1<> /tmp/wintestapp.cmd; echo "sheet 1" 1<> /tmp/wintestapp.cmd; sleep 18
+            [ $i = 1 ] && { sample WinTestApp 1 -file /tmp/alone.txt > /dev/null 2>&1; sed -n "/Call graph/,/Total number/p" /tmp/alone.txt | cut -c1-170 | head -50; }
             tail -12 /tmp/wintestapp.log
             pkill -x WinTestApp; sleep 2
           done
           for i in 1 2 3; do
             open -n build/WinTestApp.app; sleep 4
-            for n in 1 2 3 4; do echo "sound 1" > /tmp/wintestapp.cmd; sleep 3; done
+            for n in 1 2 3 4; do echo "sound 1" 1<> /tmp/wintestapp.cmd; sleep 3; done
             grep sound /tmp/wintestapp.log; pkill -x WinTestApp; sleep 1
           done
+          (sleep 57; sample WinTestApp 2 -file /tmp/sample.txt > /dev/null 2>&1; sample viewerhost 2 -file /tmp/host.txt > /dev/null 2>&1) &
+          TOUR=0 GUI=0 perl -e 'alarm 75; exec @ARGV' tools/remoteapps/ci.sh out/sound --set apps-screen=own > /tmp/ci.log 2>&1
+          pkill viewerhost; pkill -x WinTestApp; pkill -f macrdp-apps-bench
+          grep "FAIL\|passed\|failed$" /tmp/ci.log | cut -c1-200
+          echo "---- the app while its sheet should open"; sed -n '/Call graph/,/Total number/p' /tmp/sample.txt | cut -c1-170 | head -70
+          echo "---- the server"; sed -n '/Call graph/,/Total number/p' /tmp/host.txt | grep -i "ax\|accessib\|hiservices" | head -20
+          true
         env:
           MACRDP_PASSWORD: ci-secret
