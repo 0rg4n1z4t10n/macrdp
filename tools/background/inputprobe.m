@@ -1392,7 +1392,7 @@ static void rows(void) {
 	t.pid = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.systempreferences"].firstObject.processIdentifier;
 	t.window = main_window(t.pid);
 	g_target = t;
-	const char *const kinds[] = { "scrolled, moved, early time", "scrolled, moved, real time", "early time", "real time", "told 500 ms before, early time", "told 500 ms before, real time" };
+	const char *const kinds[] = { "scrolled", "moved", "scrolled, moved", "scrolled with phases, moved", "scrolled, moved for a second", "scrolled, moved, by the pointer" };
 	int came[6] = { 0 }, tried[6] = { 0 };
 	const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 	for (int n = 0; clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start < 260 * NSEC_PER_SEC; n++) {
@@ -1421,24 +1421,28 @@ static void rows(void) {
 		const CGRect g = frame_of(d.window);
 		rest();
 		const uint64_t told = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-		if (kind < 4) activate(t), usleep(1000000);
+		if (kind < 5) activate(t);
+		else [[NSRunningApplication runningApplicationWithProcessIdentifier:t.pid] activateWithOptions:NSApplicationActivateAllWindows];
+		usleep(1000000);
 		const CGPoint at = CGPointMake(f.origin.x + f.size.width * 0.6 - g.origin.x, 250);
-		if (kind < 2) {
-			for (int i = 0; i < 8; i++) wheel(d, CGPointMake(at.x, 370), 200, 0, 0), usleep(50000);
+		__block NSData *was = nil;
+		void (^all)(void) = ^{
+			if (kind != 1)
+				for (int i = 0; i < 8; i++) wheel(d, CGPointMake(at.x, 370), 200, kind == 3 ? (i == 0 ? 1 : i == 7 ? 4 : 2) : 0, 0), usleep(50000);
 			usleep(1500000);
-			move(d, at);
+			if (kind)
+				for (int i = 0; i < (kind == 4 ? 30 : 1); i++) move(d, CGPointMake(at.x - (kind == 4 ? 30 - i : 0), at.y)), usleep(20000);
 			usleep(300000);
-		}
-		NSData *was = look(t.window);
-		if (kind >= 4) activate(t), usleep(500000);
-		g_real = kind % 2;
-		g_time = NSEC_PER_SEC;
-		mouse_in(d, d.window, kCGEventLeftMouseDown, at, 0, 1);
-		usleep(80000);
-		g_time += 80 * NSEC_PER_MSEC;
-		mouse_in(d, d.window, kCGEventLeftMouseUp, at, 0, 1);
-		g_real = NO;
-		g_time = 0;
+			was = look(t.window);
+			g_time = NSEC_PER_SEC;
+			mouse_in(d, d.window, kCGEventLeftMouseDown, at, 0, 1);
+			usleep(80000);
+			g_time += 80 * NSEC_PER_MSEC;
+			mouse_in(d, d.window, kCGEventLeftMouseUp, at, 0, 1);
+			g_time = 0;
+		};
+		if (kind == 5) hid(all);
+		else all();
 		usleep(2500000);
 		const int other = differs(was, look(t.window));
 		tried[kind]++;
