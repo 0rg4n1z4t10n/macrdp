@@ -48,11 +48,6 @@ func wait(_ seconds: Double, _ condition: () -> Bool) -> Bool {
     return true
 }
 
-func pumpUntil(_ seconds: Double, _ condition: () -> Bool) {
-    let end = uptimeNs() + UInt64(seconds * 1e9)
-    while uptimeNs() < end, !condition() { pump(0.005) }
-}
-
 // MARK: What the app reports (tools/remoteapps/winshm.h)
 
 struct Shm {
@@ -452,23 +447,6 @@ check(alpha(first, 0, 0) == 0 && alpha(first, first.width / 2, first.height / 2)
       "its corner is clear (\(alpha(first, 0, 0))) and its middle is not (\(alpha(first, first.width / 2, first.height / 2)))")
 printImage("window", first)
 lock.lock(); measured[one] = 1; lock.unlock()
-if CommandLine.arguments.contains("--sound") {
-    for _ in 0..<5 { command("new") }
-    pump(4)
-    lock.lock(); soundBytes = 0; lock.unlock()
-    let told = uptimeNs()
-    command("sound 1")
-    var first = 0.0
-    pumpUntil(3) {
-        lock.lock(); defer { lock.unlock() }
-        if first == 0, soundBytes > 0 { first = Double(uptimeNs() - told) / 1e6 }
-        return false
-    }
-    print(String(format: "%llu SOUND  %d ms heard here, %.0f ms after", told, soundBytes / 192, first))
-    session.act(.quit)
-    wait(5) { lastApp?.state == .gone }
-    finishUp()
-}
 measure("one window", [one])
 
 let cover = NSWindow(contentRect: NSScreen.main!.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -733,7 +711,9 @@ check(badges() == 0, "still no sharing badge")
 // MARK: Sound
 
 do {
+    mark()
     lock.lock(); soundBytes = 0; lock.unlock()
+    let told = uptimeNs()
     command("sound 1")
     if ProcessInfo.processInfo.environment["SOUND"] == "1" {
         func heard() -> Bool { lock.lock(); defer { lock.unlock() }; return soundBytes > 48_000 }
@@ -743,6 +723,7 @@ do {
             command("sound 1")
         }
         check(heard(), "what the app plays: \(soundBytes / 192) ms of it" + (plays > 1 ? ", only the \(plays). time it played" : ""))
+        if plays > 1 { print("          asked at \(told); the app logged [\(newLog())]") }
     }
 }
 

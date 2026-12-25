@@ -12,7 +12,7 @@ on:
 jobs:
   sound:
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -20,16 +20,10 @@ jobs:
           clang -fobjc-arc -O2 -mmacosx-version-min=15.0 -Wno-deprecated-declarations -o build/soundprobe tools/sound/soundprobe.m \
             -framework AppKit -framework AVFoundation -framework CoreAudio -framework CoreMedia -framework ScreenCaptureKit
       - run: |
-          sw_vers -productVersion
-          for how in "fresh awake" "fresh"; do
-            perl -e 'alarm 110; exec @ARGV' build/soundprobe $how || true
-            pkill -9 soundprobe || true
-          done
-      - run: |
           tools/build-viewer.sh 0.0.0 build/viewer bench
           tools/remoteapps/build-viewerhost.sh build/viewerhost
-          build/soundprobe listen 420 > /tmp/listen.log 2>&1 &
-          SOUNDS=20 perl -e 'alarm 420; exec @ARGV' tools/remoteapps/ci.sh out/sound || true
+          build/soundprobe listen 1080 > /tmp/listen.log 2>&1 &
+          ROUNDS=15 TOUR=0 GUI=0 perl -e 'alarm 1080; exec @ARGV' tools/remoteapps/ci.sh out/sound --set apps-screen=own || true
           pkill soundprobe || true
           echo "---- the whole Mac"; cat /tmp/listen.log
         env:

@@ -43,16 +43,11 @@ pid=$!
 sleep 3
 rc=0
 [ -x build/macrdp ] || export SOUND=1
-for ((i = 0; i < ${SOUNDS:-0}; i++)); do
-	perl -e 'alarm 40; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --app "$PWD/$app" --sound | grep "SOUND\|FAIL"
-	grep " sound " /tmp/wintestapp.log
+for ((i = 1; i < ${ROUNDS:-1}; i++)); do
+	perl -e 'alarm 150; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --app "$PWD/$app" | grep "FAIL\|plays\|the app logged\|passed\|failed$"
 	pkill -x WinTestApp
+	sleep 1
 done
-if [ "${SOUNDS:-0}" != 0 ]; then
-	grep -a "sound" "$out/server.log"
-	kill $pid
-	exit 0
-fi
 perl -e 'alarm 150; exec @ARGV' build/viewer/macrdp-apps-bench --port 3402 --user runner --app "$PWD/$app" \
 	--json "$out/results.json" --images || rc=1
 pkill -x WinTestApp
