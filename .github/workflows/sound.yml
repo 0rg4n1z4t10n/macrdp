@@ -23,11 +23,22 @@ jobs:
       - run: |
           tools/build-viewer.sh 0.0.0 build/viewer bench
           tools/remoteapps/build-viewerhost.sh build/viewerhost
-          for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
-            sudo sqlite3 "$db" "select service, client, auth_value from access where service in ('kTCCServiceAccessibility','kTCCServicePostEvent','kTCCServiceScreenCapture','kTCCServiceListenEvent')" || true
+          (sleep 57; sample WinTestApp 2 -file /tmp/sample.txt > /dev/null 2>&1; sample viewerhost 2 -file /tmp/host.txt > /dev/null 2>&1) &
+          TOUR=0 GUI=0 perl -e 'alarm 75; exec @ARGV' tools/remoteapps/ci.sh out/sound --set apps-screen=own | cut -c1-200 || true
+          pkill viewerhost; pkill -x WinTestApp; pkill apps-bench
+          echo "---- the app while its sheet should open"; sed -n '/Call graph/,/Total number/p' /tmp/sample.txt | cut -c1-170 | head -70
+          echo "---- the server"; sed -n '/Call graph/,/Total number/p' /tmp/host.txt | grep -i "ax\|accessib\|hiservices" | head -20
+          echo "---- the app alone"
+          for i in 1 2; do
+            open -n -g build/WinTestApp.app; sleep 5
+            echo "title 1 asked" > /tmp/wintestapp.cmd; echo "sheet 1" > /tmp/wintestapp.cmd; sleep 25
+            tail -12 /tmp/wintestapp.log
+            pkill -x WinTestApp; sleep 2
           done
-          (sleep 75; screencapture -x /tmp/s.png; ps -Aro %cpu,comm | head -8) &
-          TOUR=0 GUI=0 tools/remoteapps/ci.sh out/sound --set apps-screen=own || true
-          echo "---- the server"; grep -v "keep\|picture" out/sound/server.log | head -150
+          for i in 1 2 3; do
+            open -n build/WinTestApp.app; sleep 4
+            for n in 1 2 3 4; do echo "sound 1" > /tmp/wintestapp.cmd; sleep 3; done
+            grep sound /tmp/wintestapp.log; pkill -x WinTestApp; sleep 1
+          done
         env:
           MACRDP_PASSWORD: ci-secret
