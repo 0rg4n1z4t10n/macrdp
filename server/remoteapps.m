@@ -1053,7 +1053,7 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 		w.layer = layer;
 		w.title = info[(__bridge NSString*)kCGWindowName] ?: @"";
 		const CGDirectDisplayID on = display_at(CGPointMake(CGRectGetMidX(w.frame), CGRectGetMidY(w.frame)));
-		w.scale = display_scale(on);
+		w.scale = display_scale(display_at(CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame))));
 		w.corner = CGDisplayBounds(on).origin;
 		[order addObject:w];
 	}
