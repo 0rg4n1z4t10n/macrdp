@@ -298,13 +298,6 @@ static BOOL dragging_window(void)
 	return NO;
 }
 
-static pid_t owner_of(uint32_t window)
-{
-	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, window));
-	NSDictionary* w = list.firstObject;
-	return [w[(__bridge NSString*)kCGWindowOwnerPID] intValue];
-}
-
 static uint32_t top_window(pid_t pid)
 {
 	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(
@@ -397,7 +390,7 @@ typedef struct
 	uint64_t _panesNs;
 	NSMutableDictionary<NSNumber*, NSValue*>* _entered; // this Mac's own pointer then, and the window's size
 	NSInteger _dragCount; // of the drag pasteboard, at the press
-	BOOL _borrowed;       // this Mac's pointer is in use, for a drag and drop or a panel
+	BOOL _borrowed;       // this Mac's pointer is in use, for a drag and drop or Look Up
 	uint64_t _errand;
 	atomic_bool _ordering; // the order of this Mac's windows is looked after
 	atomic_ullong _orderUntil;
@@ -408,8 +401,10 @@ typedef struct
 	uint64_t _pressNs;
 	int _pressButton;
 	BOOL _pressInMenu;
-	NSMutableDictionary<NSNumber*, NSNumber*>* _panels; // whose process draws them (0: the app does)
+	NSMutableDictionary<NSNumber*, NSNumber*>* _panels; // see drawn_in
 	NSMutableDictionary<NSNumber*, NSNumber*>* _panelChecks;
+	uint32_t _panelLooked;
+	uint64_t _panelNs;
 	MRDPSlider* _slider; // that the press took hold of
 
 	dispatch_queue_t _sizeQueue; // apps can take long to resize
@@ -569,19 +564,13 @@ typedef struct
 					CGPoint p;
 					if ([self point:&p in:n x:x y:y])
 					{
-						const BOOL panel = self->_direct && [self panel:n];
 						if (!self->_direct)
 							[self uncover:n at:p];
-						else if (panel)
-							[self borrow:n at:p];
 						else if (!self->_borrowed)
 							[self enter:n at:p];
 						mrdp_input_move_to(self->_input, p.x, p.y);
 						mrdp_input_scroll_pixels_there(self->_input, dx, dy, phase, momentum);
-						if (panel)
-							[self returnPointerAfter:600];
-						else
-							[self giveBackSoon];
+						[self giveBackSoon];
 					}
 				});
 			return YES;
@@ -1349,6 +1338,12 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 			_aim = (aim){ number, _pid, number, f };
 			if (_hasPanes && ([self attached:number] || y > TOOLBAR_HEIGHT))
 				[self aimAtPane:CGPointMake(f.origin.x + x, f.origin.y + y)];
+			const uint64_t panel = [self panel:number];
+			if (panel)
+			{
+				_aim.pid = (pid_t)(panel >> 32);
+				_aim.window = (uint32_t)panel;
+			}
 		}
 		else if (_aim.window == number)
 			_aim.frame = f;
@@ -1398,15 +1393,18 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 	if ([self typesInPane:number])
 		mrdp_input_aim(_input, _typing.pid, _typing.window, CGPointZero);
 	else
-		mrdp_input_aim(_input, [self panel:number] ?: _pid, number, CGPointZero);
+	{
+		const uint64_t panel = [self panel:number];
+		mrdp_input_aim(_input, panel ? (pid_t)(panel >> 32) : _pid, panel ? (uint32_t)panel : number, CGPointZero);
+	}
 }
 
 // ---- Open and save panels ----
 
-// Their frame is the app's and what is in it another process's, in a window
-// just over it: that one takes the keys, and no clicks but the pointer's. 0:
-// not such a panel.
-static pid_t panel_service(CGRect frame)
+// Their frame is the app's and what is in it another process's, in a window of
+// the same size that is not on screen and takes the events. That process is in
+// the upper half of the answer, that window in the lower. 0: no such panel.
+static uint64_t drawn_in(CGRect frame)
 {
 	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
 	for (NSDictionary* w in list)
@@ -1416,30 +1414,34 @@ static pid_t panel_service(CGRect frame)
 		const pid_t pid = [w[(__bridge NSString*)kCGWindowOwnerPID] intValue];
 		if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString*)kCGWindowBounds], &r) &&
 		    CGRectEqualToRect(r, frame) && proc_pidpath(pid, path, sizeof(path)) > 0 && strstr(path, "/com.apple.appkit.xpc.openAndSavePanelService"))
-			return pid;
+			return (uint64_t)pid << 32 | [w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue];
 	}
 	return 0;
 }
 
-- (pid_t)panel:(uint32_t)number
+- (uint64_t)panel:(uint32_t)number
 {
 	NSNumber* known = _panels[@(number)];
 	if (known)
-		return known.intValue;
+		return known.unsignedLongLongValue;
 	os_unfair_lock_lock(&_frameLock);
 	NSValue* v = _frames[@(number)];
 	os_unfair_lock_unlock(&_frameLock);
 	if (!number || !v)
 		return 0;
-	const pid_t service = panel_service(NSRectToCGRect(v.rectValue));
 	const uint64_t now = mrdp_now_ns();
+	if (number == _panelLooked && now - _panelNs < 50 * NSEC_PER_MSEC)
+		return 0;
+	_panelLooked = number;
+	_panelNs = now;
+	const uint64_t panel = drawn_in(NSRectToCGRect(v.rectValue));
 	NSNumber* first = _panelChecks[@(number)];
 	if (!first)
 		_panelChecks[@(number)] = @(now);
 	// The other process can take a moment to come.
-	if (service || (first && now - first.unsignedLongLongValue > 3 * NSEC_PER_SEC))
-		_panels[@(number)] = @(service);
-	return service;
+	if (panel || (first && now - first.unsignedLongLongValue > 3 * NSEC_PER_SEC))
+		_panels[@(number)] = @(panel);
+	return panel;
 }
 
 // System Settings' panes are other processes', each in a window of its own that
@@ -2059,24 +2061,8 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		mrdp_input_aim(_input, 0, 0, CGPointZero);
 		MRDP_DBG("%s: this Mac's pointer is in use for window %u", _name.UTF8String, number);
 	}
-	const pid_t service = [self panel:number];
-	if (!service)
-	{
-		[self focus:number];
-		[self wait:200 forUncovered:number at:p];
-		return;
-	}
-	const CGRect all = desktop();
-	const CGPoint at = CGPointMake(p.x + all.origin.x, p.y + all.origin.y);
-	for (int i = 0; i < 40; i++)
-	{
-		const uint32_t under = window_under(at);
-		if (under == number || owner_of(under) == service)
-			return;
-		if (i == 0)
-			bring_front(_pid, [self owner:number] ?: number);
-		usleep(5000);
-	}
+	[self focus:number];
+	[self wait:200 forUncovered:number at:p];
 }
 
 - (void)dragAgain:(uint32_t)number to:(CGPoint)p
@@ -2216,7 +2202,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 				usleep(200000);
 			}
 			mrdp_input_button_at(_input, button, false, p.x, p.y);
-			[self returnPointerAfter:[self panel:number] ? 600 : 150];
+			[self returnPointerAfter:150];
 			return;
 		}
 		// The release of the click that opened a menu, over it by now, picks nothing.
@@ -2233,8 +2219,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		return;
 	}
 	[self keep];
-	const BOOL panel = _direct && [self panel:number];
-	if (_borrowed && !panel)
+	if (_borrowed)
 	{
 		[self returnPointer];
 		[self point:&p in:number x:x y:y];
@@ -2249,10 +2234,12 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		return;
 	if (_direct)
 	{
-		if (![self attached:number] && !panel)
+		if ([self panel:number])
+			[self hold];
+		else if (![self attached:number])
 			[self wake:number];
-		// A pane hears that its app is active a little after the app.
-		while (_aim.pid != _pid && !panel && mrdp_now_ns() - _toldNs < 300 * NSEC_PER_MSEC)
+		// Another process hears that the app is active a little after the app.
+		while (_aim.pid != _pid && mrdp_now_ns() - _toldNs < 300 * NSEC_PER_MSEC)
 			usleep(10000);
 	}
 	else if (![self attached:number] && [self soonCovered:number at:p])
@@ -2285,10 +2272,8 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 			mrdp_input_button_at(_input, 0, false, p.x, p.y);
 		}
 	}
-	if (panel)
-		[self borrow:number at:p];
 	_buttonDown = YES;
-	if (_direct && !panel && button == 0)
+	if (_direct && button == 0 && _aim.pid == _pid)
 	{
 		const CGRect all = desktop();
 		_slider = [MRDPSlider at:CGPointMake(p.x + all.origin.x, p.y + all.origin.y) of:(__bridge AXUIElementRef)_app];
