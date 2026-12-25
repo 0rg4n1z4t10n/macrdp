@@ -71,6 +71,8 @@ struct ConnectView: View {
     #if os(macOS)
     @EnvironmentObject var apps: AppsModel
     @AppStorage("singleApps") private var singleApps = false
+    @AppStorage(SwipesFor.key) private var swipesFor = SwipesFor.remoteInFullScreen.rawValue
+    @State private var swipesAllowed = SwipeTap.allowed
     #endif
     @State private var password = ""
     @State private var bonjourName: String?
@@ -127,6 +129,22 @@ struct ConnectView: View {
                         Text("Single apps, in windows of their own").tag(true)
                     }
                     .pickerStyle(.radioGroup)
+                }
+                if !singleApps {
+                    Section {
+                        Picker("Swipes for Spaces and Mission Control go to", selection: $swipesFor) {
+                            ForEach(SwipesFor.allCases) { s in Text(s.label).tag(s.rawValue) }
+                        }
+                        if swipesFor != SwipesFor.thisMac.rawValue, !swipesAllowed {
+                            LabeledContent("For that, macOS asks you to allow macrdp Viewer under Accessibility.") {
+                                Button("Allow…") { SwipeTap.ask() }
+                            }
+                            .font(.callout)
+                        }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                        swipesAllowed = SwipeTap.allowed
+                    }
                 }
                 #endif
                 Section("Picture") {
@@ -227,6 +245,9 @@ struct StatsOverlay: View {
 struct ScreenView: View {
     @EnvironmentObject var model: ViewerModel
     @AppStorage("showStats") private var showStats = true
+    #if os(macOS)
+    @AppStorage(SwipesFor.key) private var swipesFor = SwipesFor.remoteInFullScreen.rawValue
+    #endif
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -249,6 +270,12 @@ struct ScreenView: View {
         #endif
         #if os(macOS)
         .toolbar {
+            ToolbarItem {
+                Picker("Swipes for Spaces and Mission Control go to", selection: $swipesFor) {
+                    ForEach(SwipesFor.allCases) { s in Text("Swipes: " + s.label).tag(s.rawValue) }
+                }
+                .help("Which Mac your swipes between spaces and for Mission Control work on")
+            }
             ToolbarItem {
                 Button("Copy the Numbers") { model.copySummary() }
                     .help("Copies the last minute's latency, frame rate and bit rate")

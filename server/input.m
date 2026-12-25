@@ -24,6 +24,7 @@
 
 enum
 {
+	KEY_D = 0x02,
 	MAC_VK_COMMAND = 0x37,
 	MAC_VK_SHIFT = 0x38,
 	MAC_VK_CAPSLOCK = 0x39,
@@ -50,6 +51,7 @@ struct mrdp_input
 	int32_t wheelRemainder[2];
 	CGPoint lastPoint;
 	bool keysDown[256];
+	uint32_t gestures; // begun and not ended, a bit for each kind
 	CGEventSourceRef source;
 	pid_t aimedAt; // the app whose window events go to, or 0: the pointer
 	uint32_t aimWindow;
@@ -107,6 +109,15 @@ static void post_mouse(mrdp_input* in, CGEventRef event)
 	else
 		CGEventPost(kCGHIDEventTap, event);
 	CFRelease(event);
+}
+
+static void post_gesture(mrdp_input* in, CGEventRef event, CGPoint at)
+{
+	if (!event)
+		return;
+	CGEventSetLocation(event, at);
+	CGEventSetFlags(event, in->modifiers);
+	post_mouse(in, event);
 }
 
 bool mrdp_input_has_access(void)
@@ -323,7 +334,11 @@ static void mouse_button(mrdp_input* in, CGMouseButton button, bool down, CGPoin
 		in->pressNumber++;
 	}
 	else
+	{
+		if (!(in->buttonsDown & (1u << button)))
+			return;
 		in->buttonsDown &= ~(1u << button);
+	}
 
 	const int64_t clicks = (button == in->lastClickButton) ? in->clickCount : 1;
 	mouse_event(in, type, point, button, clicks);
@@ -404,6 +419,12 @@ void mrdp_input_release_all(mrdp_input* in)
 	{
 		if (in->buttonsDown & (1u << b))
 			mouse_button(in, (CGMouseButton)b, false, in->lastPoint);
+	}
+	for (uint8_t kind = 0; kind < 32; kind++)
+	{
+		const mrdp_gesture g = { .kind = kind, .phase = 4 };
+		if (in->gestures & (1u << kind))
+			mrdp_input_gesture(in, &g);
 	}
 	in->modifiers &= kCGEventFlagMaskAlphaShift;
 }
@@ -487,7 +508,10 @@ static void scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int m
 	CGEventSetFlags(event, in->modifiers);
 	if (at || in->aimedAt)
 		CGEventSetLocation(event, at ? *at : in->lastPoint);
+	const CGPoint there = CGEventGetLocation(event);
 	post_mouse(in, event);
+	if (phase > 0)
+		post_gesture(in, mrdp_gesture_scroll_event(in->source, dx, dy, (uint8_t)phase), there);
 }
 
 void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int momentum)
@@ -498,6 +522,46 @@ void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, i
 void mrdp_input_scroll_pixels_there(mrdp_input* in, double dx, double dy, int phase, int momentum)
 {
 	scroll_pixels(in, dx, dy, phase, momentum, &in->lastPoint);
+}
+
+void mrdp_input_gesture(mrdp_input* in, const mrdp_gesture* g)
+{
+	if (g->kind > 31)
+		return;
+	if (g->kind == MRDP_GESTURE_LOOK_UP)
+	{
+		// Look Up has a shortcut, Control-Command-D, and no event of its own.
+		// Apps ignore it while a button is held, as it is in a force click.
+		if (in->buttonsDown & (1u << kCGMouseButtonLeft))
+		{
+			const mrdp_gesture released = { .kind = MRDP_GESTURE_PRESSURE, .phase = 3 };
+			mrdp_input_gesture(in, &released);
+			mouse_button(in, kCGMouseButtonLeft, false, in->lastPoint);
+		}
+		const CGEventFlags held = in->modifiers;
+		in->modifiers = kCGEventFlagMaskControl | kCGEventFlagMaskCommand;
+		key_event(in, KEY_D, true);
+		key_event(in, KEY_D, false);
+		in->modifiers = held;
+		return;
+	}
+	const uint32_t bit = 1u << g->kind;
+	const bool ends = g->phase == 3 || g->phase == 4;
+	if (g->kind == MRDP_GESTURE_PRESSURE && !ends && !(in->buttonsDown & (1u << kCGMouseButtonLeft)))
+		return;
+	if (g->phase == 1 || g->phase == 2)
+		in->gestures |= bit;
+	else if (ends)
+	{
+		if (!(in->gestures & bit))
+			return;
+		in->gestures &= ~bit;
+	}
+	if (g->phase != 2)
+		MRDP_DBG("gesture %u, phase %u, %.3f, %.2f %.2f", g->kind, g->phase, g->value, g->vx, g->vy);
+	post_gesture(in, mrdp_gesture_event(in->source, g, MRDP_GESTURE_AS_FIELDS | MRDP_GESTURE_AS_HID), in->lastPoint);
+	if (g->kind >= MRDP_GESTURE_DOCK_SIDEWAYS)
+		post_gesture(in, mrdp_gesture_companion(in->source), in->lastPoint);
 }
 
 void mrdp_input_mac_key(mrdp_input* in, uint16_t keycode, bool down)

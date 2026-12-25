@@ -38,6 +38,7 @@ enum
 	MSG_WINDOW_KEYFRAME = 40,
 	MSG_APP_ACTION = 41,
 	MSG_CLIPBOARD = 42,
+	MSG_WINDOW_GESTURE = 43,
 	MSG_WINDOW_LEAVE = 44,
 	// macrdp -> viewer
 	MSG_CURSOR_SHAPE = 68,
@@ -582,6 +583,48 @@ typedef struct
 						else
 							[self giveBackSoon];
 					}
+				});
+			return YES;
+		}
+		case MSG_WINDOW_GESTURE:
+		{
+			const uint32_t n = get32(r);
+			const double x = getf(r), y = getf(r);
+			const mrdp_gesture g = get_gesture(r);
+			if (!r->bad && g.kind < MRDP_GESTURE_DOCK_SIDEWAYS)
+				dispatch_async(_inputQueue, ^{
+					CGPoint p;
+					if (self->_swallow || ![self point:&p in:n x:x y:y])
+						return;
+					if (g.kind == MRDP_GESTURE_PRESSURE)
+					{
+						mrdp_input_gesture(self->_input, &g);
+						return;
+					}
+					if (self->_direct && !self->_borrowed)
+					{
+						// Look Up takes the word at this Mac's own pointer.
+						const BOOL word = g.kind == MRDP_GESTURE_LOOK_UP;
+						if (word)
+							[self borrow:n at:p];
+						else if (![self attached:n])
+							[self wake:n];
+						if (!word)
+							[self enter:n at:p];
+						mrdp_input_move_to(self->_input, p.x, p.y);
+						mrdp_input_gesture(self->_input, &g);
+						if (word)
+							[self returnPointerAfter:600];
+						return;
+					}
+					// macOS gives gestures to the app in front, wherever the pointer is.
+					pid_t front = 0;
+					if (g.kind == MRDP_GESTURE_LOOK_UP || !front_process(&front) || front != self->_pid)
+						[self hold];
+					[self uncover:n at:p];
+					mrdp_input_move_to(self->_input, p.x, p.y);
+					mrdp_input_gesture(self->_input, &g);
+					[self giveBackSoon];
 				});
 			return YES;
 		}

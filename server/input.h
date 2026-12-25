@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+#include "gestures.h"
+
 typedef struct mrdp_input mrdp_input;
 
 // bounds: the shared display in global points. width/height: the RDP desktop
@@ -40,6 +42,8 @@ void mrdp_input_button_at(mrdp_input* in, int button, bool down, double x, doubl
 void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int momentum);
 // The same where the pointer was last moved to, which it may not have reached.
 void mrdp_input_scroll_pixels_there(mrdp_input* in, double dx, double dy, int phase, int momentum);
+// Where the pointer was last moved to.
+void mrdp_input_gesture(mrdp_input* in, const mrdp_gesture* g);
 // A Mac virtual key code (kVK_*).
 void mrdp_input_mac_key(mrdp_input* in, uint16_t keycode, bool down);
 // Types text that has no key, as the iPhone's on-screen keyboard sends it.

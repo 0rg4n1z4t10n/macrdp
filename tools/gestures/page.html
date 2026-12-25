@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>starting</title>
+<body style="margin: 0; background: linear-gradient(#def, #fed); font: 20px sans-serif">
+<div id="text" style="margin: 0 auto; width: 460px"></div>
+<script>
+const page = location.search || "?1";
+let scale = 1, turn = 0;
+document.getElementById("text").textContent = "elephant mountain umbrella ".repeat(400);
+function show() {
+	document.title = `page ${page.slice(1)} zoom ${visualViewport.scale.toFixed(2)} pinch ${scale.toFixed(2)} turn ${turn.toFixed(0)}`;
+}
+addEventListener("gesturechange", e => { scale = e.scale; turn = e.rotation; show(); });
+visualViewport.addEventListener("resize", show);
+addEventListener("pageshow", show);
+addEventListener("keydown", e => { if (e.key === "n") location.search = "?2"; });
+</script>

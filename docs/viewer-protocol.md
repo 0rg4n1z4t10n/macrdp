@@ -32,9 +32,30 @@ byte, then its fields, little-endian. `str` is a 16-bit length and UTF-8.
 | 8 | text | str (typed as is, for on-screen keyboards) |
 | 9 | keyframe | (none) |
 | 10 | codec | u8 codec (1 to 3): switch to it |
-| 11 | release all | (none): lift every key and button |
+| 11 | release all | (none): lift every key and button, and end every gesture |
+| 13 | gesture | u8 what, u8 phase, f32 value, f32 x, f32 y: see [Gestures](#gestures). From version 4. |
 
 The hello is the first message. Everything else waits for the welcome.
+
+### Gestures
+
+Sent only to a macrdp of version 4 or later (the welcome's version). They
+happen where the pointer is. The phase is as a scroll's.
+
+| What | Name | value | x, y |
+| --- | --- | --- | --- |
+| 1 | pinch | how much larger since the last one (NSEvent's magnification) | |
+| 2 | turn | degrees anticlockwise since the last one | |
+| 3 | smart zoom: a double tap of two fingers | | |
+| 4 | swipe between pages, not in steps | | 1 left or up, -1 right or down |
+| 5 | how hard the button is pressed | 0 to 1 | x: the stage (1 a click, 2 a force click), y: how near the next stage is |
+| 6 | look up: a tap of three fingers | | |
+| 16 | swipe between spaces | how far since it began: 1 is a space, positive to the next one | x: how fast at the end, spaces a second |
+| 17 | swipe up for Mission Control, down for App Exposé | how far since it began, positive up | y: how fast at the end |
+| 18 | thumb and three fingers: Launchpad or Apps, and Show Desktop | how far since it began | x: how fast at the end |
+
+16 to 29 are the Dock's: 16 plus macOS's number for the motion
+(IOHIDGestureMotion), less one.
 
 ## macrdp to viewer
 
@@ -129,6 +150,7 @@ the window into one on its screen.
 | 40 | window keyframe | u32 window |
 | 41 | app action | u8 (1 activate, 2 hide, 3 show, 4 quit, 5 step back: another app is in use on the viewer's side, so this one's windows are to look inactive; 6 use that Mac's own pointer and front app for this app, 7 leave them alone, which is how it starts) |
 | 42 | clipboard | what was copied on the viewer's side |
+| 43 | window gesture | u32 window, f32 x, f32 y, then as gesture. Not the Dock's (16 and up). From version 4. |
 | 44 | window leave | u32 window: the pointer went out of it |
 
 ### macrdp to viewer

@@ -46,8 +46,8 @@
 #import "viewerencoder.h"
 #include "wire.h"
 
-// 2: requests (agent.h). 3: apps' windows (remoteapps.h).
-#define VIEWER_VERSION 3
+// 2: requests (agent.h). 3: apps' windows (remoteapps.h). 4: gestures (gestures.h).
+#define VIEWER_VERSION 4
 
 enum
 {
@@ -64,6 +64,7 @@ enum
 	MSG_CODEC = 10,
 	MSG_RELEASE_ALL = 11,
 	MSG_REQUEST = 12,
+	MSG_GESTURE = 13,
 	// server -> viewer
 	MSG_WELCOME = 64,
 	MSG_FORMAT = 65,
@@ -453,6 +454,13 @@ int mrdp_viewer_sessions(void)
 			const uint8_t phase = get8(r), momentum = get8(r);
 			if (!r->bad && _input)
 				mrdp_input_scroll_pixels(_input, dx, dy, phase, momentum);
+			break;
+		}
+		case MSG_GESTURE:
+		{
+			const mrdp_gesture g = get_gesture(r);
+			if (!r->bad && _input)
+				mrdp_input_gesture(_input, &g);
 			break;
 		}
 		case MSG_KEY:

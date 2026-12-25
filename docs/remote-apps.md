@@ -50,8 +50,10 @@ cover it on the remote Mac, and it is where you put it on yours.
   use another app.
 - **The clipboard,** both ways: text, styled text, pictures and whatever else
   apps copy, up to 12 MB. Not files.
-- **Keyboard and mouse:** shortcuts go to the app, scrolling is smooth and
-  works over windows that aren't in front.
+- **Keyboard, mouse and trackpad:** shortcuts go to the app, scrolling is
+  smooth and works over windows that aren't in front. Pinches, turns, smart
+  zoom, page swipes and Look Up go to the app in use, as on any Mac. Swipes
+  for Spaces and Mission Control stay your own Mac's.
 
 ## What gives it away, or doesn't work
 
@@ -60,8 +62,6 @@ cover it on the remote Mac, and it is where you put it on yours.
   doesn't work, nor does copying files.
 - **While you resize a window,** its contents follow its edge a few frames
   behind.
-- **Trackpad gestures** other than scrolling (pinch, rotate, swipe between
-  pages, force click) don't reach the app.
 - **The keyboard layout is the remote Mac's.** Use the same one on both.
 - **Windows of other programs aren't shown:** macOS's permission questions,
   notifications, Spotlight, and an app's icons at the right of the menu bar.
@@ -82,12 +82,14 @@ and what is typed there still goes to it. Somebody can work at that Mac, or
 use another remote app of it, at the same time.
 
 macrdp uses that Mac's own pointer, and brings the app to the front there, in
-three cases. The pointer, and the app that was in front, go back right after.
+four cases. The pointer, and the app that was in front, go back right after.
 
 - **Drag and drop,** such as a file into a folder, on macOS 15 and 26: macOS
   runs it by its own pointer. On macOS 27 it needs none.
 - **Clicks and scrolling in open and save panels,** which are another
   program's. What you type in them goes straight there.
+- **Look Up,** by a tap of three fingers: macOS looks up the word at its own
+  pointer.
 - **Apps that follow the pointer itself:** those made with Tk or GTK 3, and
   LibreOffice. macrdp knows them by what they load. Games may be among them,
   and other apps that nobody has tried.
