@@ -22,7 +22,7 @@ Accessibility; turn macrdp on for both. Step by step:
 **Known in 0.0.15:**
 - Tested on GitHub's virtual Macs only: not yet with two people at one Mac, several displays, a real trackpad, Firefox or Electron apps.
 - Now and then a remote app's window comes in front of the others on the remote Mac for a moment before macrdp puts it back.
-- In System Settings on macOS 26, the first click in a pane that has just opened can get lost. The next one works.
+- In System Settings on macOS 26, the first clicks in a pane that has just opened can get lost, whichever way they are sent. Wait a few seconds and click again.
 - On macOS 27, tooltips in a remote app often don't come.
 - In an app that was open before macrdp started, buttons may not light up under the pointer and tooltips may not come, though clicks work.
 
