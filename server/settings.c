@@ -95,6 +95,11 @@ const mrdp_setting mrdp_settings[] = {
 	  "alone. With This Mac's Pointer is for apps that ignore that.",
 	  offsetof(mrdp_config, appsPointer), 0,
 	  CHOICES({ 0, "app", "Straight to the App" }, { 1, "pointer", "With This Mac's Pointer" }) },
+	{ "viewer-transport", "macrdp Viewer's Network",
+	  "By UDP, a lost packet no longer holds up everything behind it. Where UDP does not get "
+	  "through, macrdp Viewer uses TCP by itself.",
+	  offsetof(mrdp_config, viewerUDP), 1,
+	  CHOICES({ 1, "udp", "UDP Where It Works" }, { 0, "tcp", "TCP Only" }) },
 };
 
 const int mrdp_settings_count = (int)(sizeof(mrdp_settings) / sizeof(mrdp_settings[0]));

@@ -83,6 +83,7 @@ final class AgentSession {
         o.fps = fps
         o.decodeBGRA = true
         o.readClock = false
+        o.udp = false
         o.trustNewCertificate = trustNewCertificate
         viewer = ViewerSession(endpoint: endpoint, hostKey: hostKey, options: o, renderer: nil)
     }

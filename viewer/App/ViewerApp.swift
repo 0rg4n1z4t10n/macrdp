@@ -231,6 +231,7 @@ struct StatsOverlay: View {
                 Text(String(format: "%.0f fps  %.1f Mbit/s  %@", s.fps, s.mbps, s.codec.shortName))
                 Text(String(format: "encode %.1f  network %.1f  decode %.1f ms", s.encodeMs, s.networkMs, s.decodeMs))
                 Text(String(format: "%d×%d  ping %.1f ms", s.width, s.height, s.rttMs))
+                Text(s.udp.map { String(format: "UDP, %.1f%% lost", $0.lossRate * 100) } ?? "TCP")
             }
             .font(.system(size: 11, design: .monospaced))
             .foregroundStyle(.white)

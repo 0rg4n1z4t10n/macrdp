@@ -18,6 +18,8 @@ public struct ViewerOptions {
     public var maxHeight: Int = 0
     public var bitrateKbps: Int = 0
     public var video = true
+    /// Pictures and input by UDP where that works.
+    public var udp = true
     /// Decode to BGRA (the benchmark reads pixels).
     public var decodeBGRA = false
     /// Read the latency clock's strip from each picture.
@@ -44,10 +46,13 @@ public struct ViewerStats: CustomStringConvertible {
     public var codec: ViewerCodec = .hevc
     public var width = 0
     public var height = 0
+    /// Set while messages go by UDP.
+    public var udp: LinkStats?
 
     public var description: String {
         String(format: "%dx%d %@ %.0f fps %.1f Mbit/s  latency %.1f ms (p95 %.1f)  encode %.1f  network %.1f  decode %.1f  rtt %.1f",
                width, height, codec.shortName, fps, mbps, latencyMs, latencyP95Ms, encodeMs, networkMs, decodeMs, rttMs)
+            + (udp.map { String(format: "  UDP (%.1f%% lost, %llu recovered)", $0.lossRate * 100, $0.recovered) } ?? "  TCP")
             + (clockLatencyMs > 0 ? String(format: "  clock %.1f ms (p95 %.1f)", clockLatencyMs, clockLatencyP95Ms) : "")
     }
 }
@@ -165,6 +170,7 @@ public final class ViewerSession {
     private func sendHello() {
         var flags = options.video ? HelloFlag.video : 0
         if VideoDecoder.canDecodeHEVC { flags |= HelloFlag.hevc | HelloFlag.hevc444 }
+        if options.udp { flags |= HelloFlag.udp }
         send { w in
             w = MessageWriter(Msg.hello, capacity: 128)
             w.u16(1)
@@ -426,6 +432,7 @@ public final class ViewerSession {
         s.codec = codec
         s.width = welcome?.width ?? 0
         s.height = welcome?.height ?? 0
+        if let link = connection.linkStats, link.usable { s.udp = link }
         windowStart = now
         frames = 0; bytes = 0; latencies.removeAll(keepingCapacity: true); clockLatencies.removeAll(keepingCapacity: true); encodeUs = 0; decodeUs = 0; networkMs = 0
         DispatchQueue.main.async { self.onStats?(s) }

@@ -114,6 +114,7 @@ public final class RemoteAppSession {
         public var inflight = 2
         public var bitrateKbps = 0
         public var trustNewCertificate = false
+        public var udp = true
         public init() {}
     }
 
@@ -190,6 +191,7 @@ public final class RemoteAppSession {
     private func sendHello() {
         var flags: UInt16 = 8
         if VideoDecoder.canDecodeHEVC { flags |= HelloFlag.hevc | HelloFlag.hevc444 }
+        if options.udp { flags |= HelloFlag.udp }
         send(Msg.hello, capacity: 128) { w in
             w.u16(3)
             w.u16(flags)
@@ -384,6 +386,7 @@ public final class RemoteAppSession {
     }
 
     public var roundTripMs: Double { Double(clock.rtt) / 1e6 }
+    public var linkStats: LinkStats? { connection.linkStats }
 
     // MARK: One window's pictures
 

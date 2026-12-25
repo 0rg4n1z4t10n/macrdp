@@ -314,6 +314,7 @@ var options = RemoteAppSession.Options()
 options.user = arg("--user") ?? NSUserName()
 options.password = ProcessInfo.processInfo.environment["MACRDP_PASSWORD"] ?? ""
 options.trustNewCertificate = true
+options.udp = !CommandLine.arguments.contains("--tcp")
 let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(arg("--host") ?? "127.0.0.1"), port: NWEndpoint.Port(rawValue: port)!)
 let session = RemoteAppSession(endpoint: endpoint, hostKey: "apps-bench:\(port)", options: options)
 session.onWelcome = { welcome = $0 }
@@ -338,6 +339,7 @@ session.onSound = { d in lock.lock(); soundBytes += d.count; lock.unlock() }
 session.start()
 
 func finishUp() -> Never {
+    if options.udp { check(session.linkStats?.usable == true, "by UDP: \(session.linkStats.map { "\($0)" } ?? "no")") }
     session.stop()
     if let f = arg("--json"), let d = try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys]) {
         try? d.write(to: URL(fileURLWithPath: f))

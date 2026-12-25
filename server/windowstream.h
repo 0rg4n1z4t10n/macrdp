@@ -21,6 +21,8 @@
 @property(nonatomic) BOOL hidden;
 - (void)acknowledged:(uint32_t)number decodeUs:(uint32_t)us;
 - (void)needKeyframe;
+// As the encoder's: at most this many kbit/s from now on; 0: no limit.
+- (void)limitKbps:(int)kbps;
 - (void)stop;
 @end
 

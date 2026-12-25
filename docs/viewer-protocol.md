@@ -15,6 +15,9 @@ unless the user trusts it. TCP with Nagle off, DSCP EF, and a short kernel
 send queue (`TCP_NOTSENT_LOWAT`), so pictures wait in macrdp's own queue,
 where a newer one replaces them.
 
+A viewer that asks for it gets most messages by UDP, on the same port number,
+and sends its own that way: see [viewer-transport.md](viewer-transport.md).
+
 Every message is a 32-bit little-endian length (of what follows), a type
 byte, then its fields, little-endian. `str` is a 16-bit length and UTF-8.
 
@@ -22,7 +25,7 @@ byte, then its fields, little-endian. `str` is a 16-bit length and UTF-8.
 
 | Type | Name | Fields |
 | --- | --- | --- |
-| 1 | hello | u16 version (1), u16 flags (1 picture wanted, 2 can decode HEVC, 4 can try HEVC 4:4:4, 8 an app's windows wanted instead of the screen: see [Windows of an app](#windows-of-an-app)), u8 codec wanted (0 best, 1 HEVC 4:4:4, 2 HEVC 4:2:0, 3 H.264), u8 frames per second, u16 pictures in flight (0: 2), u32 width, u32 height (the largest picture wanted, pixels; 0: the Mac's size), u32 kbit/s (0: chosen by macrdp), str user, str password |
+| 1 | hello | u16 version (1), u16 flags (1 picture wanted, 2 can decode HEVC, 4 can try HEVC 4:4:4, 8 an app's windows wanted instead of the screen: see [Windows of an app](#windows-of-an-app), 16 can take messages by UDP), u8 codec wanted (0 best, 1 HEVC 4:4:4, 2 HEVC 4:2:0, 3 H.264), u8 frames per second, u16 pictures in flight (0: 2), u32 width, u32 height (the largest picture wanted, pixels; 0: the Mac's size), u32 kbit/s (0: chosen by macrdp), str user, str password |
 | 2 | ping | u64 viewer's clock (ns) |
 | 3 | ack | u32 picture number, u32 decode time (µs) |
 | 4 | move | f32 x, f32 y (picture pixels) |
@@ -34,6 +37,7 @@ byte, then its fields, little-endian. `str` is a 16-bit length and UTF-8.
 | 10 | codec | u8 codec (1 to 3): switch to it |
 | 11 | release all | (none): lift every key and button, and end every gesture |
 | 13 | gesture | u8 what, u8 phase, f32 value, f32 x, f32 y: see [Gestures](#gestures). From version 4. |
+| 14, 15 | linked, numbered | see [viewer-transport.md](viewer-transport.md) |
 
 The hello is the first message. Everything else waits for the welcome.
 
@@ -67,6 +71,7 @@ happen where the pointer is. The phase is as a scroll's.
 | 67 | pong | u64 the ping's time, u64 macrdp's clock (ns) |
 | 68 | pointer shape | u16 width, u16 height, u16 hot spot x, u16 hot spot y, then BGRA pixels (straight alpha, top row first) |
 | 69 | pointer position | f32 x, f32 y (picture pixels) |
+| 71, 72 | offer, numbered | see [viewer-transport.md](viewer-transport.md) |
 
 ## Pacing
 

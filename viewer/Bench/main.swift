@@ -3,7 +3,7 @@
 //   macrdp-bench --host 127.0.0.1 [--port 3399] [--user NAME] [--seconds 10]
 //                [--codec auto|hevc444|hevc|h264] [--fps 60] [--size WxH]
 //                [--latency FILE] [--min-frames N] [--expect-codec NAME]
-//                [--move-test] [--json FILE]
+//                [--move-test] [--json FILE] [--tcp] [--expect-udp] [--expect-tcp]
 //
 // The password comes from the MACRDP_PASSWORD environment variable. With
 // --latency, it reads the colour of capturebench --animate's square in every
@@ -34,6 +34,7 @@ options.password = ProcessInfo.processInfo.environment["MACRDP_PASSWORD"] ?? ""
 options.fps = Int(arg("--fps") ?? "60") ?? 60
 options.decodeBGRA = true
 options.trustNewCertificate = true
+options.udp = !flag("--tcp")
 switch arg("--codec") ?? "auto" {
 case "hevc444": options.codec = .hevc444
 case "hevc": options.codec = .hevc
@@ -73,6 +74,8 @@ struct LatencyShm {
 let shm = arg("--latency").flatMap { LatencyShm(path: $0) }
 var pixelLatencies: [Double] = []
 var stampLatencies: [Double] = []
+var gaps: [Double] = [] // between one picture and the next, while the screen moves
+var lastDecodedNs: UInt64 = 0
 var unreadable = 0
 var lastLevel = -1
 var decoded = 0
@@ -87,6 +90,8 @@ let lock = NSLock()
 func readFrame(_ image: CVPixelBuffer, captureNs: UInt64, decodedNs: UInt64, refresh: Bool) {
     lock.lock(); defer { lock.unlock() }
     decoded += 1
+    if lastDecodedNs > 0, !refresh { gaps.append(Double(decodedNs - lastDecodedNs) / 1e6) }
+    lastDecodedNs = decodedNs
     if !refresh, captureNs > 0, decodedNs > captureNs { stampLatencies.append(Double(decodedNs - captureNs) / 1e6) }
     guard let shm, shm.valid, CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_32BGRA else { return }
     CVPixelBufferLockBaseAddress(image, .readOnly)
@@ -175,9 +180,13 @@ let encode = allStats.isEmpty ? 0 : allStats.map(\.encodeMs).reduce(0, +) / Doub
 let decode = allStats.isEmpty ? 0 : allStats.map(\.decodeMs).reduce(0, +) / Double(allStats.count)
 print(String(format: "macrdp-bench: %d pictures, %.1f fps, %.1f Mbit/s, encode %.1f ms, decode %.1f ms, codec %@",
              decoded, fpsAvg, mbpsAvg, encode, decode, codecsSeen.sorted().joined(separator: ", ")))
+if let u = allStats.last?.udp {
+    print(String(format: "macrdp-bench: by UDP: %.1f%% lost, %llu pieces recovered, datagrams of %d", u.lossRate * 100, u.recovered, u.datagramSize))
+}
 if !stampLatencies.isEmpty {
-    print(String(format: "macrdp-bench: latency by timestamps (server capture -> decoded here): p50 %.1f ms, p95 %.1f ms, max %.1f ms (%d)",
-                 pct(stampLatencies, 0.5), pct(stampLatencies, 0.95), pct(stampLatencies, 1), stampLatencies.count))
+    print(String(format: "macrdp-bench: latency by timestamps (server capture -> decoded here): p50 %.1f ms, p95 %.1f ms, p99 %.1f ms, max %.1f ms (%d)",
+                 pct(stampLatencies, 0.5), pct(stampLatencies, 0.95), pct(stampLatencies, 0.99), pct(stampLatencies, 1), stampLatencies.count))
+    print(String(format: "macrdp-bench: gaps between pictures: %d over 50 ms, longest %.0f ms", gaps.filter { $0 > 50 }.count, pct(gaps, 1)))
 }
 if shm != nil {
     print(String(format: "macrdp-bench: latency by pixels (drawn on screen -> decoded here): p50 %.1f ms, p95 %.1f ms, max %.1f ms (%d, %d unreadable)",
@@ -197,6 +206,9 @@ var rc: Int32 = 0
 if flag("--expect-clock"), clockStats.isEmpty { print("macrdp-bench: error: the latency clock was not read"); rc = 1 }
 if let m = closedMessage, decoded == 0 { print("macrdp-bench: \(m)"); rc = 1 }
 if decoded < minFrames { print("macrdp-bench: error: only \(decoded) pictures (wanted \(minFrames))"); rc = 1 }
+let byUDP = allStats.last?.udp != nil
+if flag("--expect-udp"), !byUDP { print("macrdp-bench: error: the pictures did not come by UDP"); rc = 1 }
+if flag("--expect-tcp"), byUDP { print("macrdp-bench: error: the pictures came by UDP"); rc = 1 }
 if let want = arg("--expect-codec"), !codecsSeen.contains(want) {
     print("macrdp-bench: error: expected \(want), got \(codecsSeen.sorted())"); rc = 1
 }
