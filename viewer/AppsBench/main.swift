@@ -467,28 +467,32 @@ func tour(_ id: String) -> Never {
                     stride(from: 0.2, to: 0.95, by: 0.02).map { y in pixel(image, Int(Double(w.width) * x), Int(Double(w.height) * y)).1 }
                 }
             }
-            let before = pane()
-            let row = CGPoint(x: middle.x, y: 250)
-            session.move(one, to: row)
-            pump(0.3)
-            session.button(0, down: true, one, at: row)
-            pump(0.08)
-            session.button(0, down: false, one, at: row)
-            pump(4)
-            let after = pane()
-            let other = zip(before, after).filter { abs($0 - $1) > 12 }.count
-            check(before.count == after.count && other * 20 > before.count, "a click on a row in the pane opens it: \(other) of \(before.count) points changed")
+            func click(_ p: CGPoint) -> (changed: Int, of: Int) {
+                let before = pane()
+                session.move(one, to: p)
+                pump(0.3)
+                session.button(0, down: true, one, at: p)
+                pump(0.08)
+                session.button(0, down: false, one, at: p)
+                pump(4)
+                let after = pane()
+                return before.count == after.count ? (zip(before, after).filter { abs($0 - $1) > 12 }.count, before.count) : (0, 1)
+            }
+            let row = CGPoint(x: middle.x, y: 250), item = CGPoint(x: 90, y: 388)
+            let opened = click(row)
+            check(opened.changed * 20 > opened.of, "a click on a row in the pane opens it: \(opened.changed) of \(opened.of) points changed")
             printImage(short + "-row", w, side: 640)
-            let item = CGPoint(x: 90, y: 388)
-            session.move(one, to: item)
-            pump(0.3)
-            session.button(0, down: true, one, at: item)
-            pump(0.08)
-            session.button(0, down: false, one, at: item)
-            pump(4)
-            let last = pane()
-            let fresh = zip(after, last).filter { abs($0 - $1) > 12 }.count
-            check(after.count == last.count && fresh * 20 > after.count, "a click in the sidebar opens another pane: \(fresh) of \(after.count) points changed")
+            let other = click(item)
+            check(other.changed * 20 > other.of, "a click in the sidebar opens another pane: \(other.changed) of \(other.of) points changed")
+            if !byPointer {
+                session.act(.sparePointer)
+                session.focus(one)
+                pump(1)
+                let back = click(CGPoint(x: 90, y: 374))
+                let first = click(row), second = first.changed * 20 > first.of ? (changed: 1, of: 1) : click(row)
+                print("          past the pointer: the sidebar \(back.changed * 20 > back.of ? "answers" : "does not"), "
+                    + "a row \(first.changed * 20 > first.of ? "opens" : second.changed * 20 > second.of ? "opens at the second click" : "does not open")")
+            }
             printImage(short + "-sidebar", w, side: 640)
         }
     }

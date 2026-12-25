@@ -385,7 +385,7 @@ typedef struct
 	// app and the order of its windows are left alone (direct.h).
 	BOOL _direct;
 	BOOL _canDirect;
-	BOOL _pointerWanted; // by the user, for this app
+	uint8_t _wayChosen;  // by the user, for this app: 6 with the pointer, 7 without, 0 not said
 	BOOL _pointerNeeded; // by the app's toolkit
 	BOOL _looked;        // for that, queue
 	BOOL _told;         // the app was told that it is active
@@ -694,7 +694,7 @@ typedef struct
 			if (action == 6 || action == 7)
 			{
 				dispatch_async(_inputQueue, ^{
-					self->_pointerWanted = action == 6;
+					self->_wayChosen = action;
 					[self chooseWay];
 				});
 				return YES;
@@ -1420,7 +1420,9 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 
 - (void)chooseWay
 {
-	const BOOL direct = _canDirect && !_pointerWanted && !_pointerNeeded;
+	// A pane of System Settings can lose a click that goes past the pointer.
+	const BOOL pointer = _wayChosen ? _wayChosen == 6 : _hasPanes;
+	const BOOL direct = _canDirect && !pointer && !_pointerNeeded;
 	if (direct == _direct)
 		return;
 	[self releaseAll];

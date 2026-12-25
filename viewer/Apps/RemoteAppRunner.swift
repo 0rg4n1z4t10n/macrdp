@@ -98,7 +98,7 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
         session.onWelcome = { [weak self] _ in
             guard let self else { return }
             if let p = self.config.password, !p.isEmpty { Keychain.save(p, for: self.config.account) }
-            if self.usesPointer { self.session.act(.usePointer) }
+            self.session.act(self.usesPointer ? .usePointer : .sparePointer)
             let screens = NSScreen.screens
             let largest = screens.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height } ?? NSScreen.main
             self.session.open(app: self.config.app, screen: largest?.frame.size ?? CGSize(width: 1440, height: 900),
@@ -176,9 +176,9 @@ final class RemoteAppRunner: NSObject, NSApplicationDelegate, RemoteWindowEvents
         return m
     }
 
-    /// For an app that takes no notice of clicks that don't come from the pointer.
+    /// For an app that takes no notice of clicks that don't come from the pointer. System Settings loses some.
     private var usesPointer: Bool {
-        get { UserDefaults.standard.bool(forKey: "UsePointer") }
+        get { UserDefaults.standard.object(forKey: "UsePointer") as? Bool ?? (config.app == "com.apple.systempreferences") }
         set { UserDefaults.standard.set(newValue, forKey: "UsePointer") }
     }
 

@@ -83,7 +83,7 @@ and what is typed there still goes to it. Somebody can work at that Mac, or
 use another remote app of it, at the same time.
 
 macrdp uses that Mac's own pointer, and brings the app to the front there, in
-three cases. After the first two, the pointer and the app that was in front go
+four cases. After the first two, the pointer and the app that was in front go
 back at once.
 
 - **Drag and drop,** such as a file into a folder, on macOS 15 and 26: macOS
@@ -93,6 +93,8 @@ back at once.
 - **Apps that follow the pointer itself:** those made with Tk or GTK 3, and
   LibreOffice. macrdp knows them by what they load. Games may be among them,
   and other apps that nobody has tried.
+- **System Settings:** its panes are drawn by other programs, and the first click
+  in one that goes past the pointer can get lost, mostly on macOS 26.
 
 While a menu or an open or save panel is open, macOS sends what is typed at
 the remote Mac to it, as it always does.
@@ -102,7 +104,8 @@ under your pointer and tooltips may not come, though clicks work. Quit the app
 and open it again, or have macrdp start when you sign in.
 
 If an app takes no notice of your clicks, open its Dock icon's menu here and
-choose **Use That Mac's Own Pointer**. It is remembered for that app. For all
+choose **Use That Mac's Own Pointer**. It is remembered for that app, and turned
+off there it leaves the pointer alone in System Settings too. For all
 apps, choose **With This Mac's Pointer** under **Mouse and Keyboard for Apps Opened
 from macrdp Viewer**, in macrdp's menu on the remote Mac.
 
