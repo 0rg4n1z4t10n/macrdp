@@ -742,7 +742,7 @@ if let t = openAttached("a tooltip", { session.move(one, to: tip) }) {
     let off = CGPoint(x: t.state.frame.minX - first.state.frame.minX - tip.x, y: t.state.frame.minY - first.state.frame.minY - tip.y)
     check(abs(off.x) < 80 && abs(off.y) < 80, String(format: "it is by the pointer here: %.0f,%.0f from it", off.x, off.y))
     session.move(one, to: CGPoint(x: tip.x, y: tip.y + 60))
-    wait(3) { gone.contains(t.state.id) }
+    check(wait(3) { gone.contains(t.state.id) }, "it goes once the pointer has left the button")
 }
 
 undisturbed("menus, a popover, a sheet and a tooltip")
