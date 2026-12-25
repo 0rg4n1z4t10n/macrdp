@@ -297,7 +297,7 @@ static NSInteger drag_count(void)
 	return [NSPasteboard pasteboardWithName:NSPasteboardNameDrag].changeCount;
 }
 
-static BOOL drags_take_events(void)
+static BOOL on_macos_27(void)
 {
 	return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){ 27, 0, 0 }];
 }
@@ -1216,7 +1216,11 @@ static BOOL on_a_space(uint32_t number)
 	if (_lastMain == w.number)
 		_lastMain = 0;
 	const uint32_t number = w.number;
+	const BOOL attached = w.kind == KIND_ATTACHED;
 	dispatch_async(_inputQueue, ^{
+		// A sheet or a menu can end the hovering of the window under it.
+		if (attached && on_macos_27())
+			self->_inside = (aim){ 0 };
 		if (self->_input && self->_buttonDown && !self->_borrowed && self->_aim.host == number)
 			[self releaseButtons];
 	});
@@ -1582,8 +1586,8 @@ static uint64_t drawn_in(CGRect frame)
 	return NO;
 }
 
-// The window's hovering begins, and that of the last one ends. An entered
-// window stays so until this Mac's own pointer passes over it.
+// The window's hovering begins, and that of the last one ends. Before macOS 27
+// an entered window stays so until this Mac's own pointer passes over it.
 - (void)enter:(uint32_t)number at:(CGPoint)p
 {
 	const aim to = _aim;
@@ -1594,7 +1598,7 @@ static uint64_t drawn_in(CGRect frame)
 	_inside = to;
 	const CGPoint own = own_pointer();
 	NSValue* then = _entered[@(to.window)];
-	if (then && CGPointEqualToPoint(NSPointToCGPoint(then.pointValue), own))
+	if (then && !on_macos_27() && CGPointEqualToPoint(NSPointToCGPoint(then.pointValue), own))
 		return;
 	_entered[@(to.window)] = [NSValue valueWithPoint:NSPointFromCGPoint(own)];
 	const CGRect all = desktop();
@@ -2133,7 +2137,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 			[self enter:number at:p];
 			[self shapeAt:p];
 		}
-		else if (_pressButton == 0 && !drags_take_events() && drag_count() != _dragCount)
+		else if (_pressButton == 0 && !on_macos_27() && drag_count() != _dragCount)
 		{
 			[self dragAgain:number to:p];
 			return;

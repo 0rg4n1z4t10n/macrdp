@@ -784,12 +784,12 @@ static void tips(void) {
 	printf("the window's region is %ld; windows above to begin: %s\n", region, above(t.pid).UTF8String);
 	const CGPoint button = centre(t, @"button"), always = centre(t, @"always");
 	const char *const kinds[] = { "not told that it is active", "told that it is active", "told, moves with old times", "told, slow moves", "told, the pointer over the button there",
-		"in front, the pointer elsewhere", "in front, the pointer over the button" };
-	for (int kind = 0; kind < 7; kind++) {
+		"in front, the pointer elsewhere", "in front, the pointer over the button", "told, back after leaving by moves alone", "told, back after a menu" };
+	for (int kind = 0; kind < 9; kind++) {
 		record(t, t.window, 0x0d, 2);
 		usleep(200000);
 		rest();
-		if (kind >= 5) {
+		if (kind == 5 || kind == 6) {
 			[[NSRunningApplication runningApplicationWithProcessIdentifier:t.pid] activateWithOptions:NSApplicationActivateAllWindows];
 			usleep(700000);
 		} else if (kind > 0) activate(t);
@@ -797,6 +797,17 @@ static void tips(void) {
 		if (kind == 4 || kind == 6) hid(^{ mouse_in(t, t.window, kCGEventMouseMoved, CGPointMake(button.x - 9, button.y), 0, 0); });
 		else cross(t, YES, region, always);
 		usleep(100000);
+		if (kind == 7) {
+			move(t, always);
+			usleep(200000);
+			move(t, CGPointMake(-20, -20));
+			usleep(400000);
+		} else if (kind == 8) {
+			press(t, t.window, centre(t, @"popup"), 0, 1);
+			usleep(1200000);
+			key(t, 53, 0);
+			usleep(1200000);
+		}
 		for (int i = 0; i < 9; i++) {
 			const CGPoint at = CGPointMake(button.x - 8 + i, button.y);
 			if (kind == 6) hid(^{ mouse_in(t, t.window, kCGEventMouseMoved, at, 0, 0); });
