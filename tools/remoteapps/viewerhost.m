@@ -3,10 +3,11 @@
 //
 //   viewerhost PORT CERTIFICATE KEY [--ask] [--set KEY=VALUE]...
 //
-// The password is MACRDP_PASSWORD. Built by build-viewerhost.sh.
+// The password is MACRDP_PASSWORD. MACRDP_ASK_SECONDS: how long a popup waits for an answer. Built by build-viewerhost.sh.
 
 #import <AppKit/AppKit.h>
 
+#include "ask.h"
 #include "config.h"
 #include "log.h"
 #include "settings.h"
@@ -30,6 +31,8 @@ int main(int argc, char** argv)
 		config.certFile = argv[2];
 		config.keyFile = argv[3];
 		mrdp_settings_defaults(&config);
+		if (getenv("MACRDP_ASK_SECONDS"))
+			mrdp_ask_seconds = atoi(getenv("MACRDP_ASK_SECONDS"));
 		config.ask = argc > 4 && strcmp(argv[4], "--ask") == 0;
 		for (int i = config.ask ? 5 : 4; i + 1 < argc; i += 2)
 			if (strcmp(argv[i], "--set") || !mrdp_settings_parse(&config, argv[i + 1]))

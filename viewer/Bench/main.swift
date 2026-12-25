@@ -3,7 +3,7 @@
 //   macrdp-bench --host 127.0.0.1 [--port 3399] [--user NAME] [--seconds 10]
 //                [--codec auto|hevc444|hevc|h264] [--fps 60] [--size WxH]
 //                [--latency FILE] [--min-frames N] [--expect-codec NAME]
-//                [--ask NAME] [--ask-code FILE] [--move-test] [--json FILE] [--tcp] [--expect-udp] [--expect-tcp]
+//                [--ask NAME] [--ask-code FILE] [--try-files] [--move-test] [--json FILE] [--tcp] [--expect-udp] [--expect-tcp]
 //
 // --ask: asks the person at the Mac to be let in, and writes the code to FILE.
 // The password comes from the MACRDP_PASSWORD environment variable. With
@@ -140,7 +140,19 @@ session.onAsking = { code, seconds in
     fflush(stdout)
     if let file = arg("--ask-code") { try? Data(code.utf8).write(to: URL(fileURLWithPath: file)) }
 }
+session.onOtherMessage = { type, body in
+    guard type == Msg.response else { return }
+    var r = MessageReader(body)
+    _ = r.u32()
+    print("macrdp-bench: files: \(r.u8() == 1 ? "listed" : r.str())")
+    fflush(stdout)
+}
 session.onWelcome = { w in
+    if flag("--try-files") {
+        var m = MessageWriter(Msg.request)
+        m.u32(1); m.str("file.list"); m.u32(0)
+        session.send(message: m.finished())
+    }
     welcome = w
     print("macrdp-bench: connected to \(w.hostName): \(w.width)x\(w.height) \(w.codec.shortName), display \(Int(w.displayWidth))x\(Int(w.displayHeight)) points")
     fflush(stdout)

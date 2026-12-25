@@ -33,7 +33,7 @@
 @end
 
 // How long the person has.
-extern const int mrdp_ask_seconds;
+extern int mrdp_ask_seconds;
 
 // Set when nobody can answer: the Mac is locked or another user is on its screen.
 NSString* mrdp_ask_nobody_there(void);

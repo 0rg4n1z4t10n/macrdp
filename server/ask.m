@@ -11,7 +11,7 @@
 #include "input.h"
 #include "log.h"
 
-const int mrdp_ask_seconds = 120;
+int mrdp_ask_seconds = 120;
 
 static const double kAcceptAfter = 1.0; // a click meant for what was there before is not an answer
 

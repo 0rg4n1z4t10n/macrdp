@@ -1,0 +1,57 @@
+name: Asking
+
+# Being let in by the person at the Mac instead of with a password
+# (docs/asking.md): the code, the popup and macrdp Viewer's side.
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Runners, as a JSON list
+        default: '["macos-26"]'
+  push:
+    branches: [claude/project-thread-d7ikq3]
+    paths:
+      - server/**
+      - viewer/**
+      - tools/ask/**
+      - tools/build-viewer.sh
+      - tools/remoteapps/build-viewerhost.sh
+      - .github/workflows/ask.yml
+
+concurrency:
+  group: ask-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: The digits and how often a viewer may ask
+        run: tools/ask/codetest.sh
+  popup:
+    needs: code
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os || '["macos-15-intel"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: macrdp's side
+        run: tools/remoteapps/build-viewerhost.sh build/viewerhost
+      - name: macrdp Viewer for the Mac, the iPhone and the iPad
+        run: tools/build-viewer.sh 0.0.0 dist && mkdir -p build/viewer && cp dist/macrdp-bench build/viewer/
+      - name: Asking, and every answer
+        run: tools/ask/ci.sh out/ask
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ask-${{ matrix.os }}
+          path: |
+            out/
+            !out/**/*.key
+          if-no-files-found: ignore
