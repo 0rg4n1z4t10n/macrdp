@@ -94,6 +94,8 @@ echo "---- pictures that came late ----"
 grep -a "its last picture" "$out/server.log" | head -20
 echo "---- sound ----"
 grep -a "sound" "$out/server.log" | head -20
+echo "---- windows put back ----"
+grep -a "goes back on top" "$out/server.log" | head -60
 echo "---- server log ----"
 grep -a "viewer\|window\|app\|display\|error\|gesture" "$out/server.log" | tail -90
 exit $rc

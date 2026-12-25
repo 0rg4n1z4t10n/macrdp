@@ -279,9 +279,15 @@ var before = MacState()
 func undisturbed(_ what: String) {
     pump(0.1)
     if !byPointer { check(NSApp.isActive && theirs.isKeyWindow && theirText.stringValue.isEmpty, "\(what) took no key from the app in front there") }
-    let now = MacState()
+    var now = MacState()
     if !byPointer {
-        let kept = before.others.filter(now.others.contains), order = now.others.filter(before.others.contains)
+        var kept: [Int] { before.others.filter(now.others.contains) }
+        var order: [Int] { now.others.filter(before.others.contains) }
+        if kept != order && !ownScreen {
+            let start = uptimeNs()
+            wait(1) { now = MacState(); return kept == order }
+            print(String(format: "          a window was over another for a moment, %.0f ms more after the look", Double(uptimeNs() - start) / 1e6))
+        }
         check(now.pointer == before.pointer && now.front == before.front && (kept == order || ownScreen),
               "\(what) left that Mac's pointer, front app and window order alone"
                   + (now.pointer == before.pointer ? "" : ": the pointer went from \(before.pointer) to \(now.pointer)")

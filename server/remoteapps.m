@@ -1876,7 +1876,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 // the app was only told of a click. It goes back under.
 - (void)keepOrder
 {
-	atomic_store(&_orderUntil, mrdp_now_ns() + NSEC_PER_SEC);
+	atomic_store(&_orderUntil, mrdp_now_ns() + 3 * NSEC_PER_SEC);
 	if (atomic_exchange(&_ordering, true))
 		return;
 	pid_t front = 0;
@@ -1889,12 +1889,15 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 
 - (void)keep:(uint32_t)top of:(pid_t)front
 {
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), _orderQueue, ^{
+	const BOOL late = mrdp_now_ns() + 2 * NSEC_PER_SEC > atomic_load(&_orderUntil);
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (late ? 120 : 40) * (int64_t)NSEC_PER_MSEC), _orderQueue, ^{
 		pid_t now = 0;
 		if (front_process(&now) && now == front && top_window(front) == top && [self isOver:top])
 		{
+			const uint64_t begun = mrdp_now_ns();
 			raise_focused(front, top);
-			MRDP_DBG("%s: window %u goes back on top", self->_name.UTF8String, top);
+			MRDP_DBG("%s: window %u goes back on top, %s, in %.0f ms", self->_name.UTF8String, top, [self isOver:top] ? "not yet" : "done",
+			         (mrdp_now_ns() - begun) / 1e6);
 		}
 		if (mrdp_now_ns() < atomic_load(&self->_orderUntil) && !atomic_load(&self->_stopped))
 			[self keep:top of:front];
