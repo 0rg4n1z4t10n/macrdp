@@ -1466,6 +1466,78 @@ static void rows(void) {
 	fflush(stdout);
 }
 
+// The first click in a pane of a System Settings that has just been opened.
+static void firsts(void) {
+	NSURL *general = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.systempreferences.GeneralSettings"];
+	const char *const kinds[] = { "straight to the pane", "by the pointer", "the pane told that it is active too", "moved over it for a second", "6 s later" };
+	int came[5] = { 0 }, tried[5] = { 0 };
+	const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	for (int n = 0; clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start < 290 * NSEC_PER_SEC; n++) {
+		const int kind = n % 5;
+		for (NSRunningApplication *old in [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.systempreferences"]) [old terminate];
+		usleep(1500000);
+		[NSWorkspace.sharedWorkspace openURL:general];
+		App *t = [App new], *d = nil;
+		CGRect f = CGRectZero;
+		for (int i = 0; i < 40 && !d; i++) {
+			usleep(250000);
+			spin(0.01);
+			t.pid = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.systempreferences"].firstObject.processIdentifier;
+			t.window = t.pid ? main_window(t.pid) : 0;
+			if (!t.window) continue;
+			f = frame_of(t.window);
+			for (NSDictionary *o in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID))) {
+				CGRect r;
+				CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)o[(__bridge NSString *)kCGWindowBounds], &r);
+				char path[4096] = { 0 };
+				const pid_t p = [o[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+				proc_pidpath(p, path, sizeof(path));
+				if (d || !strstr(path, ".appex/") || !CGRectContainsRect(f, r) || r.size.height < 200) continue;
+				d = [App new];
+				d.pid = p;
+				d.window = [o[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+			}
+		}
+		if (!d) { printf("no pane\n"); continue; }
+		g_target = t;
+		usleep(2000000);
+		[[NSRunningApplication runningApplicationWithProcessIdentifier:g_front.pid] activateWithOptions:NSApplicationActivateAllWindows];
+		usleep(kind == 4 ? 6000000 : 700000);
+		rest();
+		const CGRect g = frame_of(d.window);
+		const CGPoint at = CGPointMake(f.origin.x + f.size.width * 0.6 - g.origin.x, 250);
+		if (kind == 1) [[NSRunningApplication runningApplicationWithProcessIdentifier:t.pid] activateWithOptions:NSApplicationActivateAllWindows];
+		else activate(t);
+		if (kind == 2) activate(d);
+		usleep(600000);
+		void (^all)(void) = ^{
+			for (int i = 0; kind == 3 && i < 30; i++) move(d, CGPointMake(at.x - 30 + i, at.y)), usleep(12000);
+			move(d, at);
+			usleep(200000);
+			g_time = NSEC_PER_SEC;
+			mouse_in(d, d.window, kCGEventLeftMouseDown, at, 0, 1);
+			usleep(80000);
+			g_time += 80 * NSEC_PER_MSEC;
+			mouse_in(d, d.window, kCGEventLeftMouseUp, at, 0, 1);
+			g_time = 0;
+		};
+		int opened = 0;
+		for (int click = 1; click <= 3 && !opened; click++) {
+			NSData *was = look(t.window);
+			if (kind == 1) hid(all);
+			else all();
+			usleep(2000000);
+			if (differs(was, look(t.window)) > 100) opened = click;
+		}
+		tried[kind]++;
+		came[kind] += opened == 1;
+		printf("%s: %s\n", kinds[kind], opened == 1 ? "opened" : opened == 2 ? "opened by the 2nd click" : opened ? "opened by the 3rd click" : "NOTHING");
+		result("  and", NO);
+	}
+	for (int i = 0; i < 5; i++) printf("== first click, %s: %d of %d\n", kinds[i], came[i], tried[i]);
+	fflush(stdout);
+}
+
 int main(int argc, char **argv) {
 	@autoreleasepool {
 		if (argc < 3) return 2;
@@ -1490,6 +1562,7 @@ int main(int argc, char **argv) {
 		else if ([mode isEqual:@"panels"]) panels();
 		else if ([mode isEqual:@"settings"]) settings();
 		else if ([mode isEqual:@"rows"]) rows();
+		else if ([mode isEqual:@"firsts"]) firsts();
 		else if ([mode isEqual:@"latency"]) latency();
 		else if ([mode isEqual:@"browser"]) browser(@(argv[2]));
 	}
