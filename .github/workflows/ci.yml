@@ -1,50 +1,54 @@
 name: CI
 
+# Every push is checked on Linux. Macs are for a new version on master (all of
+# them, all tests) and for runs started by hand: see docs/ci.md.
 on:
   push:
-    branches: [master]
+    branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      os:
+        description: Macs, as a JSON list
+        default: '["macos-15"]'
+      parts:
+        description: changed (what the branch changed), all, or some of rdp viewer mcp apps package
+        default: changed
+
+# A newer run of a branch replaces the older one; on master none is ever cancelled.
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/master' && github.run_id || format('{0}-{1}', github.ref, github.event_name) }}
+  cancel-in-progress: true
 
 jobs:
-  stream-join:
+  checks:
+    uses: ./.github/workflows/checks.yml
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.plan.outputs.os }}
+      parts: ${{ steps.plan.outputs.parts }}
+      release: ${{ steps.plan.outputs.release }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install ffmpeg
-        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg python3-numpy
-      - name: Check the AVC444 stream join
-        run: bash tools/h264join_test.sh
-  viewer:
-    # The macrdp viewer alone: Swift only, no FreeRDP, so it is quick.
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Toolchain
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks | grep -i -E "macos|iphoneos"
-      - name: Build the Mac app, the iPhone and iPad app and the benchmark
-        run: tools/build-viewer.sh 0.0.0 dist
-      - name: Build macrdp-mcp (the MCP server for AI agents) and its package
-        run: tools/build-mcp.sh 0.0.0 dist
-      - name: Upload them
-        uses: actions/upload-artifact@v4
         with:
-          name: macrdp-viewer-test-build
-          path: |
-            dist/*.dmg
-            dist/*.ipa
-            dist/*.pkg
+          fetch-depth: 0
+      - name: Which Macs, and for what
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MACS: ${{ inputs.os }}
+          PARTS: ${{ inputs.parts }}
+        run: tools/ci/plan.py
   build:
+    needs: [checks, plan]
+    if: needs.plan.outputs.os != '[]'
     strategy:
-      fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
@@ -69,33 +73,42 @@ jobs:
       - name: Use it
         run: echo "PKG_CONFIG_PATH=$HOME/freerdp-udp/lib/pkgconfig" >> "$GITHUB_ENV"
       - name: Build probe
+        if: contains(needs.plan.outputs.parts, 'rdp')
         run: swift build -c release
       - name: Build server
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j 3 -- -k
       - name: Probe capture and encoder
+        if: contains(needs.plan.outputs.parts, 'rdp')
         run: perl -e 'alarm 180; exec @ARGV' .build/release/macrdp-probe
       - name: Capture latency benchmark
+        if: contains(needs.plan.outputs.parts, 'rdp')
         run: perl -e 'alarm 120; exec @ARGV' ./build/capturebench --seconds 8 --fps 60
       - name: Capture keeps up while frames are kept
+        if: contains(needs.plan.outputs.parts, 'rdp')
         # A slow encoder that keeps frames starves ScreenCaptureKit, and the
         # last picture of an animation (the Dock shrinking back) never comes.
         # macrdp copies each frame and releases it at once; this checks that
         # this way the last picture always arrives.
         run: perl -e 'alarm 150; exec @ARGV' ./build/capturebench --hold-test 40
       - name: RemoteFX encoder benchmark
+        if: contains(needs.plan.outputs.parts, 'rdp')
         run: |
           perl -e 'alarm 120; exec @ARGV' ./build/rfxbench
           perl -e 'alarm 120; exec @ARGV' ./build/rfxbench 2560 1600
       - name: Virtual display probe
+        if: contains(needs.plan.outputs.parts, 'rdp')
         continue-on-error: true
         run: perl -e 'alarm 120; exec @ARGV' ./build/vdisplayprobe
       - name: AVC444 encoding probe
+        if: contains(needs.plan.outputs.parts, 'rdp')
         run: perl -e 'alarm 120; exec @ARGV' ./build/avc444probe
       - name: Video encoder test (the menu's Test the Video Encoder)
+        if: contains(needs.plan.outputs.parts, 'rdp')
         run: perl -e 'alarm 300; exec @ARGV' ./build/vtbench --frames 120
       - name: Connect a client
+        if: contains(needs.plan.outputs.parts, 'rdp')
         env:
           MACRDP_PASSWORD: ci-secret
         run: |
@@ -164,6 +177,7 @@ jobs:
           screencapture -x out/server-screen.png || true
           exit $rc
       - name: Connect with full colour detail (AVC444)
+        if: contains(needs.plan.outputs.parts, 'rdp')
         env:
           MACRDP_PASSWORD: ci-secret
         run: |
@@ -197,6 +211,7 @@ jobs:
           sips -s format png out/client444.bmp --out out/client444.png >/dev/null 2>&1 || true
           exit $rc
       - name: Connect like Windows App on iPhone (no H.264)
+        if: contains(needs.plan.outputs.parts, 'rdp')
         env:
           MACRDP_PASSWORD: ci-secret
         run: |
@@ -266,6 +281,7 @@ jobs:
           sips -s format png out/server-frame-rfx.bmp --out out/server-frame-rfx.png >/dev/null 2>&1 || true
           exit $rc
       - name: Keeps updating with Windows App's frame acknowledgements
+        if: contains(needs.plan.outputs.parts, 'rdp')
         # The most basic check: while the screen changes, the client keeps
         # getting pictures. Windows App on iPhone suspends frame
         # acknowledgements and later sends them again; 0.0.6 froze the
@@ -303,6 +319,7 @@ jobs:
           grep "virtual display\|HiDPI\|twice the pixels\|acknowledg\|longest wait" out/server-acks.log out/client-acks.log || true
           exit $rc
       - name: Every setting changed from its default
+        if: contains(needs.plan.outputs.parts, 'rdp')
         # The menu's Picture and Speed settings, all away from their
         # defaults at once: the picture must still keep coming.
         env:
@@ -343,6 +360,7 @@ jobs:
           grep "CGDisplayStream\|capturing display" out/server-settings.log || true
           exit $rc
       - name: H.264 with a lossless still picture
+        if: contains(needs.plan.outputs.parts, 'rdp')
         env:
           MACRDP_PASSWORD: ci-secret
         run: |
@@ -369,6 +387,7 @@ jobs:
           sips -s format png out/client-h264still.bmp --out out/client-h264still.png >/dev/null 2>&1 || true
           exit $rc
       - name: H.264 over UDP
+        if: contains(needs.plan.outputs.parts, 'rdp')
         env:
           MACRDP_PASSWORD: ci-secret
         run: |
@@ -395,6 +414,7 @@ jobs:
           grep -q "UDP transport: ready" out/server-udp.log || { echo "::error::the picture did not move to UDP"; rc=1; }
           exit $rc
       - name: Virtual display variants
+        if: contains(needs.plan.outputs.parts, 'rdp')
         continue-on-error: true
         run: |
           for opts in "--quick" "--quick --appkit" "--capture-first" "--quick --thread" \
@@ -403,6 +423,7 @@ jobs:
             perl -e 'alarm 60; exec @ARGV' ./build/vdisplayprobe --verbose $opts || echo "exit $?"
           done
       - name: Connect with a virtual display and resize the client
+        if: contains(needs.plan.outputs.parts, 'rdp')
         env:
           MACRDP_PASSWORD: ci-secret
         run: |
@@ -435,8 +456,10 @@ jobs:
           sips -s format png out/client-resize.bmp --out out/client-resize.png >/dev/null 2>&1 || true
           exit $rc
       - name: Build the macrdp viewer's benchmark
+        if: contains(needs.plan.outputs.parts, 'viewer') || contains(needs.plan.outputs.parts, 'apps')
         run: tools/build-viewer.sh 0.0.0 build/viewer bench
       - name: The macrdp viewer connects, measures and moves the pointer
+        if: contains(needs.plan.outputs.parts, 'viewer')
         env:
           MACRDP_PASSWORD: ci-secret
         run: |
@@ -476,6 +499,7 @@ jobs:
           grep -a "viewer\|error" out/server-viewer.log | head -80
           exit $rc
       - name: The macrdp viewer reads the latency clock
+        if: contains(needs.plan.outputs.parts, 'viewer')
         env:
           MACRDP_PASSWORD: ci-secret
         run: |
@@ -495,16 +519,19 @@ jobs:
           [ $rc -eq 0 ] || echo "::error::the viewer could not read the latency clock"
           exit $rc
       - name: An AI agent works the Mac through macrdp-mcp
+        if: contains(needs.plan.outputs.parts, 'mcp')
         env:
           MACRDP_PASSWORD: ci-secret
         run: tools/mcp-ci.sh out/mcp
       - name: An app's windows, each on its own
+        if: contains(needs.plan.outputs.parts, 'apps')
         env:
           MACRDP_PASSWORD: ci-secret
           GUI: 0
           TOUR: 0
         run: tools/remoteapps/ci.sh out/apps
       - name: Sign in with NLA
+        if: contains(needs.plan.outputs.parts, 'rdp')
         env:
           MACRDP_PASSWORD: ci-secret
         run: |
@@ -536,59 +563,30 @@ jobs:
           [ $stranger -ne 0 ] || { echo "::error::NLA let another user name in"; rc=1; }
           grep -q "user 'runner' logged in" out/server-nla.log || { echo "::error::no NLA login in the server log"; rc=1; }
           exit $rc
-      - name: Upload test output
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-output-${{ matrix.os }}
-          path: out/
-          if-no-files-found: ignore
-  package:
-    # The app people install: built on the oldest macOS it supports, and
-    # only once the tests above pass, since it may be published.
-    needs: [build, stream-join, viewer]
-    runs-on: macos-15
-    timeout-minutes: 30
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Homebrew packages FreeRDP needs
-        id: deps
-        run: |
-          brew install cmake pkgconf openssl@3 ffmpeg
-          echo "key=$(brew list --versions openssl@3 ffmpeg | tr ' \n' '-_')" >> "$GITHUB_OUTPUT"
-      - name: FreeRDP with UDP, from the cache
-        id: freerdp-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/freerdp-udp
-          key: freerdp-${{ 'macos-15' }}-${{ hashFiles('tools/build-freerdp.sh') }}-${{ steps.deps.outputs.key }}
-      - name: Build FreeRDP with UDP
-        if: steps.freerdp-cache.outputs.cache-hit != 'true'
-        run: tools/build-freerdp.sh ~/freerdp-udp
-      - name: Use it
-        run: echo "PKG_CONFIG_PATH=$HOME/freerdp-udp/lib/pkgconfig" >> "$GITHUB_ENV"
+      # What people install, built on the oldest macOS tested.
       - name: dylibbundler
+        if: contains(needs.plan.outputs.parts, 'package') && matrix.os == fromJSON(needs.plan.outputs.os)[0]
         run: brew install dylibbundler
-      - name: Build
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build -j
       - name: Make the app and the DMG
+        if: contains(needs.plan.outputs.parts, 'package') && matrix.os == fromJSON(needs.plan.outputs.os)[0]
+        env:
+          RELEASE: ${{ needs.plan.outputs.release }}
         run: |
-          # A push to master builds the version in VERSION; anything else is a test build.
-          if [[ "$GITHUB_REF" == refs/heads/master ]]; then version=$(cat VERSION); else version=0.0.0-${GITHUB_SHA::7}; fi
+          # A release has the version in VERSION; anything else is a test build.
+          if [ "$RELEASE" = true ]; then version=$(cat VERSION); else version=0.0.0-${GITHUB_SHA::7}; fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           tools/make-dmg.sh "$version" dist
           ls -la dist
       - name: Make the macrdp viewer (Mac DMG, iPhone and iPad IPA)
+        if: contains(needs.plan.outputs.parts, 'package') && matrix.os == fromJSON(needs.plan.outputs.os)[0]
         run: |
           tools/build-viewer.sh "$VERSION" dist
           ls -la dist
       - name: Make macrdp-mcp's package
+        if: contains(needs.plan.outputs.parts, 'package') && matrix.os == fromJSON(needs.plan.outputs.os)[0]
         run: tools/build-mcp.sh "$VERSION" dist
       - name: The app loads nothing from Homebrew and signs in with NLA
+        if: contains(needs.plan.outputs.parts, 'package') && matrix.os == fromJSON(needs.plan.outputs.os)[0]
         env:
           MACRDP_PASSWORD: ci-secret
         run: |
@@ -611,6 +609,7 @@ jobs:
           grep -q "logged in" out/app-cli.log || { echo "::error::no sign-in with the app's own libraries"; rc=1; }
           exit $rc
       - name: Opened from Finder, the app listens on 3389
+        if: contains(needs.plan.outputs.parts, 'package') && matrix.os == fromJSON(needs.plan.outputs.os)[0]
         run: |
           open dist/macrdp.app
           for i in $(seq 1 30); do nc -z 127.0.0.1 3389 && break; sleep 1; done
@@ -618,6 +617,7 @@ jobs:
           nc -z 127.0.0.1 3389 || { echo "::error::the app is not listening"; exit 1; }
           pkill -x macrdp || true
       - name: Upload the DMG
+        if: contains(needs.plan.outputs.parts, 'package') && matrix.os == fromJSON(needs.plan.outputs.os)[0]
         uses: actions/upload-artifact@v4
         with:
           name: macrdp-dmg
@@ -625,10 +625,40 @@ jobs:
             dist/*.dmg
             dist/*.ipa
             dist/*.pkg
-      # The first master build of a new VERSION becomes its release; later builds of the
-      # same VERSION leave that release as it is, so bump VERSION to publish again.
+          if-no-files-found: error
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output-${{ matrix.os }}
+          path: out/
+          if-no-files-found: ignore
+  publish:
+    needs: [plan, build]
+    if: contains(needs.plan.outputs.parts, 'package')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macrdp-dmg
+          path: dist
+      - name: All four installers are there
+        env:
+          RELEASE: ${{ needs.plan.outputs.release }}
+        run: |
+          if [ "$RELEASE" = true ]; then version=$(cat VERSION); else version=0.0.0-${GITHUB_SHA::7}; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          ls -la dist
+          for f in "macrdp-$version.dmg" "macrdp-viewer-$version.dmg" "macrdp-viewer-$version.ipa" "macrdp-mcp-$version.pkg"; do
+            [ -s "dist/$f" ] || { echo "::error::no $f"; exit 1; }
+          done
+      # The first build of a new VERSION on master becomes its release; bump VERSION to publish again.
       - name: Publish a release for a new version
-        if: github.ref == 'refs/heads/master'
+        if: needs.plan.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
