@@ -196,6 +196,8 @@ static void deliver(CGEventRef e, App *a, uint32_t window, CGPoint local, BOOL m
 static int64_t g_group = 1000, g_number = 100;
 static BOOL g_real; // events carry the time that they were made
 
+static int64_t g_time; // on a press, if not 0
+
 static uint64_t mouse_in(App *a, uint32_t window, CGEventType type, CGPoint local, int button, int clicks) {
 	const CGRect f = frame_of(window);
 	const CGPoint at = CGPointMake(f.origin.x + local.x, f.origin.y + local.y);
@@ -209,7 +211,7 @@ static uint64_t mouse_in(App *a, uint32_t window, CGEventType type, CGPoint loca
 		CGEventSetDoubleValueField(e, kCGMouseEventPressure, type == kCGEventLeftMouseUp ? 0 : 1);
 	}
 	CGEventSetIntegerValueField(e, kCGMouseEventSubtype, g_subtype);
-	if (g_route != HID && !g_real) set(e, 58, g_group);
+	if (g_route != HID && !g_real) set(e, 58, g_time ?: g_group);
 	const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 	deliver(e, a, window, local, YES);
 	CFRelease(e);
@@ -1359,6 +1361,96 @@ static void settings(void) {
 	}
 }
 
+// How a row that is clicked looks changed: a coarse picture of the window.
+static NSData *look(uint32_t window) {
+	NSString *file = [g_dir stringByAppendingPathComponent:@"look.png"];
+	NSTask *task = [NSTask launchedTaskWithLaunchPath:@"/usr/sbin/screencapture" arguments:@[ @"-x", @"-o", @"-l", @(window).stringValue, file ]];
+	[task waitUntilExit];
+	NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithContentsOfFile:file];
+	NSMutableData *d = [NSMutableData data];
+	for (int x = 35; rep && x < 95; x++)
+		for (int y = 20; y < 95; y += 2) {
+			const uint8_t v = (uint8_t)([rep colorAtX:rep.pixelsWide * x / 100 y:rep.pixelsHigh * y / 100].greenComponent * 255);
+			[d appendBytes:&v length:1];
+		}
+	return d;
+}
+
+static int differs(NSData *a, NSData *b) {
+	if (!a.length || a.length != b.length) return -1;
+	int n = 0;
+	for (NSUInteger i = 0; i < a.length; i++) n += abs(((const uint8_t *)a.bytes)[i] - ((const uint8_t *)b.bytes)[i]) > 12;
+	return n;
+}
+
+// Clicks on a row of a pane of System Settings, again and again.
+static void rows(void) {
+	NSURL *general = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.systempreferences.GeneralSettings"];
+	[NSWorkspace.sharedWorkspace openURL:general];
+	sleep(8);
+	App *t = [App new];
+	t.pid = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.systempreferences"].firstObject.processIdentifier;
+	t.window = main_window(t.pid);
+	g_target = t;
+	const char *const kinds[] = { "scrolled, moved, early time", "scrolled, moved, real time", "early time", "real time", "told 500 ms before, early time", "told 500 ms before, real time" };
+	int came[6] = { 0 }, tried[6] = { 0 };
+	const uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	for (int n = 0; clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start < 260 * NSEC_PER_SEC; n++) {
+		const int kind = n % 6;
+		[NSWorkspace.sharedWorkspace openURL:general];
+		usleep(2000000);
+		[[NSRunningApplication runningApplicationWithProcessIdentifier:g_front.pid] activateWithOptions:NSApplicationActivateAllWindows];
+		usleep(700000);
+		const CGRect f = frame_of(t.window);
+		App *d = nil;
+		int panes = 0;
+		for (NSDictionary *o in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID))) {
+			CGRect r;
+			CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)o[(__bridge NSString *)kCGWindowBounds], &r);
+			char path[4096] = { 0 };
+			const pid_t p = [o[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+			proc_pidpath(p, path, sizeof(path));
+			if (!strstr(path, ".appex/") || !CGRectContainsRect(f, r) || r.size.height < 200) continue;
+			panes++;
+			if (d) continue;
+			d = [App new];
+			d.pid = p;
+			d.window = [o[(__bridge NSString *)kCGWindowNumber] unsignedIntValue];
+		}
+		if (!d) { printf("no pane\n"); continue; }
+		const CGRect g = frame_of(d.window);
+		rest();
+		const uint64_t told = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+		if (kind < 4) activate(t), usleep(1000000);
+		const CGPoint at = CGPointMake(f.origin.x + f.size.width * 0.6 - g.origin.x, 250);
+		if (kind < 2) {
+			for (int i = 0; i < 8; i++) wheel(d, CGPointMake(at.x, 370), 200, 0, 0), usleep(50000);
+			usleep(1500000);
+			move(d, at);
+			usleep(300000);
+		}
+		NSData *was = look(t.window);
+		if (kind >= 4) activate(t), usleep(500000);
+		g_real = kind % 2;
+		g_time = NSEC_PER_SEC;
+		mouse_in(d, d.window, kCGEventLeftMouseDown, at, 0, 1);
+		usleep(80000);
+		g_time += 80 * NSEC_PER_MSEC;
+		mouse_in(d, d.window, kCGEventLeftMouseUp, at, 0, 1);
+		g_real = NO;
+		g_time = 0;
+		usleep(2500000);
+		const int other = differs(was, look(t.window));
+		tried[kind]++;
+		came[kind] += other > 100;
+		printf("%s (pane %u of %d, %.0fx%.0f, %d panes, %.1f s): %s, %d points changed\n", kinds[kind], d.window, d.pid, g.size.width, g.size.height, panes,
+		       (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - told) / 1e9, other > 100 ? "opened" : "NOTHING", other);
+		result("  and", NO);
+	}
+	for (int i = 0; i < 6; i++) printf("== %s: %d of %d\n", kinds[i], came[i], tried[i]);
+	fflush(stdout);
+}
+
 int main(int argc, char **argv) {
 	@autoreleasepool {
 		if (argc < 3) return 2;
@@ -1382,6 +1474,7 @@ int main(int argc, char **argv) {
 		else if ([mode isEqual:@"raising"]) raising();
 		else if ([mode isEqual:@"panels"]) panels();
 		else if ([mode isEqual:@"settings"]) settings();
+		else if ([mode isEqual:@"rows"]) rows();
 		else if ([mode isEqual:@"latency"]) latency();
 		else if ([mode isEqual:@"browser"]) browser(@(argv[2]));
 	}
