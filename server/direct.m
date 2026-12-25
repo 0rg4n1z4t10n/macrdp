@@ -228,7 +228,7 @@ static double start_of(pid_t pid)
 	return (double)info.pbi_start_tvsec + (double)info.pbi_start_tvusec / 1e6;
 }
 
-size_t mrdp_direct_regions(pid_t pid, uint32_t window, uint64_t* out, size_t max)
+size_t mrdp_direct_regions(pid_t pid, uint32_t window, uint64_t also, uint64_t* out, size_t max)
 {
 	const double start = start_of(pid);
 	sample before = { 0 }, after = { 0 };
@@ -251,7 +251,7 @@ size_t mrdp_direct_regions(pid_t pid, uint32_t window, uint64_t* out, size_t max
 	// An app older than us can have got any that were given out before.
 	const uint64_t apart = after.block - before.block, blocks = apart / BLOCK, alone = apart % BLOCK;
 	const uint64_t made = window > before.window ? window - before.window : 0;
-	const uint64_t most = alone + MIN(made, before.block ? 300ull : 40ull);
+	const uint64_t most = alone + MIN(made, before.block ? 300ull : 40ull) + MIN(also, 600ull);
 	MRDP_DBG("window %u: its region is one of %llu, in %lld blocks from %llu", window, (unsigned long long)most + 1, (long long)blocks - 1,
 	         (unsigned long long)before.block);
 	size_t found = 0;

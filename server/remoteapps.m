@@ -259,6 +259,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 @property(nonatomic) CGPoint corner; // the top left of the display it is on
 @property(nonatomic) int layer;
 @property(nonatomic) CGVector shift; // from where macOS put it
+@property(nonatomic) CGPoint at;     // of a tooltip: where the pointer was
 @property(nonatomic) int kind;
 @property(nonatomic) int flags;
 @property(nonatomic) NSString* title;
@@ -428,6 +429,8 @@ typedef struct
 	dispatch_queue_t _shapeQueue;
 	dispatch_queue_t _orderQueue;
 	CGPoint _shapeAt;      // under _frameLock
+	NSMutableDictionary<NSNumber*, NSValue*>* _pastTips; // tooltips that stay though the pointer left, and their sizes
+	atomic_uint _resizes;
 	BOOL _shapeWaiting;    // under _frameLock
 	uint64_t _shapeSerial;
 
@@ -457,6 +460,7 @@ typedef struct
 	_attached = [NSMutableDictionary dictionary];
 	_menus = [NSMutableSet set];
 	_entered = [NSMutableDictionary dictionary];
+	_pastTips = [NSMutableDictionary dictionary];
 	_panels = [NSMutableDictionary dictionary];
 	_panelChecks = [NSMutableDictionary dictionary];
 	_streams = [NSMutableDictionary dictionary];
@@ -515,7 +519,10 @@ typedef struct
 			const uint32_t n = get32(r);
 			const CGSize size = CGSizeMake(getf(r), getf(r));
 			if (!r->bad && size.width >= 1 && size.height >= 1)
+			{
+				atomic_fetch_add(&_resizes, 1);
 				[self want:n size:size];
+			}
 			return YES;
 		}
 		case MSG_WINDOW_ACTION:
@@ -997,6 +1004,7 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 	NSMutableArray<MRDPRemoteWindow*>* order = [NSMutableArray array]; // front to back
 	NSArray* everything = list;
 	list = without_badges(list, _pid);
+	NSMutableSet<NSNumber*>* tips = [NSMutableSet set];
 	for (NSDictionary* info in list)
 	{
 		if ([info[(__bridge NSString*)kCGWindowOwnerPID] intValue] != _pid)
@@ -1012,8 +1020,13 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 		if (frame.size.width < 2 || frame.size.height < 2)
 			continue;
 		NSNumber* number = info[(__bridge NSString*)kCGWindowNumber];
-		[seen addObject:number];
 		MRDPRemoteWindow* w = _windows[number];
+		if (layer == TOOLTIP_LAYER && [self past:number of:w size:frame.size])
+		{
+			[tips addObject:number];
+			continue;
+		}
+		[seen addObject:number];
 		if (!w)
 		{
 			w = [MRDPRemoteWindow new];
@@ -1027,6 +1040,7 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 			{
 				const CGPoint own = own_pointer();
 				os_unfair_lock_lock(&_frameLock);
+				w.at = _shapeAt;
 				w.shift = CGVectorMake(_shapeAt.x - own.x, _shapeAt.y - own.y);
 				os_unfair_lock_unlock(&_frameLock);
 			}
@@ -1085,6 +1099,9 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 	[self arrange:order];
 	[self drawHidden:everything];
 
+	for (NSNumber* n in _pastTips.allKeys)
+		if (![tips containsObject:n])
+			[_pastTips removeObjectForKey:n];
 	os_unfair_lock_lock(&_frameLock);
 	[_frames removeAllObjects];
 	[_elements removeAllObjects];
@@ -1565,7 +1582,8 @@ static uint64_t drawn_in(CGRect frame)
 	const CGRect all = desktop();
 	const CGPoint at = CGPointMake(p.x + all.origin.x, p.y + all.origin.y);
 	NSMutableData* regions = [NSMutableData dataWithLength:MOST_REGIONS * sizeof(uint64_t)];
-	const size_t n = mrdp_direct_regions(to.pid, to.window, regions.mutableBytes, MOST_REGIONS);
+	const size_t n = mrdp_direct_regions(to.pid, to.window, drags_take_events() ? 32 + 2 * atomic_load(&_resizes) : 0,
+	                                      regions.mutableBytes, MOST_REGIONS);
 	void (^tell)(void) = ^{
 		mrdp_direct_enter(to.pid, to.window, regions.bytes, n, at, CGPointMake(at.x - to.frame.origin.x, at.y - to.frame.origin.y), to.frame.size.height);
 	};
@@ -1837,6 +1855,27 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 			return YES;
 	}
 	return NO;
+}
+
+// Queue. macOS takes a tooltip away when its own pointer moves.
+- (BOOL)past:(NSNumber*)number of:(MRDPRemoteWindow*)w size:(CGSize)size
+{
+	NSValue* before = _pastTips[number];
+	if (before)
+	{
+		if (CGSizeEqualToSize(NSSizeToCGSize(before.sizeValue), size))
+			return YES;
+		[_pastTips removeObjectForKey:number];
+	}
+	if (!w || !_direct || _borrowed)
+		return NO;
+	os_unfair_lock_lock(&_frameLock);
+	const CGPoint now = _shapeAt;
+	os_unfair_lock_unlock(&_frameLock);
+	if (hypot(now.x - w.at.x, now.y - w.at.y) < 50)
+		return NO;
+	_pastTips[number] = [NSValue valueWithSize:NSSizeFromCGSize(size)];
+	return YES;
 }
 
 // Now and then macOS brings a window up over the app in use at this Mac, though

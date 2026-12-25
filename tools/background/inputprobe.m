@@ -672,8 +672,9 @@ static void regions(void) {
 	}
 	NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(300, 100, 200, 100) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
 	w.releasedWhenClosed = NO;
-	const char *const steps[] = { "made, not shown", "shown", "resized", "taken out", "shown again" };
-	for (int i = 0; i < 5; i++) {
+	const char *const steps[] = { "made, not shown", "shown", "resized", "taken out", "shown again", "resized 40 times" };
+	for (int i = 0; i < 6; i++) {
+		for (int j = 0; i == 5 && j < 40; j++) [w setFrame:NSMakeRect(300, 100, 300 + 3 * j, 200 + j) display:YES], spin(0.016);
 		if (i == 1 || i == 4) [w orderFrontRegardless];
 		if (i == 2) [w setFrame:NSMakeRect(300, 100, 300, 200) display:YES];
 		if (i == 3) [w orderOut:nil];

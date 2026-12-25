@@ -30,8 +30,9 @@ void mrdp_direct_post_key(CGEventRef event, pid_t pid);
 void mrdp_direct_enter(pid_t pid, uint32_t window, const uint64_t* regions, size_t n, CGPoint at, CGPoint local, double height);
 
 // What that number can be: fewer the closer to the app's start samples were
-// taken. None if it isn't known.
-size_t mrdp_direct_regions(pid_t pid, uint32_t window, uint64_t* out, size_t max);
+// taken. None if it isn't known. also: how many more numbers the app may have
+// used up.
+size_t mrdp_direct_regions(pid_t pid, uint32_t window, uint64_t also, uint64_t* out, size_t max);
 void mrdp_direct_sample(void);
 
 // Tells the app, and only the app, that it is active or no longer is.
