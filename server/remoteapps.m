@@ -2039,17 +2039,19 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 - (void)dragAgain:(uint32_t)number to:(CGPoint)p
 {
 	mrdp_input_button_at(_input, 0, false, p.x, p.y);
-	for (int i = 0; i < 40 && dragging_window(); i++)
+	for (int i = 0; i < 150 && dragging_window(); i++)
 		usleep(10000);
 	[self borrow:number at:_press];
+	const NSInteger before = drag_count();
 	mrdp_input_button_at(_input, 0, true, _press.x, _press.y);
 	for (int i = 1; i <= 6; i++)
 	{
 		usleep(8000);
 		mrdp_input_move_to(_input, _press.x + (p.x - _press.x) * i / 6, _press.y + (p.y - _press.y) * i / 6);
 	}
-	for (int i = 0; i < 150 && !dragging_window(); i++)
+	for (int i = 0; i < 150 && (drag_count() == before || !dragging_window()); i++)
 		usleep(10000);
+	mrdp_input_move_to(_input, p.x, p.y);
 }
 
 - (void)returnPointerAfter:(int)ms
@@ -2168,7 +2170,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 			if (hypot(p.x - _press.x, p.y - _press.y) > 4)
 			{
 				mrdp_input_move_to(_input, p.x, p.y);
-				usleep(120000);
+				usleep(200000);
 			}
 			mrdp_input_button_at(_input, button, false, p.x, p.y);
 			[self returnPointerAfter:[self panel:number] ? 600 : 150];
