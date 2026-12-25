@@ -389,6 +389,7 @@ typedef struct
 	BOOL _pointerNeeded; // by the app's toolkit
 	BOOL _looked;        // for that, queue
 	BOOL _told;         // the app was told that it is active
+	BOOL _steppedBack;  // and then that it no longer is
 	uint32_t _toldKey;  // and that this window is key
 	uint64_t _toldNs;
 	atomic_bool _active; // it says that it is
@@ -615,7 +616,10 @@ typedef struct
 						// Look Up takes the word at this Mac's own pointer.
 						const BOOL word = g.kind == MRDP_GESTURE_LOOK_UP;
 						if (word)
+						{
+							[self releaseButtons];
 							[self borrow:n at:p];
+						}
 						else if (![self attached:n])
 							[self wake:n];
 						if (!word)
@@ -672,11 +676,7 @@ typedef struct
 		case MSG_RELEASE_ALL:
 		{
 			dispatch_async(_inputQueue, ^{
-				mrdp_input_release_all(self->_input);
-				self->_buttonDown = NO;
-				self->_swallow = NO;
-				self->_slider = nil;
-				self->_command = NO;
+				[self releaseAll];
 				[self returnPointer];
 			});
 			return YES;
@@ -1215,6 +1215,11 @@ static BOOL on_a_space(uint32_t number)
 		_front = 0;
 	if (_lastMain == w.number)
 		_lastMain = 0;
+	const uint32_t number = w.number;
+	dispatch_async(_inputQueue, ^{
+		if (self->_input && self->_buttonDown && !self->_borrowed && self->_aim.host == number)
+			[self releaseButtons];
+	});
 	if (!w.told)
 		return;
 	NSMutableData* m = message(MSG_WINDOW_GONE);
@@ -1414,14 +1419,30 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 	const BOOL direct = _canDirect && !_pointerWanted && !_pointerNeeded;
 	if (direct == _direct)
 		return;
-	mrdp_input_release_all(_input);
-	_buttonDown = NO;
-	_swallow = NO;
-	_slider = nil;
+	[self releaseAll];
+	[self returnPointer];
 	[self stepBack];
 	mrdp_input_aim(_input, 0, 0, CGPointZero);
 	_cursor.instead = nil;
 	_direct = direct;
+}
+
+// Where they were pressed, though a key may have come since.
+- (void)releaseButtons
+{
+	if (_direct && !_borrowed && _buttonDown)
+		mrdp_input_aim(_input, _aim.pid, _aim.window, _aim.frame.origin);
+	mrdp_input_release_buttons(_input);
+	_buttonDown = NO;
+	_slider = nil;
+}
+
+- (void)releaseAll
+{
+	[self releaseButtons];
+	mrdp_input_release_all(_input);
+	_swallow = NO;
+	_command = NO;
 }
 
 // For keys: which window matters only to the app.
@@ -1664,7 +1685,7 @@ static NSCursor* cursor_over(AXUIElementRef app, CGPoint p)
 	pid_t front = 0;
 	const BOOL inFront = front_process(&front) && front == _pid;
 	const uint32_t key = [self keyWindow];
-	if (!inFront && (!_told || !atomic_load(&_active)))
+	if (_steppedBack || (!inFront && (!_told || !atomic_load(&_active))))
 	{
 		mrdp_direct_set_active(_pid, number, true);
 		atomic_store(&_active, true);
@@ -1680,6 +1701,7 @@ static NSCursor* cursor_over(AXUIElementRef app, CGPoint p)
 		mrdp_direct_set_active(_pid, number, true);
 	}
 	mrdp_direct_make_key(_pid, number);
+	_steppedBack = NO;
 	_told = YES;
 	_toldKey = number;
 	_toldNs = mrdp_now_ns();
@@ -1894,7 +1916,10 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	const BOOL late = mrdp_now_ns() + 2 * NSEC_PER_SEC > atomic_load(&_orderUntil);
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (late ? 120 : 40) * (int64_t)NSEC_PER_MSEC), _orderQueue, ^{
 		pid_t now = 0;
-		if (front_process(&now) && now == front && top_window(front) == top && [self isOver:top])
+		const uint32_t there = front_process(&now) && now != self->_pid ? top_window(now) : 0;
+		const BOOL changed = there && (there != top || now != front);
+		const BOOL over = there && [self isOver:there];
+		if (over && !changed)
 		{
 			const uint64_t begun = mrdp_now_ns();
 			raise_focused(front, top);
@@ -1902,7 +1927,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 			         (mrdp_now_ns() - begun) / 1e6);
 		}
 		if (mrdp_now_ns() < atomic_load(&self->_orderUntil) && !atomic_load(&self->_stopped))
-			[self keep:top of:front];
+			[self keep:changed && !over ? there : top of:changed && !over ? now : front];
 		else
 			atomic_store(&self->_ordering, false);
 	});
@@ -2065,7 +2090,10 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	{
 		[self leave];
 		if (_told)
+		{
 			mrdp_direct_set_active(_pid, _toldKey, false);
+			_steppedBack = YES;
+		}
 		_told = NO;
 		_toldKey = 0;
 		return;
@@ -2182,7 +2210,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 
 - (void)returnPointer
 {
-	if (!_borrowed)
+	if (!_borrowed || !_input)
 		return;
 	// By an event, so that it comes after those of the drag.
 	const CGRect all = desktop();
@@ -2243,13 +2271,20 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	return NO;
 }
 
+// What opens a dialog answers only once the dialog closes.
+static void press_soon(AXUIElementRef el)
+{
+	AXUIElementSetMessagingTimeout(el, 0.5f);
+	AXUIElementPerformAction(el, kAXPressAction);
+}
+
 - (void)button:(int)button down:(BOOL)down on:(uint32_t)number x:(double)x y:(double)y
 {
 	CGPoint p;
 	if (![self point:&p in:number x:x y:y])
 	{
 		if (!down && !_swallow)
-			mrdp_input_release_all(_input);
+			[self releaseButtons];
 		_swallow = _swallow && down;
 		_buttonDown = NO;
 		if (_borrowed)
@@ -2289,7 +2324,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		if (_direct && !opened && [self overMenu:p])
 		{
 			if (_lit)
-				AXUIElementPerformAction((__bridge AXUIElementRef)_lit, kAXPressAction);
+				press_soon((__bridge AXUIElementRef)_lit);
 			_lit = nil;
 			mrdp_input_forget_buttons(_input);
 			return;
@@ -2303,6 +2338,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		[self returnPointer];
 		[self point:&p in:number x:x y:y];
 	}
+	_slider = nil;
 	_press = p;
 	_typing = _aim.pid == _pid ? (aim){ 0 } : _aim;
 	_pressNs = mrdp_now_ns();
@@ -2374,7 +2410,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		{
 			id b = ax_value(el, kAXCloseButtonAttribute);
 			if (b)
-				AXUIElementPerformAction((__bridge AXUIElementRef)b, kAXPressAction);
+				press_soon((__bridge AXUIElementRef)b);
 			break;
 		}
 		case ACTION_ZOOM:
@@ -2602,10 +2638,13 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 		self->_sound = nil;
 	});
 	dispatch_sync(_inputQueue, ^{
+		if (!self->_input)
+			return;
+		[self releaseAll];
+		[self returnPointer];
 		if (self->_direct)
 			[self stepBack];
-		if (self->_input)
-			mrdp_input_free(self->_input);
+		mrdp_input_free(self->_input);
 		self->_input = NULL;
 	});
 	[_cursor stop];

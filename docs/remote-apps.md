@@ -83,7 +83,8 @@ and what is typed there still goes to it. Somebody can work at that Mac, or
 use another remote app of it, at the same time.
 
 macrdp uses that Mac's own pointer, and brings the app to the front there, in
-three cases. The pointer, and the app that was in front, go back right after.
+three cases. After the first two, the pointer and the app that was in front go
+back at once.
 
 - **Drag and drop,** such as a file into a folder, on macOS 15 and 26: macOS
   runs it by its own pointer. On macOS 27 it needs none.

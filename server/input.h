@@ -28,6 +28,7 @@ void mrdp_input_unicode(mrdp_input* in, uint16_t flags, uint16_t code);
 void mrdp_input_mouse(mrdp_input* in, uint16_t flags, uint16_t x, uint16_t y);
 void mrdp_input_extended_mouse(mrdp_input* in, uint16_t flags, uint16_t x, uint16_t y);
 void mrdp_input_release_all(mrdp_input* in);
+void mrdp_input_release_buttons(mrdp_input* in);
 // The app has seen to a press's release in another way.
 void mrdp_input_forget_buttons(mrdp_input* in);
 

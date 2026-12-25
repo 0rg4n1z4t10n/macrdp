@@ -415,11 +415,7 @@ void mrdp_input_release_all(mrdp_input* in)
 		if (in->keysDown[k])
 			key_event(in, (CGKeyCode)k, false);
 	}
-	for (uint32_t b = 0; b < 32; b++)
-	{
-		if (in->buttonsDown & (1u << b))
-			mouse_button(in, (CGMouseButton)b, false, in->lastPoint);
-	}
+	mrdp_input_release_buttons(in);
 	for (uint8_t kind = 0; kind < 32; kind++)
 	{
 		const mrdp_gesture g = { .kind = kind, .phase = 4 };
@@ -427,6 +423,17 @@ void mrdp_input_release_all(mrdp_input* in)
 			mrdp_input_gesture(in, &g);
 	}
 	in->modifiers &= kCGEventFlagMaskAlphaShift;
+}
+
+void mrdp_input_release_buttons(mrdp_input* in)
+{
+	const mrdp_gesture pressure = { .kind = MRDP_GESTURE_PRESSURE, .phase = 3 };
+	mrdp_input_gesture(in, &pressure);
+	for (uint32_t b = 0; b < 32; b++)
+	{
+		if (in->buttonsDown & (1u << b))
+			mouse_button(in, (CGMouseButton)b, false, in->lastPoint);
+	}
 }
 
 void mrdp_input_forget_buttons(mrdp_input* in)
