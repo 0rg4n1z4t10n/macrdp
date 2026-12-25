@@ -722,6 +722,31 @@ func openAttached(_ what: String, _ act: () -> Void) -> Seen? {
     return w
 }
 
+/// The pointer comes to a place as a hand brings it.
+func reach(_ p: CGPoint) {
+    for x in stride(from: -40.0, through: 0, by: 8) {
+        session.move(one, to: CGPoint(x: p.x + x, y: p.y))
+        pump(0.03)
+    }
+}
+func tellState() {
+    command("state 1")
+    pump(0.3)
+    print("          the app logged [\(newLog())]")
+}
+func tryTooltip(_ when: String) {
+    let known = Set(windows.keys), press = layout(1, "Press")
+    mark()
+    reach(press)
+    let t = newWindow(attached: true, after: known)
+    print("          a tooltip \(when): \(t == nil ? "none" : "came")")
+    tellState()
+    session.move(one, to: CGPoint(x: press.x, y: press.y + 60))
+    if let t { wait(3) { gone.contains(t.state.id) } }
+}
+
+tryTooltip("before any menu")
+tryTooltip("again")
 mark()
 if let menu = openAttached("a context menu", {
     session.button(1, down: true, one, at: pad1); session.button(1, down: false, one, at: pad1)
@@ -749,6 +774,7 @@ if let p = openAttached("a popover", { session.button(0, down: true, one, at: po
     session.button(0, down: true, one, at: pad1); session.button(0, down: false, one, at: pad1)
     check(wait(2) { gone.contains(p.state.id) }, "it closes when its window is clicked")
 }
+tryTooltip("after menus and a popover")
 mark()
 let sheetButton = layout(1, "Sheet")
 if let s = openAttached("a sheet", { session.button(0, down: true, one, at: sheetButton); session.button(0, down: false, one, at: sheetButton) }) {
@@ -757,17 +783,13 @@ if let s = openAttached("a sheet", { session.button(0, down: true, one, at: shee
     check(wait(2) { gone.contains(s.state.id) }, "it goes away")
 }
 let tip = layout(1, "Press")
-if let t = openAttached("a tooltip", {
-    for x in stride(from: -40.0, through: 0, by: 8) {
-        session.move(one, to: CGPoint(x: tip.x + x, y: tip.y))
-        pump(0.03)
-    }
-}) {
+if let t = openAttached("a tooltip", { reach(tip) }) {
     let off = CGPoint(x: t.state.frame.minX - first.state.frame.minX - tip.x, y: t.state.frame.minY - first.state.frame.minY - tip.y)
     check(abs(off.x) < 80 && abs(off.y) < 80, String(format: "it is by the pointer here: %.0f,%.0f from it", off.x, off.y))
     session.move(one, to: CGPoint(x: tip.x, y: tip.y + 60))
     check(wait(3) { gone.contains(t.state.id) }, "it goes once the pointer has left the button")
 }
+tellState()
 
 undisturbed("menus, a popover, a sheet and a tooltip")
 

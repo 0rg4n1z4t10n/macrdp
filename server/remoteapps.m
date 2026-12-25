@@ -431,7 +431,7 @@ typedef struct
 	dispatch_queue_t _shapeQueue;
 	dispatch_queue_t _orderQueue;
 	CGPoint _shapeAt;      // under _frameLock
-	NSMutableDictionary<NSNumber*, NSValue*>* _pastTips; // tooltips that stay though the pointer left, and their sizes
+	NSMutableDictionary<NSNumber*, NSValue*>* _pastTips; // tooltips that stay though the pointer left: where it was, and their sizes
 	BOOL _shapeWaiting;    // under _frameLock
 	uint64_t _shapeSerial;
 
@@ -1881,24 +1881,26 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 	return NO;
 }
 
-// Queue. macOS takes a tooltip away when its own pointer moves.
+// Queue. macOS takes a tooltip away when its own pointer moves, so one can
+// still be there when the pointer comes back to its button.
 - (BOOL)past:(NSNumber*)number of:(MRDPRemoteWindow*)w size:(CGSize)size
 {
+	os_unfair_lock_lock(&_frameLock);
+	const CGPoint now = _shapeAt;
+	os_unfair_lock_unlock(&_frameLock);
 	NSValue* before = _pastTips[number];
 	if (before)
 	{
-		if (CGSizeEqualToSize(NSSizeToCGSize(before.sizeValue), size))
+		const CGRect r = NSRectToCGRect(before.rectValue);
+		if (CGSizeEqualToSize(r.size, size) && hypot(now.x - r.origin.x, now.y - r.origin.y) > 20)
 			return YES;
 		[_pastTips removeObjectForKey:number];
 	}
 	if (!w || !_direct || _borrowed)
 		return NO;
-	os_unfair_lock_lock(&_frameLock);
-	const CGPoint now = _shapeAt;
-	os_unfair_lock_unlock(&_frameLock);
 	if (hypot(now.x - w.at.x, now.y - w.at.y) < 50)
 		return NO;
-	_pastTips[number] = [NSValue valueWithSize:NSSizeFromCGSize(size)];
+	_pastTips[number] = [NSValue valueWithRect:NSMakeRect(w.at.x, w.at.y, size.width, size.height)];
 	return YES;
 }
 

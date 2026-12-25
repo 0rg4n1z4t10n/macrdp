@@ -203,6 +203,21 @@ static void say(const char* fmt, ...)
 }
 @end
 
+// Tells when AppKit takes the pointer to be over it in the active app, as tooltips need.
+@interface Over : NSObject
+@end
+@implementation Over
+- (void)mouseEntered:(NSEvent*)e
+{
+	say("over Press");
+}
+- (void)mouseExited:(NSEvent*)e
+{
+	say("off Press");
+}
+@end
+static Over* g_over;
+
 @interface TestWindow : NSWindow <NSWindowDelegate, NSTextFieldDelegate>
 @property(nonatomic) int number;
 @property(nonatomic) CALayer* patch;
@@ -267,7 +282,13 @@ static void write_layout(void);
 	[c addSubview:_field];
 	_named[@"field"] = _field;
 
-	[self button:@"Press" action:@selector(pressed:) at:NSMakeRect(20, top - 220, 90, 28)].toolTip = @"A tooltip on a button";
+	NSButton* press = [self button:@"Press" action:@selector(pressed:) at:NSMakeRect(20, top - 220, 90, 28)];
+	press.toolTip = @"A tooltip on a button";
+	g_over = g_over ?: [Over new];
+	[press addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+	                                                    options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
+	                                                      owner:g_over
+	                                                   userInfo:nil]];
 	[self button:@"Sheet" action:@selector(showSheet:) at:NSMakeRect(120, top - 220, 90, 28)];
 	[self button:@"Popover" action:@selector(showPopover:) at:NSMakeRect(220, top - 220, 90, 28)];
 	[self button:@"Open Panel" action:@selector(showOpen:) at:NSMakeRect(320, top - 220, 110, 28)];
@@ -589,6 +610,8 @@ static void write_layout(void)
 		g_shm->windows[n - 1].frozen = (uint32_t)x + 1;
 	else if ([c isEqualToString:@"thaw"])
 		g_shm->windows[n - 1].frozen = 0;
+	else if ([c isEqualToString:@"state"])
+		say("state: active %d, key '%s', main '%s'", NSApp.active, NSApp.keyWindow.title.UTF8String ?: "", NSApp.mainWindow.title.UTF8String ?: "");
 	else if ([c isEqualToString:@"sound"])
 		[[NSSound soundNamed:@"Glass"] play];
 	else if ([c isEqualToString:@"quit"])
