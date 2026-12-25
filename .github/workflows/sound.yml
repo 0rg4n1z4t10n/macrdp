@@ -8,7 +8,6 @@ on:
     paths:
       - tools/sound/**
       - tools/cover/**
-      - viewer/AppsBench/**
       - .github/workflows/sound.yml
 
 jobs:
@@ -24,13 +23,6 @@ jobs:
       - run: |
           clang -fobjc-arc -O2 -Wall -mmacosx-version-min=15.0 -o build/coverprobe tools/cover/coverprobe.m \
             -framework AppKit -framework CoreMedia -framework ScreenCaptureKit
-          perl -e 'alarm 200; exec @ARGV' build/coverprobe 70 || true
-          perl -e 'alarm 200; exec @ARGV' build/coverprobe 70 load || true
-      - if: always()
-        run: |
-          tools/build-viewer.sh 0.0.0 build/viewer bench
-          tools/remoteapps/build-viewerhost.sh build/viewerhost
-          ROUNDS=15 TOUR=0 GUI=0 perl -e 'alarm 1320; exec @ARGV' tools/remoteapps/ci.sh out/sound --set apps-screen=own > /tmp/ci.log 2>&1 || true
-          grep "FAIL\|plays\|the app logged \[.*sound\|text copied\|6 windows\|passed\|failed$\|debug\] sound" /tmp/ci.log | cut -c1-260
-        env:
-          MACRDP_PASSWORD: ci-secret
+          for how in "260 none" "100 filter" "100 config" "100 second"; do
+            perl -e 'alarm 600; exec @ARGV' build/coverprobe $how || true
+          done

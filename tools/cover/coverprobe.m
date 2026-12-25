@@ -1,7 +1,9 @@
 // Research: does a covered window keep drawing once a 2x2 capture of its
 // display includes it (server/windowstream.m, keepDrawing), every time?
 //
-//   coverprobe ROUNDS [load]
+//   coverprobe ROUNDS [none|filter|config|list|second]
+// With 'none' it tries, on a miss, what brings the window back; with another it
+// does that 300 and 1000 ms after each keeper has started.
 
 #import <AppKit/AppKit.h>
 #import <CoreMedia/CoreMedia.h>
@@ -34,7 +36,9 @@ static BOOL until(double ms, BOOL (^done)(void))
 }
 
 @interface Capture : NSObject <SCStreamOutput, SCStreamDelegate>
-@property(nonatomic) SCStream* stream;
+@property(atomic) SCStream* stream;
+@property(atomic) SCContentFilter* filter;
+@property(nonatomic) CGWindowID number;
 @property(atomic) double asked, listed, started, first;
 @property(atomic) int frames;
 @property(atomic) NSString* failed;
@@ -54,6 +58,7 @@ static BOOL until(double ms, BOOL (^done)(void))
 - (void)start:(CGWindowID)number keeper:(BOOL)keeper queue:(dispatch_queue_t)q
 {
 	self.asked = now_ms();
+	self.number = number;
 	[SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO completionHandler:^(SCShareableContent* c, NSError* e) {
 		dispatch_async(q, ^{
 			self.listed = now_ms();
@@ -68,6 +73,7 @@ static BOOL until(double ms, BOOL (^done)(void))
 			}
 			SCContentFilter* f = keeper ? [[SCContentFilter alloc] initWithDisplay:c.displays.firstObject includingWindows:@[ w ]]
 			                            : [[SCContentFilter alloc] initWithDesktopIndependentWindow:w];
+			self.filter = f;
 			SCStreamConfiguration* o = [SCStreamConfiguration new];
 			o.width = keeper ? 2 : 460;
 			o.height = keeper ? 2 : 328;
@@ -85,6 +91,37 @@ static BOOL until(double ms, BOOL (^done)(void))
 			}];
 		});
 	}];
+}
+- (void)nudge:(NSString*)how queue:(dispatch_queue_t)q
+{
+	if ([how isEqualToString:@"filter"])
+		[self.stream updateContentFilter:self.filter completionHandler:^(NSError* e) {
+			if (e)
+				printf("  filter: %s\n", e.localizedDescription.UTF8String);
+		}];
+	else if ([how isEqualToString:@"config"])
+	{
+		static int size;
+		SCStreamConfiguration* o = [SCStreamConfiguration new];
+		o.width = o.height = 2 + 2 * (++size % 2);
+		o.showsCursor = NO;
+		o.minimumFrameInterval = CMTimeMake(1, 60);
+		[self.stream updateConfiguration:o completionHandler:^(NSError* e) {
+			if (e)
+				printf("  config: %s\n", e.localizedDescription.UTF8String);
+		}];
+	}
+	else if ([how isEqualToString:@"list"])
+		[SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO completionHandler:^(SCShareableContent* c, NSError* e){
+		}];
+	else if ([how isEqualToString:@"second"])
+	{
+		Capture* other = [Capture new];
+		[other start:self.number keeper:YES queue:q];
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 600 * NSEC_PER_MSEC), q, ^{
+			[other stop];
+		});
+	}
 }
 - (void)stop
 {
@@ -116,7 +153,8 @@ int main(int argc, char** argv)
 	{
 		setvbuf(stdout, NULL, _IOLBF, 0);
 		const int rounds = argc > 1 ? atoi(argv[1]) : 50;
-		const BOOL load = argc > 2;
+		NSString* how = argc > 2 ? @(argv[2]) : @"none";
+		const BOOL load = YES;
 		[NSApplication sharedApplication];
 		NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
 		[NSApp finishLaunching];
@@ -168,7 +206,21 @@ int main(int argc, char** argv)
 				const double hidAt = now_ms() - covered;
 				if (!hid)
 					bare++;
-				const BOOL ok = until(2500, seen);
+				BOOL ok;
+				if ([how isEqualToString:@"none"])
+					ok = until(2500, seen);
+				else
+				{
+					until(2000, ^BOOL { return keeper.started > 0; });
+					for (int n = 0; n < 2; n++)
+					{
+						const double at = keeper.started + (n ? 1000 : 300);
+						until(at - now_ms(), ^BOOL { return NO; });
+						[keeper nudge:how queue:q];
+					}
+					until(300, ^BOOL { return NO; });
+					ok = until(1000, seen);
+				}
 				const double ms = now_ms() - covered;
 				const int before = own.frames;
 				until(300, ^BOOL { return NO; });
@@ -177,7 +229,7 @@ int main(int argc, char** argv)
 				{
 					sum += ms;
 					most = MAX(most, ms);
-					if (ms > 1500)
+					if (ms > 2500)
 						late++;
 				}
 				else
@@ -185,26 +237,16 @@ int main(int argc, char** argv)
 					never++;
 					printf("round %d: MISSED. keeper %.0f ms after the cover, hidden %d at %.0f ms, seen %d, %d pictures in 300 ms; keeper: %s\n", i, wait,
 					       hid, hidAt, seen(), drew, keeper.told.UTF8String);
-					BOOL healed = until(4000, seen);
+					BOOL healed = until(1500, seen);
 					printf("  with time: %d\n", healed);
-					if (!healed)
+					NSArray* cures = @[ @"filter", @"config", @"list", @"second" ];
+					for (int n = 0; n < 4 && !healed; n++)
 					{
-						Capture* second = [Capture new];
-						[second start:(CGWindowID)w.windowNumber keeper:YES queue:q];
-						healed = until(3000, seen);
-						printf("  with a second keeper beside it: %d (%s)\n", healed, second.told.UTF8String);
-						if (!healed)
-						{
-							[keeper stop];
-							[second stop];
-							until(500, ^BOOL { return NO; });
-							Capture* third = [Capture new];
-							[third start:(CGWindowID)w.windowNumber keeper:YES queue:q];
-							healed = until(3000, seen);
-							printf("  with a new one instead: %d (%s)\n", healed, third.told.UTF8String);
-							[third stop];
-						}
-						[second stop];
+						NSString* cure = cures[(never + n) % 4];
+						[keeper nudge:cure queue:q];
+						healed = until(1200, seen);
+						until(1000, ^BOOL { return NO; });
+						printf("  with %s: %d, a second later %d\n", cure.UTF8String, healed, seen());
 					}
 				}
 				[keeper stop];
@@ -215,7 +257,7 @@ int main(int argc, char** argv)
 				until(100, ^BOOL { return NO; });
 			}
 		}
-		printf("%d rounds%s: %d missed, %d late, %d never hidden; back in sight after %.0f ms on average, %.0f at most\n", rounds, load ? " with load" : "",
+		printf("%d rounds, %s: %d missed, %d late, %d never hidden; back in sight after %.0f ms on average, %.0f at most\n", rounds, how.UTF8String,
 		       never, late, bare, sum / MAX(1, rounds - never), most);
 	}
 	return 0;
