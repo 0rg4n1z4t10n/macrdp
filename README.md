@@ -21,6 +21,11 @@ Pictures and input go by UDP where it gets through, encrypted with keys from the
 connection, so a lost packet does not hold up the ones behind it, and by TCP where it does not:
 see [docs/viewer-transport.md](docs/viewer-transport.md).
 
+### Without a password
+
+The person at the remote Mac can let macrdp Viewer in by accepting a popup, once its owner turns on
+**Let People Ask to Connect** in macrdp's menu. See [docs/asking.md](docs/asking.md).
+
 ### Single apps, in windows of their own
 
 macrdp Viewer for Mac can also show single apps of the remote Mac, as RemoteApp does for Windows
@@ -99,6 +104,7 @@ Options:
 | `--bind ADDR` | address to listen on (default all) |
 | `--cert FILE`, `--key FILE` | TLS certificate and key (PEM); generated if not given |
 | `--auth system\|password\|none` | the Mac user's password (default), the `MACRDP_PASSWORD` environment variable, or none (testing only) |
+| `--ask` | macrdp Viewer can ask the person at this Mac to accept it instead of giving a password |
 | `--display ID` | display to share (default: main display) |
 | `--fps N` | frames per second (default 60) |
 | `--max-width N` | scale wider screens down to this width |

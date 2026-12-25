@@ -25,7 +25,7 @@ byte, then its fields, little-endian. `str` is a 16-bit length and UTF-8.
 
 | Type | Name | Fields |
 | --- | --- | --- |
-| 1 | hello | u16 version (1), u16 flags (1 picture wanted, 2 can decode HEVC, 4 can try HEVC 4:4:4, 8 an app's windows wanted instead of the screen: see [Windows of an app](#windows-of-an-app), 16 can take messages by UDP), u8 codec wanted (0 best, 1 HEVC 4:4:4, 2 HEVC 4:2:0, 3 H.264), u8 frames per second, u16 pictures in flight (0: 2), u32 width, u32 height (the largest picture wanted, pixels; 0: the Mac's size), u32 kbit/s (0: chosen by macrdp), str user, str password |
+| 1 | hello | u16 version (1), u16 flags (1 picture wanted, 2 can decode HEVC, 4 can try HEVC 4:4:4, 8 an app's windows wanted instead of the screen: see [Windows of an app](#windows-of-an-app), 16 can take messages by UDP, 128 asks to be let in: see [Asking](#asking)), u8 codec wanted (0 best, 1 HEVC 4:4:4, 2 HEVC 4:2:0, 3 H.264), u8 frames per second, u16 pictures in flight (0: 2), u32 width, u32 height (the largest picture wanted, pixels; 0: the Mac's size), u32 kbit/s (0: chosen by macrdp), str user, str password, and with flag 128 str the name of who asks |
 | 2 | ping | u64 viewer's clock (ns) |
 | 3 | ack | u32 picture number, u32 decode time (µs) |
 | 4 | move | f32 x, f32 y (picture pixels) |
@@ -38,8 +38,21 @@ byte, then its fields, little-endian. `str` is a 16-bit length and UTF-8.
 | 11 | release all | (none): lift every key and button, and end every gesture |
 | 13 | gesture | u8 what, u8 phase, f32 value, f32 x, f32 y: see [Gestures](#gestures). From version 4. |
 | 14, 15 | linked, numbered | see [viewer-transport.md](viewer-transport.md) |
+| 20 | ask number | 32 bytes |
 
 The hello is the first message. Everything else waits for the welcome.
+
+### Asking
+
+A viewer without a password sets flag 128, leaves user and password empty and
+gives a name. macrdp answers with a commitment (80), the viewer with its
+number (20), macrdp with the number it had committed to (81). Both now have
+the six digits ([asking.md](asking.md) has the sums), and macrdp shows its
+popup. Then comes the welcome, or ended (82), which can come at any point
+before too. The viewer sends nothing while it waits; closing the connection
+takes the request back. A macrdp that doesn't know the flag refuses with an
+ordinary welcome. TLS has to be 1.3, for its exporter (`EXPORTER-macrdp-ask`,
+no context, 32 bytes).
 
 ### Gestures
 
@@ -72,6 +85,9 @@ happen where the pointer is. The phase is as a scroll's.
 | 68 | pointer shape | u16 width, u16 height, u16 hot spot x, u16 hot spot y, then BGRA pixels (straight alpha, top row first) |
 | 69 | pointer position | f32 x, f32 y (picture pixels) |
 | 71, 72 | offer, numbered | see [viewer-transport.md](viewer-transport.md) |
+| 80 | ask commitment | 32 bytes |
+| 81 | ask reveal | 32 bytes, u16 how many seconds the person has to answer |
+| 82 | ended | str why: the request was not accepted, or the person at the Mac ended the connection. macrdp closes it next. |
 
 ## Pacing
 

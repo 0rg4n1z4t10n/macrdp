@@ -44,5 +44,25 @@ struct AskingView: View {
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if os(iOS)
+        .onAppear(perform: stayAwake)
+        .onDisappear(perform: rest)
+        #endif
     }
+
+    #if os(iOS)
+    @State private var background = UIBackgroundTaskIdentifier.invalid
+
+    /// The code is often sent from another app: the connection has to last while that one is in front.
+    private func stayAwake() {
+        UIApplication.shared.isIdleTimerDisabled = true
+        background = UIApplication.shared.beginBackgroundTask { rest() }
+    }
+
+    private func rest() {
+        UIApplication.shared.isIdleTimerDisabled = false
+        if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+        background = .invalid
+    }
+    #endif
 }

@@ -28,7 +28,8 @@ Viewer's Network in macrdp's menu to TCP Only and connect again.
 ## Use
 
 The viewer lists the Macs running macrdp nearby; pick one (or type an
-address), sign in with the Mac's user name and password, and connect.
+address), sign in with the Mac's user name and password, and connect. Without
+the password, the person at that Mac can let you in: see [asking.md](asking.md).
 
 - **Mac:** the keyboard, mouse and trackpad work as on the Mac itself
   (Command shortcuts go to the remote Mac; trackpad scrolling keeps its
