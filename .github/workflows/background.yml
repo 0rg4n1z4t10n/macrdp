@@ -21,13 +21,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.os || '["macos-15-intel", "macos-26"]') }}
+        os: ${{ fromJSON(inputs.os || '["macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Probe
         env:
-          MODES: ${{ inputs.modes || 'panels tips' }}
+          MODES: ${{ inputs.modes || 'tips' }}
           NO_PAGES: ${{ github.event_name == 'push' && '1' || '' }}
         run: tools/background/probe.sh out/background

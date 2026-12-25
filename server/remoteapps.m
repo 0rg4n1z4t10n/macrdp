@@ -90,6 +90,7 @@ enum
 #define CLIPBOARD_MAX (12u << 20)
 #define TITLE_ZONE 90.0
 #define TOOLBAR_HEIGHT 52.0
+#define SIDEBAR_WIDTH 220.0
 #define DOUBLE_CLICK_NS 500000000ull
 #define MOST_REGIONS 8000
 #define FEW_REGIONS 400
@@ -387,6 +388,8 @@ typedef struct
 	aim _panes[8];
 	int _paneCount;
 	CGRect _panesOf;
+	CGRect _sidebarOf;
+	double _sidebar;
 	uint64_t _panesNs;
 	NSMutableDictionary<NSNumber*, NSValue*>* _entered; // this Mac's own pointer then, and the window's size
 	NSInteger _dragCount; // of the drag pasteboard, at the press
@@ -1468,11 +1471,37 @@ static uint64_t drawn_in(CGRect frame)
 		    CGRectContainsRect(host, r) && proc_pidpath(pid, path, sizeof(path)) > 0 && strstr(path, ".appex/"))
 			_panes[_paneCount++] = (aim){ 0, pid, [w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue], r };
 	}
+	if (_paneCount && _panes[0].frame.size.width == host.size.width && !CGRectEqualToRect(_sidebarOf, host))
+	{
+		_sidebar = [self sidebarOf:host];
+		_sidebarOf = host;
+	}
+}
+
+// On macOS 27 a pane reaches under the sidebar, which the app draws itself.
+- (double)sidebarOf:(CGRect)host
+{
+	id window = [self elementOf:_aim.host];
+	NSMutableArray* look = window ? [NSMutableArray arrayWithObject:window] : nil;
+	for (NSUInteger i = 0; i < look.count && i < 40; i++)
+	{
+		AXUIElementRef el = (__bridge AXUIElementRef)look[i];
+		CGRect f;
+		if ([ax_value(el, kAXRoleAttribute) isEqual:(__bridge NSString*)kAXSplitterRole] && ax_frame(el, &f))
+			return f.origin.x - host.origin.x;
+		NSArray* children = ax_value(el, kAXChildrenAttribute);
+		if ([children isKindOfClass:NSArray.class])
+			[look addObjectsFromArray:children];
+	}
+	return SIDEBAR_WIDTH;
 }
 
 - (void)aimAtPane:(CGPoint)p
 {
-	[self lookForPanesIn:_aim.frame];
+	const CGRect host = _aim.frame;
+	[self lookForPanesIn:host];
+	if (_paneCount && _panes[0].frame.size.width == host.size.width && p.x < host.origin.x + _sidebar && ![self attached:_aim.host])
+		return;
 	for (int i = 0; i < _paneCount; i++)
 		if (CGRectContainsPoint(_panes[i].frame, p))
 		{

@@ -762,42 +762,53 @@ static id ax_find(id el, NSString *role, NSString *title, int depth) {
 	return nil;
 }
 
+static NSString *above(pid_t pid) {
+	NSMutableArray *out = [NSMutableArray array];
+	for (NSDictionary *w in raised_windows(pid)) {
+		CGRect r;
+		CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &r);
+		[out addObject:[NSString stringWithFormat:@"%.0fx%.0f at %.0f,%.0f layer %@", r.size.width, r.size.height, r.origin.x, r.origin.y, w[(__bridge NSString *)kCGWindowLayer]]];
+	}
+	return out.count ? [out componentsJoinedByString:@", "] : @"none";
+}
+
 // What it takes for a tooltip to come.
 static void tips(void) {
 	App *t = g_target;
-	const CGPoint button = centre(t, @"button"), always = centre(t, @"always");
 	hid(^{ mouse_in(t, t.window, kCGEventMouseMoved, CGPointMake(400, 400), 0, 0); });
 	usleep(300000);
 	const long region = region_of(t);
-	printf("the window's region is %ld\n", region);
-	rest();
-	activate(t);
-	usleep(400000);
-	id w = ax_window(t, t.window);
-	const char *const kinds[] = { "entered elsewhere, moved there", "entered there, one move", "entered there, then 8 moves", "without entering again",
-		"resized, entered there, 8 moves", "resized, entered with the next 300 numbers too, 8 moves", "resized, not entered again" };
+	printf("the window's region is %ld; windows above to begin: %s\n", region, above(t.pid).UTF8String);
+	const CGPoint button = centre(t, @"button"), always = centre(t, @"always");
+	const char *const kinds[] = { "not told that it is active", "told that it is active", "told, moves with old times", "told, slow moves", "told, the pointer over the button there",
+		"in front, the pointer elsewhere", "in front, the pointer over the button" };
 	for (int kind = 0; kind < 7; kind++) {
+		record(t, t.window, 0x0d, 2);
+		usleep(200000);
 		rest();
-		activate(t);
-		if (kind >= 4) {
-			CGSize size = { 560 + 20 * kind, 470 };
-			id v = CFBridgingRelease(AXValueCreate(kAXValueTypeCGSize, &size));
-			AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXSizeAttribute, (__bridge CFTypeRef)v);
-			usleep(500000);
+		if (kind >= 5) {
+			[[NSRunningApplication runningApplicationWithProcessIdentifier:t.pid] activateWithOptions:NSApplicationActivateAllWindows];
+			usleep(700000);
+		} else if (kind > 0) activate(t);
+		usleep(300000);
+		if (kind == 4 || kind == 6) hid(^{ mouse_in(t, t.window, kCGEventMouseMoved, CGPointMake(button.x - 9, button.y), 0, 0); });
+		else cross(t, YES, region, always);
+		usleep(100000);
+		for (int i = 0; i < 9; i++) {
+			const CGPoint at = CGPointMake(button.x - 8 + i, button.y);
+			if (kind == 6) hid(^{ mouse_in(t, t.window, kCGEventMouseMoved, at, 0, 0); });
+			else move(t, at);
+			usleep(kind == 3 ? 150000 : 10000);
 		}
-		g_target = load(@"target");
-		const CGPoint at = kind ? centre(g_target, @"button") : button;
-		if (kind != 3 && kind != 6) cross(t, YES, region, kind ? at : always);
-		if (kind == 5) for (int i = 1; i <= 300; i++) cross(t, YES, region + i, at);
-		if (kind == 0) for (int i = 0; i < 4; i++) move(t, CGPointMake(always.x + i, always.y));
-		if (kind == 1) move(t, at);
-		else for (int i = 0; i < 8; i++) move(t, CGPointMake(at.x - 8 + i, at.y));
 		usleep(2600000);
-		printf("%s: %lu windows above\n", kinds[kind], (unsigned long)raised_windows(t.pid).count);
-		result("  and", NO);
-		move(t, CGPointMake(-20, -20));
-		if (kind != 2 && kind != 5) cross(t, NO, region, CGPointMake(-20, -20));
-		usleep(600000);
+		printf("%s: windows above: %s\n", kinds[kind], above(t.pid).UTF8String);
+		if (kind == 4 || kind == 6) rest();
+		else {
+			move(t, CGPointMake(-20, -20));
+			cross(t, NO, region, CGPointMake(-20, -20));
+		}
+		usleep(900000);
+		printf("  after leaving: %s\n", above(t.pid).UTF8String);
 	}
 }
 

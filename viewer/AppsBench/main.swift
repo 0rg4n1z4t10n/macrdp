@@ -470,6 +470,17 @@ func tour(_ id: String) -> Never {
             let other = zip(before, after).filter { abs($0 - $1) > 12 }.count
             check(before.count == after.count && other * 20 > before.count, "a click on a row in the pane opens it: \(other) of \(before.count) points changed")
             printImage(short + "-row", w, side: 640)
+            let item = CGPoint(x: 90, y: 388)
+            session.move(one, to: item)
+            pump(0.3)
+            session.button(0, down: true, one, at: item)
+            pump(0.08)
+            session.button(0, down: false, one, at: item)
+            pump(4)
+            let last = pane()
+            let fresh = zip(after, last).filter { abs($0 - $1) > 12 }.count
+            check(after.count == last.count && fresh * 20 > after.count, "a click in the sidebar opens another pane: \(fresh) of \(after.count) points changed")
+            printImage(short + "-sidebar", w, side: 640)
         }
     }
     check(badges() == 0, "no sharing badge over its title-bar buttons")
