@@ -15,6 +15,7 @@
 #import "cursor.h"
 #import "direct.h"
 #include "encoder.h"
+#import "guide.h"
 #include "input.h"
 #include "log.h"
 #import "slider.h"
@@ -1860,9 +1861,13 @@ static uint32_t window_under(CGPoint p)
 	uint32_t number = 0;
 	int owner = 0;
 	CGPoint inside;
-	if (!call || call(mrdp_skylight_connection(), 0, 1, 0, &p, &inside, &number, &owner) != kCGErrorSuccess)
+	const int me = mrdp_skylight_connection();
+	if (!call || call(me, 0, 1, 0, &p, &inside, &number, &owner) != kCGErrorSuccess)
 		return 0;
-	return number;
+	for (int i = 0; i < 16 && mrdp_guide_window(number); i++)
+		if (call(me, (int)number, -1, 0, &p, &inside, &number, &owner) != kCGErrorSuccess)
+			return 0;
+	return mrdp_guide_window(number) ? 0 : number;
 }
 
 static void raise_focused(pid_t pid, uint32_t number)
@@ -2686,7 +2691,7 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 	});
 }
 
-- (BOOL)place:(CGPoint*)out in:(uint32_t)number x:(double)x y:(double)y besides:(uint32_t)ours
+- (BOOL)place:(CGPoint*)out in:(uint32_t)number x:(double)x y:(double)y
 {
 	os_unfair_lock_lock(&_frameLock);
 	NSValue* v = _frames[@(number)];
@@ -2696,7 +2701,7 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 	const CGRect f = NSRectToCGRect(v.rectValue);
 	*out = CGPointMake(f.origin.x + x, f.origin.y + y);
 	const uint32_t under = window_under(*out);
-	return !under || under == number || under == ours;
+	return !under || under == number;
 }
 
 - (void)limitKbps:(int)kbps

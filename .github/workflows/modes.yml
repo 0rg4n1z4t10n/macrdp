@@ -7,89 +7,60 @@ on:
       os:
         description: Runners, as a JSON list
         default: '["macos-15"]'
-      rdp:
-        description: Runners for the RDP side, as a JSON list
-        default: '[]'
-  push:
-    branches: [claude/project-thread-86wfsl]
-    paths:
-      - .github/workflows/modes.yml
+
+concurrency:
+  group: modes-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   modes:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.os || '["macos-15-intel"]') }}
+        os: ${{ fromJSON(inputs.os) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Build macrdp's side
         run: tools/remoteapps/build-viewerhost.sh build/viewerhost
       - name: Build the viewer
-        if: ${{ !cancelled() }}
         run: |
-          rc=0
-          tools/build-viewer.sh 0.0.0 dist || rc=1
+          tools/build-viewer.sh 0.0.0 dist
           mkdir -p build/viewer
           cp dist/macrdp-modes-bench dist/macrdp-apps-bench build/viewer/
-          exit $rc
-      - name: Build macrdp-mcp
-        if: ${{ !cancelled() }}
-        run: tools/build-mcp.sh 0.0.0 build/mcp binary
-      - name: The rest of macrdp compiles
-        if: ${{ !cancelled() }}
-        run: |
-          perl -e 'alarm 400; exec @ARGV' brew install pkgconf openssl@3 freerdp > /dev/null 2>&1 || true
-          rc=0
-          for f in peer clipboard app main; do
-            clang -fobjc-arc -fsyntax-only -Wall -Wextra -Wno-unused-parameter -Wno-unused-result -Iserver \
-              $(pkg-config --cflags freerdp3 freerdp-server3 winpr3 openssl) "server/$f.m" || rc=1
-          done
-          exit $rc
       - name: Watch, guide, control
-        if: ${{ !cancelled() }}
         env:
           MACRDP_PASSWORD: ci-secret
         run: tools/modes/ci.sh out/modes
-      - name: Upload test output
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: modes-${{ matrix.os }}
-          path: out/
-          if-no-files-found: ignore
-  rdp:
-    if: ${{ inputs.rdp && inputs.rdp != '[]' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(inputs.rdp || '[]') }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
+      - name: Build macrdp-mcp
+        if: ${{ !cancelled() }}
+        run: tools/build-mcp.sh 0.0.0 build/mcp binary
       - name: Homebrew packages FreeRDP needs
+        if: ${{ !cancelled() }}
         id: deps
         run: |
           brew install cmake pkgconf openssl@3 ffmpeg
           echo "key=$(brew list --versions openssl@3 ffmpeg | tr ' \n' '-_')" >> "$GITHUB_OUTPUT"
       - name: FreeRDP with UDP, from the cache
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         id: freerdp-cache
         uses: actions/cache@v4
         with:
           path: ~/freerdp-udp
           key: freerdp-${{ matrix.os }}-${{ hashFiles('tools/build-freerdp.sh') }}-${{ steps.deps.outputs.key }}
       - name: Build FreeRDP with UDP
-        if: steps.freerdp-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.freerdp-cache.outputs.cache-hit != 'true' }}
         run: tools/build-freerdp.sh ~/freerdp-udp
-      - name: Build
+      - name: Build macrdp
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        id: macrdp
         run: |
           export PKG_CONFIG_PATH=$HOME/freerdp-udp/lib/pkgconfig
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j 3 --target macrdp rdptest
       - name: An RDP client that may only watch
+        if: ${{ !cancelled() && steps.macrdp.outcome == 'success' }}
         env:
           MACRDP_PASSWORD: ci-secret
         run: tools/modes/rdp.sh out/modes-rdp
@@ -97,6 +68,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: modes-rdp-${{ matrix.os }}
+          name: modes-${{ matrix.os }}
           path: out/
           if-no-files-found: ignore

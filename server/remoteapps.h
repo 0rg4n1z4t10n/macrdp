@@ -34,8 +34,8 @@ typedef struct
 // The permission's mode in force changed.
 - (void)modeChanged;
 // Where a point of a window is on this Mac, in global points. NO when it isn't
-// to be seen there. besides: a window of ours that is over everything.
-- (BOOL)place:(CGPoint*)out in:(uint32_t)window x:(double)x y:(double)y besides:(uint32_t)ours;
+// to be seen there.
+- (BOOL)place:(CGPoint*)out in:(uint32_t)window x:(double)x y:(double)y;
 // What the network carries, for each window; 0: no limit.
 - (void)limitKbps:(int)kbps;
 - (void)stop; // waits; nothing is sent after it returns

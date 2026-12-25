@@ -7,6 +7,9 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 
+// Whether a window is one that a guide draws in: over everything, but covering nothing.
+BOOL mrdp_guide_window(uint32_t window);
+
 @interface MRDPGuide : NSObject
 
 // Waits for the main queue. name: shown beside the pointer, may be empty.

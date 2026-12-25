@@ -145,6 +145,16 @@ final class Quiet: NSView {
     override func keyDown(with event: NSEvent) {}
 }
 
+/// The front window at a place, the menu bar and what is over everything left out.
+func topWindow(_ p: CGPoint) -> Int? {
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    return list.first { w in
+        guard w[kCGWindowLayer as String] as? Int == 0, let b = w[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: b as CFDictionary) else { return false }
+        return frame.contains(p)
+    }?[kCGWindowNumber as String] as? Int
+}
+
 // MARK: AX, for the viewer's own window
 
 func value(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -542,8 +552,9 @@ if let path = arg("--app") {
         let theirs = watcher.session.modes.colour
         func there(_ s: Look?) -> Bool { s?.has(theirs, CGPoint(x: at.x + 5, y: at.y + 10), 7) ?? false }
         check(there(screen("guide-app")), "pointing in the app's window shows there on the screen")
-        witness.makeKeyAndOrderFront(nil)
+        witness.orderFrontRegardless()
         pump(0.5)
+        check(topWindow(at) == witness.windowNumber, "another window comes in front of the app's")
         watcher.session.move(win.id, to: CGPoint(x: middle.x + 1, y: middle.y))
         pump(0.7)
         check(!there(screen("guide-app-covered")), "but not while another window covers the place")
