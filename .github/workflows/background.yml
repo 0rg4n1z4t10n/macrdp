@@ -28,6 +28,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Probe
         env:
-          MODES: ${{ inputs.modes || 'settings' }}
+          MODES: ${{ inputs.modes || 'panels tips' }}
           NO_PAGES: ${{ github.event_name == 'push' && '1' || '' }}
         run: tools/background/probe.sh out/background

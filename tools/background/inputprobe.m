@@ -568,6 +568,45 @@ static long region_of(App *a) {
 	return n;
 }
 
+// What it takes for a tooltip to come.
+static void tips(void) {
+	App *t = g_target;
+	const CGPoint button = centre(t, @"button"), always = centre(t, @"always");
+	hid(^{ mouse_in(t, t.window, kCGEventMouseMoved, CGPointMake(400, 400), 0, 0); });
+	usleep(300000);
+	const long region = region_of(t);
+	printf("the window's region is %ld\n", region);
+	rest();
+	activate(t);
+	usleep(400000);
+	id w = ax_window(t, t.window);
+	const char *const kinds[] = { "entered elsewhere, moved there", "entered there, one move", "entered there, then 8 moves", "without entering again",
+		"resized, entered there, 8 moves", "resized, entered with the next 300 numbers too, 8 moves", "resized, not entered again" };
+	for (int kind = 0; kind < 7; kind++) {
+		rest();
+		activate(t);
+		if (kind >= 4) {
+			CGSize size = { 560 + 20 * kind, 470 };
+			id v = CFBridgingRelease(AXValueCreate(kAXValueTypeCGSize, &size));
+			AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXSizeAttribute, (__bridge CFTypeRef)v);
+			usleep(500000);
+		}
+		g_target = load(@"target");
+		const CGPoint at = kind ? centre(g_target, @"button") : button;
+		if (kind != 3 && kind != 6) cross(t, YES, region, kind ? at : always);
+		if (kind == 5) for (int i = 1; i <= 300; i++) cross(t, YES, region + i, at);
+		if (kind == 0) for (int i = 0; i < 4; i++) move(t, CGPointMake(always.x + i, always.y));
+		if (kind == 1) move(t, at);
+		else for (int i = 0; i < 8; i++) move(t, CGPointMake(at.x - 8 + i, at.y));
+		usleep(2600000);
+		printf("%s: %lu windows above\n", kinds[kind], (unsigned long)raised_windows(t.pid).count);
+		result("  and", NO);
+		move(t, CGPointMake(-20, -20));
+		if (kind != 2 && kind != 5) cross(t, NO, region, CGPointMake(-20, -20));
+		usleep(600000);
+	}
+}
+
 static void hover(void) {
 	App *t = g_target;
 	const CGPoint always = centre(t, @"always"), whenkey = centre(t, @"whenkey");
@@ -826,8 +865,8 @@ static void panels(void) {
 			record(service, service.window, 2, 0);
 			typed("  a, b to the service, told that it is active", service);
 		}
-		for (int way = 0; way < 6; way++) {
-			App *to = way == 0 || way == 3 ? host : way == 1 || way == 4 ? service : nil;
+		for (int way = 0; way < 7; way++) {
+			App *to = way == 0 || way == 3 ? host : way == 1 || way == 4 || way == 6 ? service : nil;
 			if (way == 2 || way == 5) {
 				if (!service) continue;
 				to = [App new];
@@ -849,10 +888,16 @@ static void panels(void) {
 				pid_t owner = 0;
 				if (cancel) AXUIElementGetPid((__bridge AXUIElementRef)cancel, &owner);
 				printf("  Cancel: %.0fx%.0f at %.0f,%.0f of process %d\n", f.size.width, f.size.height, f.origin.x - h.origin.x, f.origin.y - h.origin.y, owner);
+				if (way == 6) {
+					record(to, to.window, 0x0d, 1);
+					record(to, to.window, 1, 0);
+					record(to, to.window, 2, 0);
+					usleep(400000);
+				}
 				press(to, to.window, CGPointMake(CGRectGetMidX(f) - h.origin.x, CGRectGetMidY(f) - h.origin.y), 0, 1);
 			}
 			usleep(900000);
-			result([NSString stringWithFormat:@"  %s %s", way < 3 ? "Escape" : "a click on Cancel", whom[way % 3]].UTF8String, NO);
+			result([NSString stringWithFormat:@"  %s %s", way < 3 ? "Escape" : "a click on Cancel", way == 6 ? "to the service, told that it is active" : whom[way % 3]].UTF8String, NO);
 		}
 		if ([ax_get(app, @"AXFocusedWindow") isEqual:w]) {
 			id cancel = ax_find(w, @"AXButton", @"Cancel", 8);
@@ -1318,6 +1363,7 @@ int main(int argc, char **argv) {
 		else if ([mode isEqual:@"keys"]) keys();
 		else if ([mode isEqual:@"menus"]) menus();
 		else if ([mode isEqual:@"hover"]) hover();
+		else if ([mode isEqual:@"tips"]) tips();
 		else if ([mode isEqual:@"regions"]) regions();
 		else if ([mode isEqual:@"held"]) held();
 		else if ([mode isEqual:@"switching"]) switching();
