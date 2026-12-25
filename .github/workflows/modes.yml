@@ -7,6 +7,9 @@ on:
       os:
         description: Runners, as a JSON list
         default: '["macos-15"]'
+      rdp:
+        description: Runners for the RDP side, as a JSON list
+        default: '[]'
   push:
     branches: [claude/project-thread-86wfsl]
     paths:
@@ -55,5 +58,45 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: modes-${{ matrix.os }}
+          path: out/
+          if-no-files-found: ignore
+  rdp:
+    if: ${{ inputs.rdp && inputs.rdp != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.rdp || '[]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Homebrew packages FreeRDP needs
+        id: deps
+        run: |
+          brew install cmake pkgconf openssl@3 ffmpeg
+          echo "key=$(brew list --versions openssl@3 ffmpeg | tr ' \n' '-_')" >> "$GITHUB_OUTPUT"
+      - name: FreeRDP with UDP, from the cache
+        id: freerdp-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/freerdp-udp
+          key: freerdp-${{ matrix.os }}-${{ hashFiles('tools/build-freerdp.sh') }}-${{ steps.deps.outputs.key }}
+      - name: Build FreeRDP with UDP
+        if: steps.freerdp-cache.outputs.cache-hit != 'true'
+        run: tools/build-freerdp.sh ~/freerdp-udp
+      - name: Build
+        run: |
+          export PKG_CONFIG_PATH=$HOME/freerdp-udp/lib/pkgconfig
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j 3 --target macrdp rdptest
+      - name: An RDP client that may only watch
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: tools/modes/rdp.sh out/modes-rdp
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: modes-rdp-${{ matrix.os }}
           path: out/
           if-no-files-found: ignore

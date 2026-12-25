@@ -1,13 +1,14 @@
 #!/bin/bash
 # CI: watching, pointing things out and controlling through macrdp's side
 # (viewerhost), then with macrdp Viewer itself. MACRDP_PASSWORD is the
-# password macrdp checks.
+# password macrdp checks. GUI=0 leaves out the second part.
 #
 #   tools/modes/ci.sh [OUTDIR]
 set -uo pipefail
 out=${1:-out/modes}
 mkdir -p "$out"
 tools/remoteapps/build-testapp.sh || exit 1
+[ -x build/viewerhost ] || tools/remoteapps/build-viewerhost.sh build/viewerhost || exit 1
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=test -keyout "$out/key.pem" -out "$out/cert.pem" 2> /dev/null
 rc=0
 rm -f /tmp/wintestapp.log
@@ -19,7 +20,7 @@ echo "---- server log ----"
 grep -av "fps captured\|request" "$out/server.log" | tail -70
 gui="dist/macrdp Viewer.app/Contents/MacOS/macrdp-viewer"
 id=io.github.t0rr3sp3dr0.macrdp.viewer
-if [ -x "$gui" ]; then
+if [ -x "$gui" ] && [ "${GUI:-1}" = 1 ]; then
 	echo "---- macrdp Viewer"
 	mkdir -p "$out/gui"
 	defaults write $id host 127.0.0.1
