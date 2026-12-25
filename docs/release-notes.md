@@ -14,7 +14,17 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
-**What's new in 0.0.12:**
+**What's new in 0.0.13:**
+- **Trackpad and Magic Mouse gestures** in macrdp Viewer, for the whole screen and for single apps: pinch, turn, smart zoom, swipes between pages and Look Up. On an iPhone or iPad, pinch and turn with two fingers, and double-tap with two for smart zoom.
+- **Swipes for Spaces, Mission Control, App Exposé, Show Desktop, and Launchpad or Apps** go to the remote Mac while macrdp Viewer is in full screen; a setting makes them always the remote Mac's, or always your own. On a Mac, macrdp Viewer has to be allowed under System Settings > Privacy & Security > Accessibility for it. On an iPhone or iPad, swipe with three fingers. Single apps leave these swipes to your own Mac.
+- Both sides need this version. RDP has no gestures, so Windows App doesn't send any. [Every gesture, and how to do it](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/viewer.md#trackpad-and-magic-mouse-gestures).
+
+**Known in 0.0.13:**
+- The gestures have been tested on GitHub's virtual Macs with macOS 15, 26 and 27, not yet on a real trackpad or Magic Mouse, nor on an iPhone or iPad.
+- A force click looks up what is under the pointer, whatever else the app has for one.
+- A short sound that an app plays after a long silence can get lost.
+
+**In 0.0.12:**
 - **Remote apps:** macrdp Viewer for Mac can show single apps of a remote Mac, each window as a window of its own on yours, with the app's icon in your Dock and its menu bar at the top of your screen. Windows move and resize, menus, sheets and dialogs open where they belong, the clipboard goes both ways and the app's sound plays. Under **Show** in macrdp Viewer, choose **Single apps, in windows of their own**; the whole screen in one window stays as it was. The remote Mac needs this version of macrdp. [How to use it, and what still gives it away](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/remote-apps.md).
 - **Screen for Apps Opened from macrdp Viewer,** in the Picture and Speed menu: puts such apps on a virtual screen of your screen's size and sharpness, for a remote Mac with a smaller display or none.
 
