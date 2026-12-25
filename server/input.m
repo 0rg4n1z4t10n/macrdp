@@ -15,6 +15,7 @@
 #include <freerdp/input.h>
 #endif
 
+#import "direct.h"
 #include "input.h"
 #include "log.h"
 
@@ -52,6 +53,12 @@ struct mrdp_input
 	bool keysDown[256];
 	uint32_t gestures; // begun and not ended, a bit for each kind
 	CGEventSourceRef source;
+	pid_t aimedAt; // the app whose window events go to, or 0: the pointer
+	uint32_t aimWindow;
+	CGPoint aimOrigin;
+	int64_t pressNumber;
+	uint64_t pressNs;
+	uint64_t clicksNs; // the first of the presses that came soon after each other
 };
 
 static uint64_t now_ms(void)
@@ -82,12 +89,35 @@ static CGEventFlags modifier_flag(CGKeyCode keycode)
 	}
 }
 
-static void post(CGEventRef event)
+static void post_key(mrdp_input* in, CGEventRef event)
+{
+	if (in->aimedAt)
+		mrdp_direct_post_key(event, in->aimedAt);
+	else
+		CGEventPost(kCGHIDEventTap, event);
+	CFRelease(event);
+}
+
+static void post_mouse(mrdp_input* in, CGEventRef event)
+{
+	if (in->aimedAt)
+	{
+		const CGPoint at = CGEventGetLocation(event);
+		mrdp_direct_post_mouse(event, in->aimedAt, in->aimWindow,
+		                       CGPointMake(at.x - in->aimOrigin.x, at.y - in->aimOrigin.y));
+	}
+	else
+		CGEventPost(kCGHIDEventTap, event);
+	CFRelease(event);
+}
+
+static void post_gesture(mrdp_input* in, CGEventRef event, CGPoint at)
 {
 	if (!event)
 		return;
-	CGEventPost(kCGHIDEventTap, event);
-	CFRelease(event);
+	CGEventSetLocation(event, at);
+	CGEventSetFlags(event, in->modifiers);
+	post_mouse(in, event);
 }
 
 bool mrdp_input_has_access(void)
@@ -121,6 +151,13 @@ void mrdp_input_set_geometry(mrdp_input* in, CGRect bounds, uint32_t width, uint
 	in->bounds = bounds;
 	in->width = width ? width : 1;
 	in->height = height ? height : 1;
+}
+
+void mrdp_input_aim(mrdp_input* in, pid_t pid, uint32_t window, CGPoint origin)
+{
+	in->aimedAt = pid;
+	in->aimWindow = window;
+	in->aimOrigin = origin;
 }
 
 #ifndef MRDP_NO_RDP
@@ -166,7 +203,7 @@ static void key_event(mrdp_input* in, CGKeyCode keycode, bool down)
 		in->keysDown[keycode] = down;
 
 	CGEventSetFlags(event, in->modifiers);
-	post(event);
+	post_key(in, event);
 }
 
 #ifndef MRDP_NO_RDP
@@ -200,7 +237,7 @@ void mrdp_input_unicode(mrdp_input* in, uint16_t flags, uint16_t code)
 		return;
 	const UniChar character = code;
 	CGEventKeyboardSetUnicodeString(event, 1, &character);
-	post(event);
+	post_key(in, event);
 }
 
 static CGPoint to_point(const mrdp_input* in, uint16_t x, uint16_t y)
@@ -229,9 +266,25 @@ static void mouse_event(mrdp_input* in, CGEventType type, CGPoint point, CGMouse
 		CGEventSetIntegerValueField(event, kCGMouseEventDeltaY,
 		                            (int64_t)lround(point.y - in->lastPoint.y));
 	}
+	if (in->aimedAt && type != kCGEventMouseMoved)
+	{
+		CGEventSetIntegerValueField(event, kCGMouseEventNumber, in->pressNumber);
+		// A click puts its window over those of the app in front, unless
+		// something was done at this Mac after the time on the event. The time
+		// between clicks stays right.
+		const int time = 58; // of the event, in ns
+		const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+		if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown)
+		{
+			if (now - in->pressNs > 5 * NSEC_PER_SEC)
+				in->clicksNs = now;
+			in->pressNs = now;
+		}
+		CGEventSetIntegerValueField(event, (CGEventField)time, (int64_t)(NSEC_PER_SEC + now - in->clicksNs));
+	}
 	in->lastPoint = point;
 	CGEventSetFlags(event, in->modifiers);
-	post(event);
+	post_mouse(in, event);
 }
 
 static void mouse_move(mrdp_input* in, CGPoint point)
@@ -278,6 +331,7 @@ static void mouse_button(mrdp_input* in, CGMouseButton button, bool down, CGPoin
 		in->lastClickButton = button;
 		in->lastClickPoint = point;
 		in->buttonsDown |= (1u << button);
+		in->pressNumber++;
 	}
 	else
 	{
@@ -315,7 +369,7 @@ static void mouse_wheel(mrdp_input* in, uint16_t flags, bool horizontal)
 	if (!event)
 		return;
 	CGEventSetFlags(event, in->modifiers);
-	post(event);
+	post_mouse(in, event);
 }
 
 void mrdp_input_mouse(mrdp_input* in, uint16_t flags, uint16_t x, uint16_t y)
@@ -361,11 +415,7 @@ void mrdp_input_release_all(mrdp_input* in)
 		if (in->keysDown[k])
 			key_event(in, (CGKeyCode)k, false);
 	}
-	for (uint32_t b = 0; b < 32; b++)
-	{
-		if (in->buttonsDown & (1u << b))
-			mouse_button(in, (CGMouseButton)b, false, in->lastPoint);
-	}
+	mrdp_input_release_buttons(in);
 	for (uint8_t kind = 0; kind < 32; kind++)
 	{
 		const mrdp_gesture g = { .kind = kind, .phase = 4 };
@@ -375,14 +425,33 @@ void mrdp_input_release_all(mrdp_input* in)
 	in->modifiers &= kCGEventFlagMaskAlphaShift;
 }
 
+void mrdp_input_release_buttons(mrdp_input* in)
+{
+	const mrdp_gesture pressure = { .kind = MRDP_GESTURE_PRESSURE, .phase = 3 };
+	mrdp_input_gesture(in, &pressure);
+	for (uint32_t b = 0; b < 32; b++)
+	{
+		if (in->buttonsDown & (1u << b))
+			mouse_button(in, (CGMouseButton)b, false, in->lastPoint);
+	}
+}
+
+void mrdp_input_forget_buttons(mrdp_input* in)
+{
+	in->buttonsDown = 0;
+}
+
 // ---- The macrdp viewer's input ----
 
 static CGPoint to_point_f(const mrdp_input* in, double x, double y)
 {
 	const CGFloat sx = in->bounds.size.width / (CGFloat)in->width;
 	const CGFloat sy = in->bounds.size.height / (CGFloat)in->height;
-	x = fmin(fmax(x, 0), (double)in->width - 0.01);
-	y = fmin(fmax(y, 0), (double)in->height - 0.01);
+	if (!in->aimedAt) // a window can reach past the screens
+	{
+		x = fmin(fmax(x, 0), (double)in->width - 0.01);
+		y = fmin(fmax(y, 0), (double)in->height - 0.01);
+	}
 	return CGPointMake(in->bounds.origin.x + (CGFloat)x * sx, in->bounds.origin.y + (CGFloat)y * sy);
 }
 
@@ -444,12 +513,12 @@ static void scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int m
 	CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis1, dy / 10.0);
 	CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis2, dx / 10.0);
 	CGEventSetFlags(event, in->modifiers);
-	if (at)
-		CGEventSetLocation(event, *at);
+	if (at || in->aimedAt)
+		CGEventSetLocation(event, at ? *at : in->lastPoint);
 	const CGPoint there = CGEventGetLocation(event);
-	post(event);
+	post_mouse(in, event);
 	if (phase > 0)
-		mrdp_gesture_post_scroll(in->source, dx, dy, (uint8_t)phase, there, in->modifiers);
+		post_gesture(in, mrdp_gesture_scroll_event(in->source, dx, dy, (uint8_t)phase), there);
 }
 
 void mrdp_input_scroll_pixels(mrdp_input* in, double dx, double dy, int phase, int momentum)
@@ -497,7 +566,9 @@ void mrdp_input_gesture(mrdp_input* in, const mrdp_gesture* g)
 	}
 	if (g->phase != 2)
 		MRDP_DBG("gesture %u, phase %u, %.3f, %.2f %.2f", g->kind, g->phase, g->value, g->vx, g->vy);
-	mrdp_gesture_post(in->source, g, in->lastPoint, in->modifiers);
+	post_gesture(in, mrdp_gesture_event(in->source, g, MRDP_GESTURE_AS_FIELDS | MRDP_GESTURE_AS_HID), in->lastPoint);
+	if (g->kind >= MRDP_GESTURE_DOCK_SIDEWAYS)
+		post_gesture(in, mrdp_gesture_companion(in->source), in->lastPoint);
 }
 
 void mrdp_input_mac_key(mrdp_input* in, uint16_t keycode, bool down)
@@ -525,7 +596,7 @@ void mrdp_input_text(mrdp_input* in, const uint16_t* utf16, size_t count)
 			if (!event)
 				return;
 			CGEventKeyboardSetUnicodeString(event, (UniCharCount)n, (const UniChar*)utf16);
-			post(event);
+			post_key(in, event);
 		}
 		utf16 += n;
 		count -= n;

@@ -214,32 +214,15 @@ CGEventRef mrdp_gesture_companion(CGEventSourceRef source)
 	return e;
 }
 
-static void post(CGEventRef e, CGPoint at, CGEventFlags flags)
-{
-	if (!e)
-		return;
-	CGEventSetLocation(e, at);
-	CGEventSetFlags(e, flags);
-	CGEventPost(kCGHIDEventTap, e);
-	CFRelease(e);
-}
-
-void mrdp_gesture_post(CGEventSourceRef source, const mrdp_gesture* g, CGPoint at, CGEventFlags flags)
-{
-	post(mrdp_gesture_event(source, g, MRDP_GESTURE_AS_FIELDS | MRDP_GESTURE_AS_HID), at, flags);
-	if (hid_type(g->kind) == HID_DOCK_SWIPE)
-		post(mrdp_gesture_companion(source), at, flags);
-}
-
-void mrdp_gesture_post_scroll(CGEventSourceRef source, double dx, double dy, uint8_t phase, CGPoint at, CGEventFlags flags)
+CGEventRef mrdp_gesture_scroll_event(CGEventSourceRef source, double dx, double dy, uint8_t phase)
 {
 	CGEventRef e = phase <= 5 ? CGEventCreate(source) : NULL;
 	if (!e)
-		return;
+		return NULL;
 	CGEventSetType(e, EVENT_GESTURE);
 	CGEventSetIntegerValueField(e, FIELD_HID_TYPE, HID_SCROLL);
 	CGEventSetIntegerValueField(e, FIELD_PHASE, phases[phase]);
 	CGEventSetDoubleValueField(e, FIELD_SCROLL_X, dx);
 	CGEventSetDoubleValueField(e, FIELD_SCROLL_Y, dy);
-	post(e, at, flags);
+	return e;
 }

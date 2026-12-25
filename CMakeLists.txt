@@ -44,6 +44,8 @@ add_executable(macrdp
   transport/fec.c
   server/remoteapps.m
   server/windowstream.m
+  server/direct.m
+  server/slider.m
   server/appaudio.m
   server/agent.m
   server/latencyclock.m

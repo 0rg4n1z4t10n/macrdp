@@ -60,19 +60,59 @@ cover it on the remote Mac, and it is where you put it on yours.
 - **Files are the remote Mac's.** Open and save panels show its folders.
   Dragging files, or anything else, between a remote window and a local one
   doesn't work, nor does copying files.
-- **A short sound after a long silence** can get lost. The next one plays.
 - **While you resize a window,** its contents follow its edge a few frames
   behind.
 - **The keyboard layout is the remote Mac's.** Use the same one on both.
 - **Windows of other programs aren't shown:** macOS's permission questions,
   notifications, Spotlight, and an app's icons at the right of the menu bar.
   Connect to the whole screen for those.
-- **The remote Mac is really being used:** its pointer moves, it plays the
-  sound too, and macOS shows its screen recording mark in its menu bar. It has
-  to be on, signed in and unlocked.
+- **The remote Mac has to be on,** signed in and unlocked. It plays the
+  app's sound too, and shows macOS's screen recording mark in its menu bar.
+- **Some apps need the remote Mac's pointer,** and so does dragging something
+  from one place to another: see below.
 - **A window is no larger than the remote Mac's screen.** The app's own
   screen, above, makes that your screen's size.
 - **Mac only.** macrdp Viewer for iPhone and iPad shows the whole screen.
+
+## The remote Mac's pointer is left alone
+
+What you click and type here goes straight to the app, past the remote Mac's
+pointer. That pointer stays where it is, the app in use there stays in front,
+and what is typed there still goes to it. Somebody can work at that Mac, or
+use another remote app of it, at the same time.
+
+macrdp uses that Mac's own pointer, and brings the app to the front there, in
+four cases. After the first two, the pointer and the app that was in front go
+back at once.
+
+- **Drag and drop,** such as a file into a folder, on macOS 15 and 26: macOS
+  runs it by its own pointer. On macOS 27 it needs none.
+- **Look Up,** by a tap of three fingers: macOS looks up the word at its own
+  pointer.
+- **Apps that follow the pointer itself:** those made with Tk or GTK 3, and
+  LibreOffice. macrdp knows them by what they load. Games may be among them,
+  and other apps that nobody has tried.
+- **System Settings:** its panes are drawn by other programs. On macOS 26 one that
+  has just come can lose the first clicks: past the pointer 3 of 4 in the
+  tests, and with the pointer 2 of 4.
+
+While a menu or an open or save panel is open, macOS sends what is typed at
+the remote Mac to it, as it always does.
+
+In an app that was open there before macrdp started, buttons may not light up
+under your pointer and tooltips may not come, though clicks work. Quit the app
+and open it again, or have macrdp start when you sign in. On macOS 27 tooltips
+often don't come in any app; in the tests they were rare with that Mac's own
+pointer too.
+
+If an app takes no notice of your clicks, open its Dock icon's menu here and
+choose **Use That Mac's Own Pointer**. It is remembered for that app, and turned
+off there it leaves the pointer alone in System Settings too. For all
+apps, choose **With This Mac's Pointer** under **Mouse and Keyboard for Apps Opened
+from macrdp Viewer**, in macrdp's menu on the remote Mac.
+
+macOS offers no public way to do this, so macrdp uses private ones, which a
+new version of macOS can change.
 
 ## How fast it is
 
@@ -119,9 +159,17 @@ Connection.
 opens a test app through macrdp as macrdp Viewer does and checks what the app
 saw: clicks, drags, scrolling and typing, on covered windows too; resizing;
 context menus, pop-up buttons, popovers, sheets and tooltips; the menu bar;
-several windows; the clipboard; and how long pictures take. The Remote apps
-workflow also works TextEdit, Safari, Finder, System Settings and Notes, looks
-at macrdp Viewer's own windows, and does it all again on a screen of the app's
-own. `viewerhost` there is macrdp's side alone, without RDP or FreeRDP, for
-another program that needs to show a Mac's apps; the messages are in
+several windows; the clipboard; hovering, sliders, drag and drop; and how long
+pictures take. After each part it checks that the pointer, the app in front and
+the order of the windows there are as they were. The Remote apps workflow also
+works TextEdit, Safari, Finder, System Settings and Notes, looks at macrdp
+Viewer's own windows, and does it all again on a screen of the app's own and
+with that Mac's pointer in use.
+
+`tools/background` measures what an app does with each kind of event sent
+straight to it, in AppKit, SwiftUI, Safari, Chrome and System Settings. A new
+macOS is best tried there first.
+
+`viewerhost`, which the first builds, is macrdp's side alone, without RDP or
+FreeRDP, for another program that needs to show a Mac's apps; the messages are in
 [viewer-protocol.md](viewer-protocol.md).

@@ -19,6 +19,7 @@ typedef struct
 	int bitrateKbps; // for each window; 0 picks one from its size
 	BOOL sound;      // send what the app plays
 	BOOL ownDisplay; // apps get a virtual display of the viewer's screen size
+	BOOL direct;     // events go past this Mac's pointer, straight to the app
 } mrdp_remoteapps_options;
 
 @interface MRDPRemoteApps : NSObject

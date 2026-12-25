@@ -1,0 +1,31 @@
+<!doctype html><meta charset=utf-8><title>probe</title>
+<style>body{margin:0;font:16px/24px monospace;height:3000px}#pad{position:absolute;left:20px;top:20px;width:200px;height:100px;background:#cde}
+#text{position:absolute;left:20px;top:140px;width:400px}#in{position:absolute;left:240px;top:20px;width:160px;height:30px}
+#scroll{position:absolute;left:20px;top:240px;width:200px;height:100px;overflow:auto;background:#eee}
+#drag{position:absolute;left:240px;top:240px;width:60px;height:60px;background:orange}#drop{position:absolute;left:340px;top:240px;width:60px;height:60px;background:green}
+#sel{position:absolute;left:240px;top:70px}#link{position:absolute;left:340px;top:70px}#link:hover{background:yellow}</style>
+<div id=pad>pad</div><div id=text>alpha beta gamma delta epsilon zeta<br>eta theta iota kappa lambda</div><input id=in>
+<div id=scroll><div style="height:2000px">inner</div></div><div id=drag draggable=true></div><div id=drop></div>
+<select id=sel><option>one<option>two<option>three</select><a id=link href="#x">link</a>
+<script>
+const q=[];let busy=false;
+function say(s){q.push(s);flush()}
+async function flush(){if(busy||!q.length)return;busy=true;const b=q.splice(0).join("\n");try{await fetch("/log",{method:"POST",body:b})}catch(e){}busy=false;flush()}
+const name=e=>e.target&&e.target.id||e.target&&e.target.nodeName||"?";
+for(const t of ["mousedown","mouseup","click","dblclick","auxclick","contextmenu","dragstart","drop","dragend","pointercancel"])
+ document.addEventListener(t,e=>{say(`${t} ${name(e)} ${e.clientX},${e.clientY} button ${e.button} buttons ${e.buttons} detail ${e.detail} trusted ${e.isTrusted}`);if(t=="contextmenu"||t=="drop")e.preventDefault()},true);
+document.addEventListener("mousemove",e=>say(`move ${name(e)} ${e.clientX},${e.clientY} buttons ${e.buttons}`),true);
+document.getElementById("drop").addEventListener("dragover",e=>{e.preventDefault();say("dragover drop")});
+document.getElementById("pad").addEventListener("mouseenter",e=>say("enter pad"));
+document.getElementById("pad").addEventListener("click",e=>say(`activation ${navigator.userActivation?navigator.userActivation.isActive:"?"}`));
+document.addEventListener("wheel",e=>say(`wheel ${name(e)} ${e.deltaY.toFixed(1)}`),{capture:true,passive:true});
+document.addEventListener("scroll",e=>say(`scrolled ${name(e)} ${e.target.scrollTop??scrollY}`),true);
+document.addEventListener("selectionchange",()=>{const s=String(getSelection());if(s)say(`selected ${JSON.stringify(s)}`)});
+document.addEventListener("keydown",e=>say(`keydown ${e.key} meta ${e.metaKey}`),true);
+document.getElementById("in").addEventListener("input",e=>say(`input ${e.target.value}`));
+document.getElementById("sel").addEventListener("change",e=>say(`changed ${e.target.value}`));
+addEventListener("focus",()=>say("page focus"));addEventListener("blur",()=>say("page blur"));
+setTimeout(()=>{const o={ready:1,focus:document.hasFocus(),inner:[innerWidth,innerHeight],outer:[outerWidth,outerHeight],at:[screenX,screenY]};
+for(const i of ["pad","text","in","scroll","drag","drop","sel","link"]){const r=document.getElementById(i).getBoundingClientRect();o[i]=[r.x,r.y,r.width,r.height]}
+fetch("/layout",{method:"POST",body:JSON.stringify(o)})},1500);
+</script>

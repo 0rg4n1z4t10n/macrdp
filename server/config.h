@@ -38,6 +38,7 @@ typedef struct
 	int maxUnsent;      // frames being encoded or waiting for the connection
 	int transport;      // mrdp_transport
 	int appsDisplay;    // remote apps' windows go on a virtual display of their own
+	int appsPointer;    // remote apps are worked with this Mac's own pointer
 	int viewerUDP;      // macrdp Viewer gets its pictures by UDP where that works
 } mrdp_config;
 

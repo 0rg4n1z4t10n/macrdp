@@ -90,6 +90,11 @@ const mrdp_setting mrdp_settings[] = {
 	  "has the size and sharpness of the viewer's; it is added beside the Mac's while connected.",
 	  offsetof(mrdp_config, appsDisplay), 0,
 	  CHOICES({ 1, "own", "A Screen of Their Own" }, { 0, "mac", "The Mac's Screen" }) },
+	{ "apps-input", "Mouse and Keyboard for Apps Opened from macrdp Viewer",
+	  "Straight to the App leaves this Mac's pointer, its front app and the order of its windows "
+	  "alone. With This Mac's Pointer is for apps that ignore that.",
+	  offsetof(mrdp_config, appsPointer), 0,
+	  CHOICES({ 0, "app", "Straight to the App" }, { 1, "pointer", "With This Mac's Pointer" }) },
 	{ "viewer-transport", "macrdp Viewer's Network",
 	  "By UDP, a lost packet no longer holds up everything behind it. Where UDP does not get "
 	  "through, macrdp Viewer uses TCP by itself.",

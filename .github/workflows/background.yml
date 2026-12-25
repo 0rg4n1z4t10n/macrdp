@@ -1,0 +1,33 @@
+name: Input to one app
+
+# What events sent to one app do to it, and to the app in front of it.
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Runners, as a JSON list
+        default: '["macos-15", "macos-26", "xcode-27"]'
+      modes:
+        description: Parts of the probe
+        default: raising panels switching held ways states hover menus parts keys latency
+  push:
+    branches: [claude/project-thread-svq31p]
+    paths:
+      - tools/background/**
+      - .github/workflows/background.yml
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os || '["macos-15-intel"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe
+        env:
+          MODES: ${{ inputs.modes || 'firsts' }}
+          NO_PAGES: ${{ github.event_name == 'push' && '1' || '' }}
+        run: tools/background/probe.sh out/background

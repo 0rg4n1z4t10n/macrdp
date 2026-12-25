@@ -8,6 +8,8 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 
+@class NSCursor;
+
 // A pointer image: BGRA with straight (not premultiplied) alpha, top row
 // first, width * 4 bytes per row.
 @interface MRDPCursorShape : NSObject
@@ -30,6 +32,9 @@
                              onChange:(void (^)(void))onChange;
 
 - (void)setDisplayBounds:(CGRect)bounds desktopWidth:(uint32_t)width desktopHeight:(uint32_t)height;
+
+// Shown in place of the system's pointer while it isn't nil.
+@property(atomic) NSCursor* instead;
 
 // Stops watching. Safe to call more than once.
 - (void)stop; // waits for the main queue

@@ -37,11 +37,8 @@ typedef struct
 
 // What a trackpad sends beside a scroll that has phases: apps follow a swipe
 // between pages by it. The phase is as in mrdp_gesture.
-void mrdp_gesture_post_scroll(CGEventSourceRef source, double dx, double dy, uint8_t phase, CGPoint at, CGEventFlags flags);
+CGEventRef mrdp_gesture_scroll_event(CGEventSourceRef source, double dx, double dy, uint8_t phase);
 
-void mrdp_gesture_post(CGEventSourceRef source, const mrdp_gesture* g, CGPoint at, CGEventFlags flags);
-
-// The parts, for tools/gestures.
 CGEventRef mrdp_gesture_event(CGEventSourceRef source, const mrdp_gesture* g, int how);
 // The empty gesture event that goes with each Dock swipe.
 CGEventRef mrdp_gesture_companion(CGEventSourceRef source);

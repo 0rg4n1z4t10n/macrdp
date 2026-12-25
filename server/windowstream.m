@@ -131,6 +131,7 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	SCStream* _keeper;
 	CGDirectDisplayID _keeperDisplay;
 	BOOL _keep;
+	int _covering;
 	BOOL _starting;
 	int _startsLeft;
 	size_t _streamWidth, _streamHeight;
@@ -432,9 +433,10 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 			on = d;
 	if (!found || !on)
 		return [self keepLater:@"not listed"];
+	SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:on includingWindows:@[ found ]];
+	[self wakeSoon:filter];
 	if (_keeper && _keeperDisplay == on.displayID)
 		return;
-	SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:on includingWindows:@[ found ]];
 	_keeperDisplay = on.displayID;
 	if (_keeper)
 	{
@@ -443,6 +445,16 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 		           }];
 		return;
 	}
+	SCStream* keeper = [self keeperWith:filter];
+	_keeper = keeper;
+	[keeper startCaptureWithCompletionHandler:^(NSError* e) {
+		if (e)
+			[self stream:keeper didStopWithError:e];
+	}];
+}
+
+- (SCStream*)keeperWith:(SCContentFilter*)filter
+{
 	SCStreamConfiguration* c = [SCStreamConfiguration new];
 	c.width = 2;
 	c.height = 2;
@@ -451,11 +463,26 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	SCStream* keeper = [[SCStream alloc] initWithFilter:filter configuration:c delegate:self];
 	[keeper addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:_queue error:NULL];
 	mrdp_stream_without_badge(keeper);
-	_keeper = keeper;
-	[keeper startCaptureWithCompletionHandler:^(NSError* e) {
-		if (e)
-			[self stream:keeper didStopWithError:e];
-	}];
+	return keeper;
+}
+
+// Queue. On a busy Mac, a few in 100 covered windows stay stopped although
+// their keeper runs. Another one that starts beside it wakes them, and can go
+// then.
+- (void)wakeSoon:(SCContentFilter*)filter
+{
+	const int covering = ++_covering;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 600 * NSEC_PER_MSEC), _queue, ^{
+		if (!self->_keep || self->_covering != covering || atomic_load(&self->_stopped))
+			return;
+		SCStream* other = [self keeperWith:filter];
+		[other startCaptureWithCompletionHandler:^(NSError* e) {
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), self->_queue, ^{
+				[other stopCaptureWithCompletionHandler:^(NSError* x){
+				                                }];
+			});
+		}];
+	});
 }
 
 // Queue.

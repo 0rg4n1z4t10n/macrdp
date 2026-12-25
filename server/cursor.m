@@ -66,11 +66,10 @@ static double accessibility_scale(void)
 }
 
 // Main queue only.
-static MRDPCursorShape* read_shape(double scale, uint32_t maxSize)
+static MRDPCursorShape* read_shape(NSCursor* cursor, double scale, uint32_t maxSize)
 {
 	@autoreleasepool
 	{
-		NSCursor* cursor = [NSCursor currentSystemCursor];
 		NSImage* image = cursor.image;
 		if (!image || maxSize == 0)
 			return nil;
@@ -231,7 +230,7 @@ static MRDPCursorShape* read_shape(double scale, uint32_t maxSize)
 
 	BOOL changed = NO;
 
-	MRDPCursorShape* shape = read_shape(scale, _maxSize);
+	MRDPCursorShape* shape = read_shape(self.instead ?: [NSCursor currentSystemCursor], scale, _maxSize);
 	if (shape)
 	{
 		os_unfair_lock_lock(&_lock);

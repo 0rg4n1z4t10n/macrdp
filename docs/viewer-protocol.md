@@ -153,9 +153,10 @@ the window into one on its screen.
 | 38 | window button | u32 window, u8 button, u8 down, f32 x, f32 y |
 | 39 | window scroll | u32 window, f32 x, f32 y, then as scroll |
 | 40 | window keyframe | u32 window |
-| 41 | app action | u8 (1 activate, 2 hide, 3 show, 4 quit, 5 step back: another app is in use on the viewer's side, so this one's windows are to look inactive) |
+| 41 | app action | u8 (1 activate, 2 hide, 3 show, 4 quit, 5 step back: another app is in use on the viewer's side, so this one's windows are to look inactive; 6 use that Mac's own pointer and front app for this app, 7 leave them alone, which is how it starts but for System Settings) |
 | 42 | clipboard | what was copied on the viewer's side |
 | 43 | window gesture | u32 window, f32 x, f32 y, then as gesture. Not the Dock's (16 and up). From version 4. |
+| 44 | window leave | u32 window: the pointer went out of it |
 
 ### macrdp to viewer
 

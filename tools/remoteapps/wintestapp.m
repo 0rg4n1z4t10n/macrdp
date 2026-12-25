@@ -102,6 +102,10 @@ static void say(const char* fmt, ...)
 {
 	[self report:e as:"drag"];
 }
+- (void)mouseExited:(NSEvent*)e
+{
+	say("exited w%d pad", _number);
+}
 - (void)mouseMoved:(NSEvent*)e
 {
 	[self report:e as:"move"];
@@ -152,6 +156,67 @@ static void say(const char* fmt, ...)
 	say("picked w%d '%s'", _number, item.title.UTF8String);
 }
 @end
+
+@interface Card : NSView <NSDraggingSource>
+@property(nonatomic) int number;
+@property(nonatomic) BOOL takes;
+@end
+
+@implementation Card
+- (void)drawRect:(NSRect)r
+{
+	[(_takes ? NSColor.systemGrayColor : NSColor.systemOrangeColor) setFill];
+	NSRectFill(self.bounds);
+}
+- (BOOL)acceptsFirstMouse:(NSEvent*)event
+{
+	return YES;
+}
+- (void)mouseDown:(NSEvent*)e
+{
+}
+- (void)mouseDragged:(NSEvent*)e
+{
+	if (_takes)
+		return;
+	NSDraggingItem* item = [[NSDraggingItem alloc] initWithPasteboardWriter:@"a card"];
+	[item setDraggingFrame:self.bounds contents:[NSImage imageNamed:NSImageNameApplicationIcon]];
+	say("dragging w%d", _number);
+	[self beginDraggingSessionWithItems:@[ item ] event:e source:self];
+}
+- (NSDragOperation)draggingSession:(NSDraggingSession*)s sourceOperationMaskForDraggingContext:(NSDraggingContext)c
+{
+	return NSDragOperationCopy;
+}
+- (void)draggingSession:(NSDraggingSession*)s endedAtPoint:(NSPoint)p operation:(NSDragOperation)o
+{
+	say("dragged w%d %lu", _number, (unsigned long)o);
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)i
+{
+	return NSDragOperationCopy;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)i
+{
+	say("dropped w%d '%s'", _number, [i.draggingPasteboard stringForType:NSPasteboardTypeString].UTF8String ?: "");
+	return YES;
+}
+@end
+
+// Tells when AppKit takes the pointer to be over it in the active app, as tooltips need.
+@interface Over : NSObject
+@end
+@implementation Over
+- (void)mouseEntered:(NSEvent*)e
+{
+	say("over Press");
+}
+- (void)mouseExited:(NSEvent*)e
+{
+	say("off Press");
+}
+@end
+static Over* g_over;
 
 @interface TestWindow : NSWindow <NSWindowDelegate, NSTextFieldDelegate>
 @property(nonatomic) int number;
@@ -217,7 +282,13 @@ static void write_layout(void);
 	[c addSubview:_field];
 	_named[@"field"] = _field;
 
-	[self button:@"Press" action:@selector(pressed:) at:NSMakeRect(20, top - 220, 90, 28)].toolTip = @"A tooltip on a button";
+	NSButton* press = [self button:@"Press" action:@selector(pressed:) at:NSMakeRect(20, top - 220, 90, 28)];
+	press.toolTip = @"A tooltip on a button";
+	g_over = g_over ?: [Over new];
+	[press addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+	                                                    options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInActiveApp | NSTrackingInVisibleRect
+	                                                      owner:g_over
+	                                                   userInfo:nil]];
 	[self button:@"Sheet" action:@selector(showSheet:) at:NSMakeRect(120, top - 220, 90, 28)];
 	[self button:@"Popover" action:@selector(showPopover:) at:NSMakeRect(220, top - 220, 90, 28)];
 	[self button:@"Open Panel" action:@selector(showOpen:) at:NSMakeRect(320, top - 220, 110, 28)];
@@ -228,12 +299,32 @@ static void write_layout(void);
 	pop.action = @selector(popped:);
 	[c addSubview:pop];
 	_named[@"popup"] = pop;
+	NSSlider* slider = [NSSlider sliderWithValue:0 minValue:0 maxValue:100 target:self action:@selector(slid:)];
+	slider.frame = NSMakeRect(200, top - 256, 100, 24);
+	slider.autoresizingMask = NSViewMinYMargin;
+	[c addSubview:slider];
+	_named[@"slider"] = slider;
+	for (int i = 0; i < 2; i++)
+	{
+		Card* card = [[Card alloc] initWithFrame:NSMakeRect(320 + 60 * i, top - 256, 40, 24)];
+		card.number = number;
+		card.takes = i == 1;
+		card.autoresizingMask = NSViewMinYMargin;
+		if (card.takes)
+			[card registerForDraggedTypes:@[ NSPasteboardTypeString ]];
+		[c addSubview:card];
+		_named[i ? @"drop" : @"card"] = card;
+	}
 	return self;
 }
 
 - (void)popped:(NSPopUpButton*)b
 {
 	say("popup w%d '%s'", _number, b.titleOfSelectedItem.UTF8String);
+}
+- (void)slid:(NSSlider*)s
+{
+	say("slider w%d %.0f", _number, s.doubleValue);
 }
 - (void)pressed:(id)sender
 {
@@ -372,7 +463,7 @@ static void write_layout(void)
 	[j writeToFile:g_layoutPath atomically:YES];
 }
 
-@interface Delegate : NSObject <NSApplicationDelegate>
+@interface Delegate : NSObject <NSApplicationDelegate, NSSoundDelegate>
 @property(nonatomic) int count;
 @end
 
@@ -466,6 +557,11 @@ static void write_layout(void)
 	}];
 }
 
+- (void)sound:(NSSound*)sound didFinishPlaying:(BOOL)ok
+{
+	say("sound finished %d", ok);
+}
+
 // A command: a word and a window's number, then its arguments.
 - (void)command:(NSString*)line
 {
@@ -519,8 +615,20 @@ static void write_layout(void)
 		g_shm->windows[n - 1].frozen = (uint32_t)x + 1;
 	else if ([c isEqualToString:@"thaw"])
 		g_shm->windows[n - 1].frozen = 0;
+	else if ([c isEqualToString:@"state"])
+		say("state: active %d, key '%s', main '%s'", NSApp.active, NSApp.keyWindow.title.UTF8String ?: "", NSApp.mainWindow.title.UTF8String ?: "");
 	else if ([c isEqualToString:@"sound"])
-		[[NSSound soundNamed:@"Glass"] play];
+	{
+		static NSSound* sound;
+		if (!sound)
+		{
+			sound = [NSSound soundNamed:@"Glass"];
+			sound.delegate = self;
+		}
+		say("sound told");
+		const BOOL ok = [sound play];
+		say("sound started %d", ok);
+	}
 	else if ([c isEqualToString:@"quit"])
 		[NSApp terminate:nil];
 }

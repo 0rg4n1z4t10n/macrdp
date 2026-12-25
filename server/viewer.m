@@ -15,6 +15,7 @@
 
 #import "viewer.h"
 
+#import <AppKit/AppKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <Foundation/Foundation.h>
 
@@ -39,6 +40,7 @@
 #import "auth.h"
 #import "capture.h"
 #import "cursor.h"
+#import "direct.h"
 #import "encoder.h"
 #include "input.h"
 #include "log.h"
@@ -928,7 +930,8 @@ static SSL_CTX* g_ctx;
 	{
 		const mrdp_remoteapps_options options = {
 			.codec = _codec, .fps = _fps, .inflight = _maxInflight, .bitrateKbps = _bitrateKbps,
-			.sound = !_config.noAudio, .ownDisplay = _config.appsDisplay
+			.sound = !_config.noAudio, .ownDisplay = _config.appsDisplay,
+			.direct = !_config.appsPointer
 		};
 		__weak MRDPViewerSession* weak = self;
 		_apps = [[MRDPRemoteApps alloc] initWithOptions:options
@@ -1113,8 +1116,23 @@ static void registered(DNSServiceRef ref, DNSServiceFlags flags, DNSServiceError
 		MRDP_INFO("viewer: announced on Bonjour as '%s'", name);
 }
 
+// Remote apps' hovering needs to know about when each app started.
+static void watch_starts(void)
+{
+	mrdp_direct_sample();
+	for (NSString* name in @[ NSWorkspaceWillLaunchApplicationNotification, NSWorkspaceDidLaunchApplicationNotification ])
+		[NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:name
+		                                                            object:nil
+		                                                             queue:nil
+		                                                        usingBlock:^(NSNotification* n) {
+			                                                        mrdp_direct_sample();
+		                                                        }];
+}
+
 bool mrdp_viewer_listen(const mrdp_config* config, const char* address, long port)
 {
+	if (!config->appsPointer)
+		watch_starts();
 	if (port <= 0)
 		return true;
 	SSL_CTX* ctx = SSL_CTX_new(TLS_server_method());

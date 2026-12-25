@@ -6,15 +6,18 @@
 #import <ApplicationServices/ApplicationServices.h>
 
 #include <dlfcn.h>
+#include <libproc.h>
 #include <math.h>
 #include <os/lock.h>
 #include <stdatomic.h>
 
 #import "appaudio.h"
 #import "cursor.h"
+#import "direct.h"
 #include "encoder.h"
 #include "input.h"
 #include "log.h"
+#import "slider.h"
 #import "vdisplay.h"
 #import "windowstream.h"
 
@@ -36,6 +39,7 @@ enum
 	MSG_APP_ACTION = 41,
 	MSG_CLIPBOARD = 42,
 	MSG_WINDOW_GESTURE = 43,
+	MSG_WINDOW_LEAVE = 44,
 	// macrdp -> viewer
 	MSG_CURSOR_SHAPE = 68,
 	MSG_APP = 96,
@@ -85,7 +89,12 @@ enum
 
 #define CLIPBOARD_MAX (12u << 20)
 #define TITLE_ZONE 90.0
+#define TOOLBAR_HEIGHT 52.0
+#define TOOLTIP_LAYER 103
+#define SIDEBAR_WIDTH 220.0
 #define DOUBLE_CLICK_NS 500000000ull
+#define MOST_REGIONS 8000
+#define FEW_REGIONS 400
 
 // ---- Accessibility ----
 
@@ -157,6 +166,15 @@ static CGDirectDisplayID display_at(CGPoint p)
 	CGDirectDisplayID d = 0;
 	uint32_t n = 0;
 	return CGGetDisplaysWithPoint(p, 1, &d, &n) == kCGErrorSuccess && n ? d : CGMainDisplayID();
+}
+
+static CGPoint own_pointer(void)
+{
+	CGEventRef now = CGEventCreate(NULL);
+	const CGPoint at = now ? CGEventGetLocation(now) : CGPointZero;
+	if (now)
+		CFRelease(now);
+	return at;
 }
 
 // Pixels a point.
@@ -240,6 +258,8 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 @property(nonatomic) double scale;
 @property(nonatomic) CGPoint corner; // the top left of the display it is on
 @property(nonatomic) int layer;
+@property(nonatomic) CGVector shift; // from where macOS put it
+@property(nonatomic) CGPoint at;     // of a tooltip: where the pointer was
 @property(nonatomic) int kind;
 @property(nonatomic) int flags;
 @property(nonatomic) NSString* title;
@@ -256,6 +276,59 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 @end
 
 // ---- A session ----
+
+static BOOL front_process(pid_t* out)
+{
+	typedef OSStatus (*front_fn)(ProcessSerialNumber*);
+	typedef OSStatus (*pid_fn)(const ProcessSerialNumber*, pid_t*);
+	static front_fn front;
+	static pid_fn pidOf;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		front = dlsym(RTLD_DEFAULT, "GetFrontProcess");
+		pidOf = dlsym(RTLD_DEFAULT, "GetProcessPID");
+	});
+	ProcessSerialNumber psn = { 0 };
+	return front && pidOf && front(&psn) == noErr && pidOf(&psn, out) == noErr;
+}
+
+static NSInteger drag_count(void)
+{
+	return [NSPasteboard pasteboardWithName:NSPasteboardNameDrag].changeCount;
+}
+
+static BOOL on_macos_27(void)
+{
+	return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){ 27, 0, 0 }];
+}
+
+static BOOL dragging_window(void)
+{
+	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+	for (NSDictionary* w in list)
+		if ([w[(__bridge NSString*)kCGWindowLayer] intValue] == kCGDraggingWindowLevel)
+			return YES;
+	return NO;
+}
+
+static uint32_t top_window(pid_t pid)
+{
+	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(
+	    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+	for (NSDictionary* w in list)
+		if ([w[(__bridge NSString*)kCGWindowOwnerPID] intValue] == pid && [w[(__bridge NSString*)kCGWindowLayer] intValue] == 0)
+			return [w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue];
+	return 0;
+}
+
+// Where the events for a window go.
+typedef struct
+{
+	uint32_t host;
+	pid_t pid;
+	uint32_t window;
+	CGRect frame;
+} aim;
 
 @implementation MRDPRemoteApps
 {
@@ -288,9 +361,11 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	os_unfair_lock _frameLock;
 	NSMutableDictionary<NSNumber*, NSValue*>* _frames;
 	NSMutableDictionary<NSNumber*, id>* _elements;
-	NSMutableSet<NSNumber*>* _attached;
+	NSMutableDictionary<NSNumber*, NSNumber*>* _attached; // to which window
+	NSMutableSet<NSNumber*>* _menus;
 	NSMutableDictionary<NSNumber*, MRDPWindowStream*>* _streams;
-	uint32_t _key; // the app's key window
+	uint32_t _key;     // the app's key window, or the last one
+	uint32_t _focused; // the one it says has the keys now, or 0
 
 	dispatch_queue_t _inputQueue; // events, in order
 	mrdp_input* _input;
@@ -306,10 +381,58 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	uint32_t _stuck;
 	uint64_t _stuckNs;
 
+	// Events go straight to the app's windows; this Mac's pointer, its front
+	// app and the order of its windows are left alone (direct.h).
+	BOOL _direct;
+	BOOL _canDirect;
+	uint8_t _wayChosen;  // by the user, for this app: 6 with the pointer, 7 without, 0 not said
+	BOOL _pointerNeeded; // by the app's toolkit
+	BOOL _looked;        // for that, queue
+	BOOL _told;         // the app was told that it is active
+	BOOL _steppedBack;  // and then that it no longer is
+	uint32_t _toldKey;  // and that this window is key
+	uint64_t _toldNs;
+	atomic_bool _active; // it says that it is
+	id _lit;             // the menu item that the pointer is over
+	aim _aim;            // where events go now
+	aim _inside;         // what was told that the pointer is in it
+	BOOL _hasPanes;      // other processes draw parts of its windows
+	aim _typing;         // the one last clicked, which takes what is typed
+	BOOL _command;       // that key is held
+	aim _panes[8];
+	int _paneCount;
+	CGRect _panesOf;
+	CGRect _sidebarOf;
+	double _sidebar;
+	uint64_t _panesNs;
+	NSMutableDictionary<NSNumber*, NSValue*>* _entered; // and where this Mac's own pointer was then
+	NSInteger _dragCount; // of the drag pasteboard, at the press
+	BOOL _borrowed;       // this Mac's pointer is in use, for a drag and drop or Look Up
+	uint64_t _errand;
+	atomic_bool _ordering; // the order of this Mac's windows is looked after
+	atomic_ullong _orderUntil;
+	CGPoint _home;        // where it was
+	pid_t _homeFront;     // what was in front
+	uint32_t _homeWindow;
+	CGPoint _press;
+	uint64_t _pressNs;
+	int _pressButton;
+	BOOL _pressInMenu;
+	NSMutableDictionary<NSNumber*, NSNumber*>* _panels; // see drawn_in
+	NSMutableDictionary<NSNumber*, NSNumber*>* _panelChecks;
+	uint32_t _panelLooked;
+	uint64_t _panelNs;
+	MRDPSlider* _slider; // that the press took hold of
+
 	dispatch_queue_t _sizeQueue; // apps can take long to resize
 	NSMutableDictionary<NSNumber*, NSValue*>* _wanted;
 
 	MRDPCursor* _cursor;
+	dispatch_queue_t _shapeQueue;
+	dispatch_queue_t _orderQueue;
+	CGPoint _shapeAt;      // under _frameLock
+	NSMutableDictionary<NSNumber*, NSValue*>* _pastTips; // tooltips that stay though the pointer left: where it was, and their sizes
+	BOOL _shapeWaiting;    // under _frameLock
 	uint64_t _shapeSerial;
 
 	dispatch_source_t _clipboardTimer; // main queue
@@ -330,16 +453,24 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 	_inputQueue = dispatch_queue_create("macrdp.apps.input", dispatch_queue_attr_make_with_qos_class(
 	                                                             DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
 	_sizeQueue = dispatch_queue_create("macrdp.apps.size", DISPATCH_QUEUE_SERIAL);
+	_shapeQueue = dispatch_queue_create("macrdp.apps.shape", DISPATCH_QUEUE_SERIAL);
+	_orderQueue = dispatch_queue_create("macrdp.apps.order", DISPATCH_QUEUE_SERIAL);
 	_windows = [NSMutableDictionary dictionary];
 	_frames = [NSMutableDictionary dictionary];
 	_elements = [NSMutableDictionary dictionary];
-	_attached = [NSMutableSet set];
+	_attached = [NSMutableDictionary dictionary];
+	_menus = [NSMutableSet set];
+	_entered = [NSMutableDictionary dictionary];
+	_pastTips = [NSMutableDictionary dictionary];
+	_panels = [NSMutableDictionary dictionary];
+	_panelChecks = [NSMutableDictionary dictionary];
 	_streams = [NSMutableDictionary dictionary];
 	_wanted = [NSMutableDictionary dictionary];
 	_frameLock = OS_UNFAIR_LOCK_INIT;
 	_viewerScale = 2;
 	const CGRect all = desktop();
 	_input = mrdp_input_new(all, (uint32_t)all.size.width, (uint32_t)all.size.height);
+	_canDirect = _direct = options.direct && mrdp_direct_available();
 	return self;
 }
 
@@ -355,7 +486,11 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 {
 	if (type == MSG_KEY || type == MSG_WINDOW_FOCUS || type == MSG_WINDOW_SIZE || type == MSG_WINDOW_ACTION ||
 	    type == MSG_WINDOW_BUTTON)
+	{
 		[self stir];
+		if (_direct)
+			[self keepOrder];
+	}
 	switch (type)
 	{
 		case MSG_APP_OPEN:
@@ -373,7 +508,10 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 			const uint32_t n = get32(r);
 			dispatch_async(_inputQueue, ^{
 				[self keep];
-				[self focus:n];
+				if (self->_direct)
+					[self wake:n];
+				else
+					[self focus:n];
 			});
 			return YES;
 		}
@@ -416,6 +554,16 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 				});
 			return YES;
 		}
+		case MSG_WINDOW_LEAVE:
+		{
+			const uint32_t n = get32(r);
+			if (!r->bad)
+				dispatch_async(_inputQueue, ^{
+					if (self->_inside.host == n)
+						[self leave];
+				});
+			return YES;
+		}
 		case MSG_WINDOW_BUTTON:
 		{
 			const uint32_t n = get32(r);
@@ -437,7 +585,10 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 					CGPoint p;
 					if ([self point:&p in:n x:x y:y])
 					{
-						[self uncover:n at:p];
+						if (!self->_direct)
+							[self uncover:n at:p];
+						else if (!self->_borrowed)
+							[self enter:n at:p];
 						mrdp_input_move_to(self->_input, p.x, p.y);
 						mrdp_input_scroll_pixels_there(self->_input, dx, dy, phase, momentum);
 						[self giveBackSoon];
@@ -460,6 +611,25 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 						mrdp_input_gesture(self->_input, &g);
 						return;
 					}
+					if (self->_direct && !self->_borrowed)
+					{
+						// Look Up takes the word at this Mac's own pointer.
+						const BOOL word = g.kind == MRDP_GESTURE_LOOK_UP;
+						if (word)
+						{
+							[self releaseButtons];
+							[self borrow:n at:p];
+						}
+						else if (![self attached:n])
+							[self wake:n];
+						if (!word)
+							[self enter:n at:p];
+						mrdp_input_move_to(self->_input, p.x, p.y);
+						mrdp_input_gesture(self->_input, &g);
+						if (word)
+							[self returnPointerAfter:600];
+						return;
+					}
 					// macOS gives gestures to the app in front, wherever the pointer is.
 					pid_t front = 0;
 					if (g.kind == MRDP_GESTURE_LOOK_UP || !front_process(&front) || front != self->_pid)
@@ -479,6 +649,9 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 				dispatch_async(_inputQueue, ^{
 					if (down)
 						[self hold];
+					if (key == 0x36 || key == 0x37)
+						self->_command = down != 0;
+					[self aimAt:[self keyWindow]];
 					mrdp_input_mac_key(self->_input, key, down != 0);
 				});
 			return YES;
@@ -492,6 +665,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 			if (n)
 				dispatch_async(_inputQueue, ^{
 					[self hold];
+					[self aimAt:[self keyWindow]];
 					unichar* u = malloc(n * sizeof(unichar));
 					[s getCharacters:u range:NSMakeRange(0, n)];
 					mrdp_input_text(self->_input, u, n);
@@ -502,9 +676,8 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 		case MSG_RELEASE_ALL:
 		{
 			dispatch_async(_inputQueue, ^{
-				mrdp_input_release_all(self->_input);
-				self->_buttonDown = NO;
-				self->_swallow = NO;
+				[self releaseAll];
+				[self returnPointer];
 			});
 			return YES;
 		}
@@ -518,10 +691,18 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 				});
 				return YES;
 			}
+			if (action == 6 || action == 7)
+			{
+				dispatch_async(_inputQueue, ^{
+					self->_wayChosen = action;
+					[self chooseWay];
+				});
+				return YES;
+			}
 			dispatch_async(_queue, ^{
 				NSRunningApplication* app = self->_running;
 				dispatch_async(dispatch_get_main_queue(), ^{
-					if (action == 1)
+					if (action == 1 && !self->_direct)
 						[app activateWithOptions:0];
 					else if (action == 2)
 						[app hide];
@@ -579,7 +760,11 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 				return;
 			}
 			NSWorkspaceOpenConfiguration* c = [NSWorkspaceOpenConfiguration configuration];
-			c.activates = YES;
+			c.activates = !self->_direct;
+			if (self->_direct)
+			{
+				mrdp_direct_sample();
+			}
 			c.addsToRecentItems = NO;
 			[ws openApplicationAtURL:url
 			           configuration:c
@@ -619,6 +804,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 		return;
 	_running = app;
 	_pid = app.processIdentifier;
+	_looked = NO;
 	AXUIElementRef ax = AXUIElementCreateApplication(_pid);
 	AXUIElementSetMessagingTimeout(ax, 0.5f);
 	_app = CFBridgingRelease(ax);
@@ -815,6 +1001,7 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 	NSMutableArray<MRDPRemoteWindow*>* order = [NSMutableArray array]; // front to back
 	NSArray* everything = list;
 	list = without_badges(list, _pid);
+	NSMutableSet<NSNumber*>* tips = [NSMutableSet set];
 	for (NSDictionary* info in list)
 	{
 		if ([info[(__bridge NSString*)kCGWindowOwnerPID] intValue] != _pid)
@@ -830,8 +1017,13 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 		if (frame.size.width < 2 || frame.size.height < 2)
 			continue;
 		NSNumber* number = info[(__bridge NSString*)kCGWindowNumber];
-		[seen addObject:number];
 		MRDPRemoteWindow* w = _windows[number];
+		if (layer == TOOLTIP_LAYER && [self past:number of:w size:frame.size])
+		{
+			[tips addObject:number];
+			continue;
+		}
+		[seen addObject:number];
 		if (!w)
 		{
 			w = [MRDPRemoteWindow new];
@@ -840,13 +1032,22 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 			w.openedNs = now;
 			_windows[number] = w;
 			[opened addObject:w];
+			// It comes by this Mac's own pointer.
+			if (layer == TOOLTIP_LAYER && _direct && !_borrowed)
+			{
+				const CGPoint own = own_pointer();
+				os_unfair_lock_lock(&_frameLock);
+				w.at = _shapeAt;
+				w.shift = CGVectorMake(_shapeAt.x - own.x, _shapeAt.y - own.y);
+				os_unfair_lock_unlock(&_frameLock);
+			}
 		}
 		w.missingNs = 0;
-		w.frame = frame;
+		w.frame = CGRectOffset(frame, w.shift.dx, w.shift.dy);
 		w.layer = layer;
 		w.title = info[(__bridge NSString*)kCGWindowName] ?: @"";
-		const CGDirectDisplayID on = display_at(CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)));
-		w.scale = display_scale(on);
+		const CGDirectDisplayID on = display_at(CGPointMake(CGRectGetMidX(w.frame), CGRectGetMidY(w.frame)));
+		w.scale = display_scale(display_at(CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame))));
 		w.corner = CGDisplayBounds(on).origin;
 		[order addObject:w];
 	}
@@ -862,6 +1063,8 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 		[self findElements];
 	}
 
+	if (_direct)
+		atomic_store(&_active, ax_flag((__bridge AXUIElementRef)_app, kAXFrontmostAttribute));
 	id focused = ax_value((__bridge AXUIElementRef)_app, kAXFocusedWindowAttribute);
 	const uint32_t front = focused ? ax_window_number((__bridge AXUIElementRef)focused) : 0;
 
@@ -893,21 +1096,28 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 	[self arrange:order];
 	[self drawHidden:everything];
 
+	for (NSNumber* n in _pastTips.allKeys)
+		if (![tips containsObject:n])
+			[_pastTips removeObjectForKey:n];
 	os_unfair_lock_lock(&_frameLock);
 	[_frames removeAllObjects];
 	[_elements removeAllObjects];
 	[_attached removeAllObjects];
+	[_menus removeAllObjects];
 	for (MRDPRemoteWindow* w in order)
 	{
+		if (w.kind == KIND_ATTACHED && w.layer == kCGPopUpMenuWindowLevel)
+			[_menus addObject:@(w.number)];
 		_frames[@(w.number)] = [NSValue valueWithRect:NSRectFromCGRect(w.frame)];
 		if (w.ax)
 			_elements[@(w.number)] = w.ax;
 		if (w.kind == KIND_ATTACHED)
-			[_attached addObject:@(w.number)];
+			_attached[@(w.number)] = @(w.parent);
 	}
 	for (MRDPRemoteWindow* w in _windows.allValues)
 		if (w.ax)
 			_elements[@(w.number)] = w.ax;
+	_focused = front;
 	const BOOL lent = front && front == atomic_load(&_lentTo);
 	if (!lent)
 		_key = _windows[@(front)] ? front : _lastMain;
@@ -928,6 +1138,8 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 	os_unfair_lock_unlock(&_frameLock);
 	if (opened.count)
 	{
+		if (!_looked)
+			[self lookAtToolkit];
 		NSMutableArray* numbers = [NSMutableArray array];
 		for (NSNumber* n in _windows)
 			[numbers addObject:n];
@@ -1003,6 +1215,15 @@ static BOOL on_a_space(uint32_t number)
 		_front = 0;
 	if (_lastMain == w.number)
 		_lastMain = 0;
+	const uint32_t number = w.number;
+	const BOOL attached = w.kind == KIND_ATTACHED;
+	dispatch_async(_inputQueue, ^{
+		// A sheet or a menu can end the hovering of the window under it.
+		if (attached && on_macos_27())
+			self->_inside = (aim){ 0 };
+		if (self->_input && self->_buttonDown && !self->_borrowed && self->_aim.host == number)
+			[self releaseButtons];
+	});
 	if (!w.told)
 		return;
 	NSMutableData* m = message(MSG_WINDOW_GONE);
@@ -1157,7 +1378,358 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 	mrdp_input_set_geometry(_input, all, (uint32_t)all.size.width, (uint32_t)all.size.height);
 	const CGRect f = NSRectToCGRect(v.rectValue);
 	*out = CGPointMake(f.origin.x + x - all.origin.x, f.origin.y + y - all.origin.y);
+	if (_direct)
+	{
+		// A drag stays with what was pressed.
+		if (!_buttonDown || _aim.host != number)
+		{
+			_aim = (aim){ number, _pid, number, f };
+			if (_hasPanes && ([self attached:number] || y > TOOLBAR_HEIGHT))
+				[self aimAtPane:CGPointMake(f.origin.x + x, f.origin.y + y)];
+			const uint64_t panel = [self panel:number];
+			if (panel)
+			{
+				_aim.pid = (pid_t)(panel >> 32);
+				_aim.window = (uint32_t)panel;
+			}
+		}
+		else if (_aim.window == number)
+			_aim.frame = f;
+		if (!_borrowed)
+			mrdp_input_aim(_input, _aim.pid, _aim.window, _aim.frame.origin);
+	}
 	return YES;
+}
+
+// Queue. By its first window an app has loaded its toolkit.
+- (void)lookAtToolkit
+{
+	_looked = YES;
+	const char* toolkit = _canDirect ? mrdp_direct_refused_by(_pid) : NULL;
+	if (toolkit)
+		MRDP_INFO("%s: %s apps follow this Mac's own pointer, so it is used for this one", _name.UTF8String, toolkit);
+	const BOOL panes = [_running.bundleIdentifier isEqual:@"com.apple.systempreferences"];
+	dispatch_async(_inputQueue, ^{
+		self->_hasPanes = panes;
+		self->_pointerNeeded = toolkit != NULL;
+		self->_told = NO;
+		self->_toldKey = 0;
+		[self chooseWay];
+	});
+}
+
+- (void)chooseWay
+{
+	// A pane of System Settings can lose a click that goes past the pointer.
+	const BOOL pointer = _wayChosen ? _wayChosen == 6 : _hasPanes;
+	const BOOL direct = _canDirect && !pointer && !_pointerNeeded;
+	if (direct == _direct)
+		return;
+	[self releaseAll];
+	[self returnPointer];
+	[self stepBack];
+	mrdp_input_aim(_input, 0, 0, CGPointZero);
+	_cursor.instead = nil;
+	_direct = direct;
+}
+
+// Where they were pressed, though a key may have come since.
+- (void)releaseButtons
+{
+	if (_direct && !_borrowed && _buttonDown)
+		mrdp_input_aim(_input, _aim.pid, _aim.window, _aim.frame.origin);
+	mrdp_input_release_buttons(_input);
+	_buttonDown = NO;
+	_slider = nil;
+}
+
+- (void)releaseAll
+{
+	[self releaseButtons];
+	mrdp_input_release_all(_input);
+	_swallow = NO;
+	_command = NO;
+}
+
+// For keys: which window matters only to the app.
+- (void)aimAt:(uint32_t)number
+{
+	if (!_direct || _borrowed)
+		return;
+	if ([self typesInPane:number])
+		mrdp_input_aim(_input, _typing.pid, _typing.window, CGPointZero);
+	else
+	{
+		const uint64_t panel = [self panel:number];
+		mrdp_input_aim(_input, panel ? (pid_t)(panel >> 32) : _pid, panel ? (uint32_t)panel : number, CGPointZero);
+	}
+}
+
+// ---- Open and save panels ----
+
+// Their frame is the app's and what is in it another process's, in a window of
+// the same size that is not on screen and takes the events. That process is in
+// the upper half of the answer, that window in the lower. 0: no such panel.
+static uint64_t drawn_in(CGRect frame)
+{
+	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
+	for (NSDictionary* w in list)
+	{
+		CGRect r;
+		char path[4096] = { 0 };
+		const pid_t pid = [w[(__bridge NSString*)kCGWindowOwnerPID] intValue];
+		if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString*)kCGWindowBounds], &r) &&
+		    CGRectEqualToRect(r, frame) && proc_pidpath(pid, path, sizeof(path)) > 0 && strstr(path, "/com.apple.appkit.xpc.openAndSavePanelService"))
+			return (uint64_t)pid << 32 | [w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue];
+	}
+	return 0;
+}
+
+- (uint64_t)panel:(uint32_t)number
+{
+	NSNumber* known = _panels[@(number)];
+	if (known)
+		return known.unsignedLongLongValue;
+	os_unfair_lock_lock(&_frameLock);
+	NSValue* v = _frames[@(number)];
+	os_unfair_lock_unlock(&_frameLock);
+	if (!number || !v)
+		return 0;
+	const uint64_t now = mrdp_now_ns();
+	if (number == _panelLooked && now - _panelNs < 50 * NSEC_PER_MSEC)
+		return 0;
+	_panelLooked = number;
+	_panelNs = now;
+	const uint64_t panel = drawn_in(NSRectToCGRect(v.rectValue));
+	NSNumber* first = _panelChecks[@(number)];
+	if (!first)
+		_panelChecks[@(number)] = @(now);
+	// The other process can take a moment to come.
+	if (panel || (first && now - first.unsignedLongLongValue > 3 * NSEC_PER_SEC))
+		_panels[@(number)] = @(panel);
+	return panel;
+}
+
+// System Settings' panes are other processes', each in a window of its own that
+// is not on screen. Events sent to the app reach only what it draws itself.
+- (void)lookForPanesIn:(CGRect)host
+{
+	const uint64_t now = mrdp_now_ns();
+	if (CGRectEqualToRect(_panesOf, host) && now - _panesNs < 250 * NSEC_PER_MSEC)
+		return;
+	_panesOf = host;
+	_panesNs = now;
+	_paneCount = 0;
+	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
+	for (NSDictionary* w in list)
+	{
+		CGRect r;
+		char path[4096] = { 0 };
+		const pid_t pid = [w[(__bridge NSString*)kCGWindowOwnerPID] intValue];
+		if (_paneCount < 8 && ![w[(__bridge NSString*)kCGWindowIsOnscreen] boolValue] &&
+		    [w[(__bridge NSString*)kCGWindowLayer] intValue] == 0 &&
+		    CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString*)kCGWindowBounds], &r) &&
+		    CGRectContainsRect(host, r) && proc_pidpath(pid, path, sizeof(path)) > 0 && strstr(path, ".appex/"))
+			_panes[_paneCount++] = (aim){ 0, pid, [w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue], r };
+	}
+	if (_paneCount && _panes[0].frame.size.width == host.size.width && !CGRectEqualToRect(_sidebarOf, host))
+	{
+		_sidebar = [self sidebarOf:host];
+		_sidebarOf = host;
+	}
+}
+
+// On macOS 27 a pane reaches under the sidebar, which the app draws itself.
+- (double)sidebarOf:(CGRect)host
+{
+	id window = [self elementOf:_aim.host];
+	NSMutableArray* look = window ? [NSMutableArray arrayWithObject:window] : nil;
+	for (NSUInteger i = 0; i < look.count && i < 40; i++)
+	{
+		AXUIElementRef el = (__bridge AXUIElementRef)look[i];
+		CGRect f;
+		if ([ax_value(el, kAXRoleAttribute) isEqual:(__bridge NSString*)kAXSplitterRole] && ax_frame(el, &f))
+			return f.origin.x - host.origin.x;
+		NSArray* children = ax_value(el, kAXChildrenAttribute);
+		if ([children isKindOfClass:NSArray.class])
+			[look addObjectsFromArray:children];
+	}
+	return SIDEBAR_WIDTH;
+}
+
+- (void)aimAtPane:(CGPoint)p
+{
+	const CGRect host = _aim.frame;
+	[self lookForPanesIn:host];
+	if (_paneCount && _panes[0].frame.size.width == host.size.width && p.x < host.origin.x + _sidebar && ![self attached:_aim.host])
+		return;
+	for (int i = 0; i < _paneCount; i++)
+		if (CGRectContainsPoint(_panes[i].frame, p))
+		{
+			const uint32_t number = _aim.host;
+			_aim = _panes[i];
+			_aim.host = number;
+			return;
+		}
+}
+
+// Shortcuts are the app's all the same.
+- (BOOL)typesInPane:(uint32_t)number
+{
+	if (!_typing.pid || _command || _typing.host != number)
+		return NO;
+	os_unfair_lock_lock(&_frameLock);
+	NSValue* v = _frames[@(number)];
+	os_unfair_lock_unlock(&_frameLock);
+	[self lookForPanesIn:NSRectToCGRect(v.rectValue)];
+	for (int i = 0; i < _paneCount; i++)
+		if (_panes[i].window == _typing.window)
+			return YES;
+	return NO;
+}
+
+// The window's hovering begins, and that of the last one ends. Before macOS 27
+// an entered window stays so until this Mac's own pointer passes over it.
+- (void)enter:(uint32_t)number at:(CGPoint)p
+{
+	const aim to = _aim;
+	if (_inside.window == to.window)
+		return;
+	[self leave];
+	mrdp_input_aim(_input, to.pid, to.window, to.frame.origin);
+	_inside = to;
+	const CGPoint own = own_pointer();
+	NSValue* then = _entered[@(to.window)];
+	if (then && !on_macos_27() && CGPointEqualToPoint(NSPointToCGPoint(then.pointValue), own))
+		return;
+	_entered[@(to.window)] = [NSValue valueWithPoint:NSPointFromCGPoint(own)];
+	const CGRect all = desktop();
+	const CGPoint at = CGPointMake(p.x + all.origin.x, p.y + all.origin.y);
+	NSMutableData* regions = [NSMutableData dataWithLength:MOST_REGIONS * sizeof(uint64_t)];
+	const size_t n = mrdp_direct_regions(to.pid, to.window, regions.mutableBytes, MOST_REGIONS);
+	void (^tell)(void) = ^{
+		mrdp_direct_enter(to.pid, to.window, regions.bytes, n, at, CGPointMake(at.x - to.frame.origin.x, at.y - to.frame.origin.y), to.frame.size.height);
+	};
+	if (n > FEW_REGIONS)
+		dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), tell);
+	else
+		tell();
+}
+
+- (void)leave
+{
+	if (_inside.window && !_buttonDown)
+	{
+		const CGRect all = desktop(), f = _inside.frame;
+		mrdp_input_aim(_input, _inside.pid, _inside.window, f.origin);
+		mrdp_input_move_to(_input, f.origin.x - 20 - all.origin.x, f.origin.y - 20 - all.origin.y);
+	}
+	_inside = (aim){ 0 };
+}
+
+// ---- The pointer's shape ----
+
+// The window server lets only the app in front choose the pointer, so what it
+// would be is told by what it is over.
+static NSCursor* cursor_over(AXUIElementRef app, CGPoint p)
+{
+	AXUIElementRef raw = NULL;
+	if (AXUIElementCopyElementAtPosition(app, (float)p.x, (float)p.y, &raw) != kAXErrorSuccess || !raw)
+		return NSCursor.arrowCursor;
+	id el = CFBridgingRelease(raw);
+	BOOL text = NO;
+	for (int up = 0; el && up < 12; up++)
+	{
+		AXUIElementRef e = (__bridge AXUIElementRef)el;
+		NSString* role = ax_value(e, kAXRoleAttribute);
+		if ([role isEqual:@"AXLink"])
+			return NSCursor.pointingHandCursor;
+		if ([role isEqual:@"AXWebArea"])
+			return text ? NSCursor.IBeamCursor : NSCursor.arrowCursor;
+		if (up == 0)
+		{
+			if ([@[ @"AXTextField", @"AXTextArea", @"AXComboBox" ] containsObject:role ?: @""])
+				return NSCursor.IBeamCursor;
+			if ([role isEqual:@"AXSplitter"])
+				return [ax_value(e, kAXOrientationAttribute) isEqual:(__bridge NSString*)kAXVerticalOrientationValue]
+				           ? NSCursor.resizeLeftRightCursor
+				           : NSCursor.resizeUpDownCursor;
+			text = [role isEqual:@"AXStaticText"];
+		}
+		if ([role isEqual:@"AXWindow"])
+			break;
+		el = ax_value(e, kAXParentAttribute);
+	}
+	return NSCursor.arrowCursor;
+}
+
+- (void)shapeAt:(CGPoint)p
+{
+	const CGRect all = desktop();
+	os_unfair_lock_lock(&_frameLock);
+	_shapeAt = CGPointMake(p.x + all.origin.x, p.y + all.origin.y);
+	const BOOL waiting = _shapeWaiting;
+	_shapeWaiting = YES;
+	os_unfair_lock_unlock(&_frameLock);
+	if (waiting)
+		return;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC), _shapeQueue, ^{
+		os_unfair_lock_lock(&self->_frameLock);
+		const CGPoint at = self->_shapeAt;
+		self->_shapeWaiting = NO;
+		os_unfair_lock_unlock(&self->_frameLock);
+		self->_cursor.instead = cursor_over((__bridge AXUIElementRef)self->_app, at);
+	});
+}
+
+// The app believes that it is active and this window key, whatever is in front
+// at that Mac.
+- (void)wake:(uint32_t)number
+{
+	if (_pid <= 0 || !number || ![self elementOf:number])
+		return;
+	pid_t front = 0;
+	const BOOL inFront = front_process(&front) && front == _pid;
+	const uint32_t key = [self keyWindow];
+	if (_steppedBack || (!inFront && (!_told || !atomic_load(&_active))))
+	{
+		mrdp_direct_set_active(_pid, number, true);
+		atomic_store(&_active, true);
+	}
+	else if (key == number || [self owner:key] == number)
+		return;
+	else
+	{
+		// AppKit only takes another key window with a new start, and some apps
+		// miss one that comes at once.
+		mrdp_direct_set_active(_pid, key ?: number, false);
+		usleep(40000);
+		mrdp_direct_set_active(_pid, number, true);
+	}
+	mrdp_direct_make_key(_pid, number);
+	_steppedBack = NO;
+	_told = YES;
+	_toldKey = number;
+	_toldNs = mrdp_now_ns();
+}
+
+- (uint32_t)owner:(uint32_t)number
+{
+	os_unfair_lock_lock(&_frameLock);
+	const uint32_t owner = _attached[@(number)].unsignedIntValue;
+	os_unfair_lock_unlock(&_frameLock);
+	return owner;
+}
+
+// The app's own word for it is some 50 ms old.
+- (uint32_t)keyWindow
+{
+	if (_toldKey && mrdp_now_ns() - _toldNs < 300 * NSEC_PER_MSEC)
+		return _toldKey;
+	os_unfair_lock_lock(&_frameLock);
+	const uint32_t key = _focused;
+	os_unfair_lock_unlock(&_frameLock);
+	return key;
 }
 
 - (id)elementOf:(uint32_t)number
@@ -1179,9 +1751,58 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 - (BOOL)attached:(uint32_t)number
 {
 	os_unfair_lock_lock(&_frameLock);
-	const BOOL yes = [_attached containsObject:@(number)];
+	const BOOL yes = _attached[@(number)] != nil;
 	os_unfair_lock_unlock(&_frameLock);
 	return yes;
+}
+
+- (BOOL)menuOpen
+{
+	os_unfair_lock_lock(&_frameLock);
+	const BOOL yes = _menus.count > 0;
+	os_unfair_lock_unlock(&_frameLock);
+	return yes;
+}
+
+// An open menu follows this Mac's own pointer and nothing else, so events that
+// go past the pointer reach its items by accessibility. NO: not over a menu.
+- (BOOL)menuItem:(id*)item at:(CGPoint)p
+{
+	*item = nil;
+	const CGRect all = desktop();
+	AXUIElementRef raw = NULL;
+	if (AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)_app, (float)(p.x + all.origin.x), (float)(p.y + all.origin.y),
+	                                     &raw) != kAXErrorSuccess ||
+	    !raw)
+		return NO;
+	id el = CFBridgingRelease(raw);
+	for (int up = 0; el && up < 8; up++)
+	{
+		NSString* role = ax_value((__bridge AXUIElementRef)el, kAXRoleAttribute);
+		if ([role isEqual:(__bridge NSString*)kAXMenuItemRole])
+		{
+			*item = el;
+			return YES;
+		}
+		if ([role isEqual:(__bridge NSString*)kAXMenuRole])
+			return YES;
+		el = ax_value((__bridge AXUIElementRef)el, kAXParentAttribute);
+	}
+	return NO;
+}
+
+- (BOOL)overMenu:(CGPoint)p
+{
+	id item = nil;
+	if (![self menuOpen] || ![self menuItem:&item at:p])
+	{
+		_lit = nil;
+		return NO;
+	}
+	if (item && ![item isEqual:_lit])
+		AXUIElementSetAttributeValue((__bridge AXUIElementRef)item, kAXSelectedAttribute, kCFBooleanTrue);
+	_lit = item;
+	return YES;
 }
 
 // The window under a point of the desktop (0: not known).
@@ -1201,19 +1822,33 @@ static uint32_t window_under(CGPoint p)
 	return number;
 }
 
-static BOOL front_process(pid_t* out)
+static void raise_focused(pid_t pid, uint32_t number)
 {
-	typedef OSStatus (*front_fn)(ProcessSerialNumber*);
-	typedef OSStatus (*pid_fn)(const ProcessSerialNumber*, pid_t*);
-	static front_fn front;
-	static pid_fn pidOf;
+	id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+	AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, 0.5f);
+	id window = ax_value((__bridge AXUIElementRef)app, kAXFocusedWindowAttribute);
+	if (window && ax_window_number((__bridge AXUIElementRef)window) == number)
+		AXUIElementPerformAction((__bridge AXUIElementRef)window, kAXRaiseAction);
+}
+
+static BOOL bring_front(pid_t pid, uint32_t window)
+{
+	typedef OSStatus (*psn_fn)(pid_t, ProcessSerialNumber*);
+	typedef CGError (*front_fn)(ProcessSerialNumber*, uint32_t, uint32_t);
+	static psn_fn getPSN;
+	static front_fn setFront;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
-		front = dlsym(RTLD_DEFAULT, "GetFrontProcess");
-		pidOf = dlsym(RTLD_DEFAULT, "GetProcessPID");
+		getPSN = dlsym(RTLD_DEFAULT, "GetProcessForPID");
+		setFront = mrdp_skylight("_SLPSSetFrontProcessWithOptions");
 	});
 	ProcessSerialNumber psn = { 0 };
-	return front && pidOf && front(&psn) == noErr && pidOf(&psn, out) == noErr;
+	if (!getPSN || !setFront || !mrdp_direct_available() || getPSN(pid, &psn) != noErr)
+		return NO;
+	const uint32_t userGenerated = 0x200;
+	setFront(&psn, window, userGenerated);
+	mrdp_direct_make_key(pid, window);
+	return YES;
 }
 
 // Makes a window the key one of the app in front, without the app's other
@@ -1223,38 +1858,87 @@ static BOOL front_process(pid_t* out)
 	id el = [self elementOf:number];
 	if (!el || _pid <= 0)
 		return;
-	typedef OSStatus (*psn_fn)(pid_t, ProcessSerialNumber*);
-	typedef CGError (*front_fn)(ProcessSerialNumber*, uint32_t, uint32_t);
-	typedef CGError (*record_fn)(ProcessSerialNumber*, uint8_t*);
-	static psn_fn getPSN;
-	static front_fn setFront;
-	static record_fn post;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		getPSN = dlsym(RTLD_DEFAULT, "GetProcessForPID");
-		setFront = mrdp_skylight("_SLPSSetFrontProcessWithOptions");
-		post = mrdp_skylight("SLPSPostEventRecordTo");
-	});
-	ProcessSerialNumber psn = { 0 };
-	if (getPSN && setFront && post && getPSN(_pid, &psn) == noErr)
-	{
-		const uint32_t userGenerated = 0x200;
-		setFront(&psn, number, userGenerated);
-		// The events WindowServer sends an app when a window becomes key.
-		uint8_t record[0xf8] = { 0 };
-		record[0x04] = 0xf8;
-		record[0x3a] = 0x10;
-		memcpy(record + 0x3c, &number, 4);
-		memset(record + 0x20, 0xff, 0x10);
-		record[0x08] = 0x01;
-		post(&psn, record);
-		record[0x08] = 0x02;
-		post(&psn, record);
-	}
-	else
+	if (!bring_front(_pid, number))
 		[_running activateWithOptions:0];
 	AXUIElementPerformAction((__bridge AXUIElementRef)el, kAXRaiseAction);
 	[self raised:number];
+}
+
+// Whether a window of the app is in front of this one of another.
+- (BOOL)isOver:(uint32_t)other
+{
+	NSArray* list = CFBridgingRelease(CGWindowListCopyWindowInfo(
+	    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+	for (NSDictionary* w in list)
+	{
+		if ([w[(__bridge NSString*)kCGWindowLayer] intValue] != 0)
+			continue;
+		if ([w[(__bridge NSString*)kCGWindowNumber] unsignedIntValue] == other)
+			return NO;
+		if ([w[(__bridge NSString*)kCGWindowOwnerPID] intValue] == _pid)
+			return YES;
+	}
+	return NO;
+}
+
+// Queue. macOS takes a tooltip away when its own pointer moves, so one can
+// still be there when the pointer comes back to its button.
+- (BOOL)past:(NSNumber*)number of:(MRDPRemoteWindow*)w size:(CGSize)size
+{
+	os_unfair_lock_lock(&_frameLock);
+	const CGPoint now = _shapeAt;
+	os_unfair_lock_unlock(&_frameLock);
+	NSValue* before = _pastTips[number];
+	if (before)
+	{
+		const CGRect r = NSRectToCGRect(before.rectValue);
+		if (CGSizeEqualToSize(r.size, size) && hypot(now.x - r.origin.x, now.y - r.origin.y) > 20)
+			return YES;
+		[_pastTips removeObjectForKey:number];
+	}
+	if (!w || !_direct || _borrowed)
+		return NO;
+	if (hypot(now.x - w.at.x, now.y - w.at.y) < 50)
+		return NO;
+	_pastTips[number] = [NSValue valueWithRect:NSMakeRect(w.at.x, w.at.y, size.width, size.height)];
+	return YES;
+}
+
+// Now and then macOS brings a window up over the app in use at this Mac, though
+// the app was only told of a click. It goes back under.
+- (void)keepOrder
+{
+	atomic_store(&_orderUntil, mrdp_now_ns() + 3 * NSEC_PER_SEC);
+	if (atomic_exchange(&_ordering, true))
+		return;
+	pid_t front = 0;
+	const uint32_t top = front_process(&front) && front != _pid ? top_window(front) : 0;
+	if (top && ![self isOver:top])
+		[self keep:top of:front];
+	else
+		atomic_store(&_ordering, false);
+}
+
+- (void)keep:(uint32_t)top of:(pid_t)front
+{
+	const BOOL late = mrdp_now_ns() + 2 * NSEC_PER_SEC > atomic_load(&_orderUntil);
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (late ? 120 : 40) * (int64_t)NSEC_PER_MSEC), _orderQueue, ^{
+		pid_t now = 0;
+		const uint32_t there = front_process(&now) && now != self->_pid ? top_window(now) : 0;
+		const BOOL changed = there && (there != top || now != front);
+		const BOOL over = there && [self isOver:there];
+		if (over && !changed)
+		{
+			const uint64_t begun = mrdp_now_ns();
+			raise_focused(front, top);
+			MRDP_DBG("%s: window %u goes back on top, %s, in %.0f ms", self->_name.UTF8String, top, [self isOver:top] ? "not yet" : "done",
+			         (mrdp_now_ns() - begun) / 1e6);
+		}
+		if (mrdp_now_ns() < atomic_load(&self->_orderUntil) && !atomic_load(&self->_stopped))
+			[self keep:changed && !over ? there : top of:changed && !over ? now : front];
+		else
+			atomic_store(&self->_ordering, false);
+	});
 }
 
 - (void)raised:(uint32_t)number
@@ -1386,6 +2070,14 @@ static BOOL front_process(pid_t* out)
 // Keys go to whichever app is in front: this one, before a key of its own.
 - (void)hold
 {
+	if (_direct)
+	{
+		os_unfair_lock_lock(&_frameLock);
+		const uint32_t window = _focused ?: _key;
+		os_unfair_lock_unlock(&_frameLock);
+		[self wake:_toldKey && [self keyWindow] == _toldKey ? _toldKey : window];
+		return;
+	}
 	if (atomic_load(&_lentTo))
 		[self giveBack];
 	pid_t pid = 0;
@@ -1402,6 +2094,18 @@ static BOOL front_process(pid_t* out)
 // windows, takes the app's place here, so that its windows look inactive.
 - (void)stepBack
 {
+	if (_direct)
+	{
+		[self leave];
+		if (_told)
+		{
+			mrdp_direct_set_active(_pid, _toldKey, false);
+			_steppedBack = YES;
+		}
+		_told = NO;
+		_toldKey = 0;
+		return;
+	}
 	pid_t pid = 0;
 	if (!front_process(&pid) || pid != _pid)
 		return;
@@ -1421,9 +2125,113 @@ static BOOL front_process(pid_t* out)
 	if (_swallow || ![self point:&p in:number x:x y:y])
 		return;
 	// Over a covered window it would be a move over what covers it.
-	if (!_buttonDown && ![self attached:number] && [self covered:number at:p])
+	if (!_direct && !_buttonDown && ![self attached:number] && [self covered:number at:p])
 		return;
+	if (_slider)
+	{
+		[self dragSliderTo:p];
+		return;
+	}
+	if (_direct && !_borrowed)
+	{
+		if ([self overMenu:p])
+			return;
+		if (!_buttonDown)
+		{
+			[self enter:number at:p];
+			[self shapeAt:p];
+		}
+		else if (_pressButton == 0 && !on_macos_27() && drag_count() != _dragCount)
+		{
+			[self dragAgain:number to:p];
+			return;
+		}
+	}
 	mrdp_input_move_to(_input, p.x, p.y);
+}
+
+- (void)dragSliderTo:(CGPoint)p
+{
+	const CGRect all = desktop();
+	[_slider dragTo:CGPointMake(p.x + all.origin.x, p.y + all.origin.y)];
+}
+
+// ---- Drag and drop ----
+
+// Before 27, macOS runs a drag and drop session by its own pointer and button, so one
+// that begins in an app ends at once when only the app was told of the press.
+// It is then made again with the pointer, which goes back afterwards.
+
+- (void)borrow:(uint32_t)number at:(CGPoint)p
+{
+	_errand++;
+	if (!_borrowed)
+	{
+		_home = own_pointer();
+		_homeFront = 0;
+		front_process(&_homeFront);
+		_homeWindow = top_window(_homeFront);
+		[self leave];
+		_borrowed = YES;
+		mrdp_input_aim(_input, 0, 0, CGPointZero);
+		MRDP_DBG("%s: this Mac's pointer is in use for window %u", _name.UTF8String, number);
+	}
+	[self focus:number];
+	[self wait:200 forUncovered:number at:p];
+}
+
+- (void)dragAgain:(uint32_t)number to:(CGPoint)p
+{
+	mrdp_input_button_at(_input, 0, false, p.x, p.y);
+	for (int i = 0; i < 150 && dragging_window(); i++)
+		usleep(10000);
+	[self borrow:number at:_press];
+	const NSInteger before = drag_count();
+	mrdp_input_button_at(_input, 0, true, _press.x, _press.y);
+	for (int i = 1; i <= 6; i++)
+	{
+		usleep(8000);
+		mrdp_input_move_to(_input, _press.x + (p.x - _press.x) * i / 6, _press.y + (p.y - _press.y) * i / 6);
+	}
+	for (int i = 0; i < 150 && (drag_count() == before || !dragging_window()); i++)
+		usleep(10000);
+	mrdp_input_move_to(_input, p.x, p.y);
+}
+
+- (void)returnPointerAfter:(int)ms
+{
+	[self returnPointerAfter:ms errand:++_errand latest:mrdp_now_ns() + 3 * NSEC_PER_SEC];
+}
+
+// Not while what was dropped is still on its way.
+- (void)returnPointerAfter:(int)ms errand:(uint64_t)errand latest:(uint64_t)latest
+{
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, ms * (int64_t)NSEC_PER_MSEC), _inputQueue, ^{
+		if (self->_errand != errand || self->_buttonDown)
+			return;
+		if (dragging_window() && mrdp_now_ns() < latest)
+			[self returnPointerAfter:50 errand:errand latest:latest];
+		else
+			[self returnPointer];
+	});
+}
+
+- (void)returnPointer
+{
+	if (!_borrowed || !_input)
+		return;
+	// By an event, so that it comes after those of the drag.
+	const CGRect all = desktop();
+	mrdp_input_move_to(_input, _home.x - all.origin.x, _home.y - all.origin.y);
+	_borrowed = NO;
+	pid_t now = 0;
+	if (!_homeFront || _homeFront == _pid || !front_process(&now) || now == _homeFront)
+		return;
+	bring_front(_homeFront, _homeWindow);
+	raise_focused(_homeFront, _homeWindow);
+	_told = NO;
+	_toldKey = 0;
+	[self hold];
 }
 
 // Whether a press there would only move the window: the title bar, or a
@@ -1471,15 +2279,24 @@ static BOOL front_process(pid_t* out)
 	return NO;
 }
 
+// What opens a dialog answers only once the dialog closes.
+static void press_soon(AXUIElementRef el)
+{
+	AXUIElementSetMessagingTimeout(el, 0.5f);
+	AXUIElementPerformAction(el, kAXPressAction);
+}
+
 - (void)button:(int)button down:(BOOL)down on:(uint32_t)number x:(double)x y:(double)y
 {
 	CGPoint p;
 	if (![self point:&p in:number x:x y:y])
 	{
 		if (!down && !_swallow)
-			mrdp_input_release_all(_input);
+			[self releaseButtons];
 		_swallow = _swallow && down;
 		_buttonDown = NO;
+		if (_borrowed)
+			[self returnPointerAfter:150];
 		return;
 	}
 	if (down)
@@ -1492,11 +2309,63 @@ static BOOL front_process(pid_t* out)
 			_swallow = NO;
 			return;
 		}
+		if (_slider && button == 0)
+		{
+			[self dragSliderTo:p];
+			_slider = nil;
+			return;
+		}
+		if (_borrowed)
+		{
+			// What is under the pointer has to hear of the drag before the drop.
+			if (hypot(p.x - _press.x, p.y - _press.y) > 4)
+			{
+				mrdp_input_move_to(_input, p.x, p.y);
+				usleep(200000);
+			}
+			mrdp_input_button_at(_input, button, false, p.x, p.y);
+			[self returnPointerAfter:150];
+			return;
+		}
+		// The release of the click that opened a menu, over it by now, picks nothing.
+		const BOOL opened = !_pressInMenu && mrdp_now_ns() - _pressNs < DOUBLE_CLICK_NS && hypot(p.x - _press.x, p.y - _press.y) < 6;
+		if (_direct && !opened && [self overMenu:p])
+		{
+			if (_lit)
+				press_soon((__bridge AXUIElementRef)_lit);
+			_lit = nil;
+			mrdp_input_forget_buttons(_input);
+			return;
+		}
 		mrdp_input_button_at(_input, button, false, p.x, p.y);
 		return;
 	}
 	[self keep];
-	if (![self attached:number] && [self soonCovered:number at:p])
+	if (_borrowed)
+	{
+		[self returnPointer];
+		[self point:&p in:number x:x y:y];
+	}
+	_slider = nil;
+	_press = p;
+	_typing = _aim.pid == _pid ? (aim){ 0 } : _aim;
+	_pressNs = mrdp_now_ns();
+	_pressButton = button;
+	_dragCount = _direct ? drag_count() : 0;
+	_pressInMenu = _direct && [self overMenu:p];
+	if (_pressInMenu)
+		return;
+	if (_direct)
+	{
+		if ([self panel:number])
+			[self hold];
+		else if (![self attached:number])
+			[self wake:number];
+		// Another process hears that the app is active a little after the app.
+		while (_aim.pid != _pid && mrdp_now_ns() - _toldNs < 500 * NSEC_PER_MSEC)
+			usleep(10000);
+	}
+	else if (![self attached:number] && [self soonCovered:number at:p])
 	{
 		[self focus:number];
 		if (![self wait:200 forUncovered:number at:p])
@@ -1527,6 +2396,13 @@ static BOOL front_process(pid_t* out)
 		}
 	}
 	_buttonDown = YES;
+	if (_direct && button == 0 && _aim.pid == _pid)
+	{
+		const CGRect all = desktop();
+		_slider = [MRDPSlider at:CGPointMake(p.x + all.origin.x, p.y + all.origin.y) of:(__bridge AXUIElementRef)_app];
+		if (_slider)
+			return;
+	}
 	mrdp_input_button_at(_input, button, true, p.x, p.y);
 }
 
@@ -1542,7 +2418,7 @@ static BOOL front_process(pid_t* out)
 		{
 			id b = ax_value(el, kAXCloseButtonAttribute);
 			if (b)
-				AXUIElementPerformAction((__bridge AXUIElementRef)b, kAXPressAction);
+				press_soon((__bridge AXUIElementRef)b);
 			break;
 		}
 		case ACTION_ZOOM:
@@ -1557,7 +2433,10 @@ static BOOL front_process(pid_t* out)
 			break;
 		case ACTION_RESTORE:
 			AXUIElementSetAttributeValue(el, kAXMinimizedAttribute, kCFBooleanFalse);
-			[self focus:number];
+			if (_direct)
+				[self wake:number];
+			else
+				[self focus:number];
 			break;
 		case ACTION_FULL_SCREEN:
 			AXUIElementSetAttributeValue(el, CFSTR("AXFullScreen"), kCFBooleanTrue);
@@ -1767,8 +2646,13 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 		self->_sound = nil;
 	});
 	dispatch_sync(_inputQueue, ^{
-		if (self->_input)
-			mrdp_input_free(self->_input);
+		if (!self->_input)
+			return;
+		[self releaseAll];
+		[self returnPointer];
+		if (self->_direct)
+			[self stepBack];
+		mrdp_input_free(self->_input);
 		self->_input = NULL;
 	});
 	[_cursor stop];

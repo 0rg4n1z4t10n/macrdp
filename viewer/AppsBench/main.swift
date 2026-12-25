@@ -33,7 +33,10 @@ func check(_ ok: Bool, _ what: String) {
     if !ok { failures += 1 }
 }
 
-func pump(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+func pump(_ seconds: Double) {
+    let end = Date().addingTimeInterval(seconds)
+    while let e = NSApplication.shared.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { NSApp.sendEvent(e) }
+}
 
 // GitHub's Macs can be busy with something of their own.
 let patience = 3.0
@@ -43,7 +46,7 @@ func wait(_ seconds: Double, _ condition: () -> Bool) -> Bool {
     let end = uptimeNs() + UInt64(seconds * patience * 1e9)
     while !condition() {
         if uptimeNs() > end { return false }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+        pump(0.002)
     }
     return true
 }
@@ -78,12 +81,16 @@ func mark() { logSeen = logText().utf8.count }
 func logged(_ what: String) -> Bool { String(decoding: Data(logText().utf8).dropFirst(logSeen), as: UTF8.self).contains(what) }
 func newLog() -> String {
     String(decoding: Data(logText().utf8).dropFirst(logSeen), as: UTF8.self).split(separator: "\n")
-        .map { $0.split(separator: " ", maxSplits: 1).last.map(String.init) ?? "" }.suffix(6).joined(separator: " | ")
+        .map { $0.split(separator: " ", maxSplits: 1).last.map(String.init) ?? "" }.suffix(10).joined(separator: " | ")
 }
 func expect(_ what: String, _ title: String, within: Double = 2) {
     let ok = wait(within) { logged(what) }
     check(ok, ok ? title : "\(title): the app logged [\(newLog())], not [\(what)]")
+    let now = MacState().others
+    if now != lastOrder { print("          the windows there are \(now) now, not \(lastOrder)") }
+    lastOrder = now
 }
+var lastOrder: [Int] = []
 func command(_ c: String) {
     if let f = FileHandle(forWritingAtPath: "/tmp/wintestapp.cmd") {
         f.write(Data((c + "\n").utf8))
@@ -252,6 +259,44 @@ func badges() -> Int {
     }.count
 }
 
+// MARK: The Mac there is left alone
+
+/// macrdp there works apps with that Mac's own pointer (its setting apps-input).
+let byPointer = ProcessInfo.processInfo.environment["APPS_INPUT"] == "pointer"
+/// The app's windows are on a display of their own, where they cover nobody's.
+let ownScreen = ProcessInfo.processInfo.environment["APPS_SCREEN"] == "own"
+
+struct MacState: Equatable {
+    var pointer = CGEvent(source: nil)?.location ?? .zero
+    var front = NSWorkspace.shared.frontmostApplication?.localizedName ?? "nothing"
+    var others: [Int] = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+        .filter { $0[kCGWindowLayer as String] as? Int == 0 }.compactMap { $0[kCGWindowNumber as String] as? Int }
+}
+
+var before = MacState()
+
+/// Since the last time: its pointer, front app and the order of its windows.
+func undisturbed(_ what: String) {
+    pump(0.1)
+    if !byPointer { check(NSApp.isActive && theirs.isKeyWindow && theirText.stringValue.isEmpty, "\(what) took no key from the app in front there") }
+    var now = MacState()
+    if !byPointer {
+        var kept: [Int] { before.others.filter(now.others.contains) }
+        var order: [Int] { now.others.filter(before.others.contains) }
+        if kept != order && !ownScreen {
+            let start = uptimeNs()
+            wait(1) { now = MacState(); return kept == order }
+            print(String(format: "          a window was over another for a moment, %.0f ms more after the look", Double(uptimeNs() - start) / 1e6))
+        }
+        check(now.pointer == before.pointer && now.front == before.front && (kept == order || ownScreen),
+              "\(what) left that Mac's pointer, front app and window order alone"
+                  + (now.pointer == before.pointer ? "" : ": the pointer went from \(before.pointer) to \(now.pointer)")
+                  + (now.front == before.front ? "" : ": \(now.front) is in front, not \(before.front)")
+                  + (kept == order ? "" : ": the order is \(order), not \(kept)"))
+    }
+    before = now
+}
+
 func newWindow(attached: Bool, after known: Set<UInt32>, within: Double = 3) -> Seen? {
     var found: Seen?
     wait(within) {
@@ -382,7 +427,20 @@ func tour(_ id: String) -> Never {
             check(n != nil, "\(what): \(n.map(describe) ?? "nothing")" + (n.map { String(format: " after %.0f ms", Double($0.firstNs - t) / 1e6) } ?? ""))
             pump(1.2)
             if let n { printImage(what.replacingOccurrences(of: " ", with: "-"), n, side: 560) }
-            if code == 0x1F { strike(0x35); if let n { wait(3) { gone.contains(n.state.id) } } }
+            if code == 0x1F, let n {
+                strike(0x35)
+                check(wait(3) { gone.contains(n.state.id) }, "Escape closes it")
+                let again = Set(windows.keys)
+                strike(code, command: true)
+                wait(6) { windows.values.contains { !again.contains($0.state.id) && $0.pictures > 0 } }
+                pump(1.2)
+                if let m = windows.values.first(where: { !again.contains($0.state.id) }) {
+                    let cancel = CGPoint(x: m.state.frame.width - 136, y: m.state.frame.height - 32)
+                    session.button(0, down: true, m.state.id, at: cancel); session.button(0, down: false, m.state.id, at: cancel)
+                    check(wait(3) { gone.contains(m.state.id) }, "and a click on Cancel")
+                    pump(1)
+                }
+            }
         }
         strike(0x33, command: true)
         pump(1.5)
@@ -399,9 +457,57 @@ func tour(_ id: String) -> Never {
         let ms = answers(one, 12) { session.scroll(one, at: middle, dx: 0, dy: $0 % 2 == 0 ? -60 : 40, phase: 0, momentum: 0) }
         check(ms.count >= 9, String(format: "scrolling: sent to picture shown p50 %.1f p95 %.1f ms (%d of 12)", percentile(ms, 0.5), percentile(ms, 0.95), ms.count))
         printImage(short + "-resized", w, side: 640)
+        if short == "systempreferences" {
+            session.focus(one)
+            for _ in 0..<8 { session.scroll(one, at: middle, dx: 0, dy: 200, phase: 0, momentum: 0); pump(0.05) }
+            pump(1.5)
+            func pane() -> [Int] {
+                guard let image = w.last else { return [] }
+                return stride(from: 0.35, to: 0.95, by: 0.01).flatMap { x in
+                    stride(from: 0.2, to: 0.95, by: 0.02).map { y in pixel(image, Int(Double(w.width) * x), Int(Double(w.height) * y)).1 }
+                }
+            }
+            func click(_ p: CGPoint) -> (changed: Int, of: Int) {
+                let before = pane()
+                session.move(one, to: p)
+                pump(0.3)
+                session.button(0, down: true, one, at: p)
+                pump(0.08)
+                session.button(0, down: false, one, at: p)
+                pump(4)
+                let after = pane()
+                return before.count == after.count ? (zip(before, after).filter { abs($0 - $1) > 12 }.count, before.count) : (0, 1)
+            }
+            let row = CGPoint(x: middle.x, y: 250), item = CGPoint(x: 90, y: 388)
+            // macOS 26 can lose the first clicks in a pane that has just come, the pointer's too.
+            var opened = click(row), clicks = 1
+            while opened.changed * 20 <= opened.of, clicks < 3 { opened = click(row); clicks += 1 }
+            check(opened.changed * 20 > opened.of, "a click on a row in the pane opens it: \(opened.changed) of \(opened.of) points changed, click \(clicks)")
+            printImage(short + "-row", w, side: 640)
+            let other = click(item)
+            check(other.changed * 20 > other.of, "a click in the sidebar opens another pane: \(other.changed) of \(other.of) points changed")
+            if !byPointer {
+                session.act(.sparePointer)
+                session.focus(one)
+                pump(1)
+                let back = click(CGPoint(x: 90, y: 374))
+                let first = click(row), second = first.changed * 20 > first.of ? (changed: 1, of: 1) : click(row)
+                print("          past the pointer: the sidebar \(back.changed * 20 > back.of ? "answers" : "does not"), "
+                    + "a row \(first.changed * 20 > first.of ? "opens" : second.changed * 20 > second.of ? "opens at the second click" : "does not open")")
+            }
+            printImage(short + "-sidebar", w, side: 640)
+        }
     }
     check(badges() == 0, "no sharing badge over its title-bar buttons")
-    if short == "finder" { finishUp() }
+    if short == "finder" {
+        // The viewer goes away with the pointer there borrowed and a button held; the next app shows that macrdp lives.
+        let empty = CGPoint(x: w.state.frame.width * 0.6, y: w.state.frame.height - 60)
+        session.gesture(RemoteGesture(RemoteGesture.lookUp, phase: 0), one, at: empty)
+        session.button(0, down: true, one, at: empty)
+        session.gesture(RemoteGesture(RemoteGesture.lookUp, phase: 0), one, at: empty)
+        pump(0.45)
+        finishUp()
+    }
     let quit = uptimeNs()
     session.act(.quit)
     check(wait(15) { lastApp?.state == .gone }, String(format: "it quits, after %.1f s: ", Double(uptimeNs() - quit) / 1e9) + "\(windows.values.map(describe))")
@@ -449,6 +555,21 @@ check(alpha(first, 0, 0) == 0 && alpha(first, first.width / 2, first.height / 2)
       "its corner is clear (\(alpha(first, 0, 0))) and its middle is not (\(alpha(first, first.width / 2, first.height / 2)))")
 printImage("window", first)
 lock.lock(); measured[one] = 1; lock.unlock()
+
+// Somebody at that Mac is using another app, over the lower right of this one.
+let theirs = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
+theirs.title = "Theirs"
+theirs.isReleasedWhenClosed = false
+let theirText = NSTextField(frame: NSRect(x: 20, y: 40, width: 260, height: 24))
+theirs.contentView?.addSubview(theirText)
+if !byPointer {
+    theirs.setFrameTopLeftPoint(NSPoint(x: first.state.frame.maxX - 60, y: NSScreen.screens[0].frame.maxY - first.state.frame.maxY + 50))
+    theirs.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+    theirs.makeFirstResponder(theirText)
+    check(wait(3) { NSApp.isActive && theirs.isKeyWindow }, "another app is in front there")
+    CGWarpMouseCursorPosition(CGPoint(x: theirs.frame.midX, y: NSScreen.screens[0].frame.maxY - theirs.frame.midY))
+}
 measure("one window", [one])
 
 let cover = NSWindow(contentRect: NSScreen.main!.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -468,10 +589,15 @@ check(padColour.2 > 230 && padColour.0 < 235, "the picture is the window's, not 
 // MARK: Input
 
 mark()
+session.focus(one)
+pump(0.3)
+before = MacState()
 session.button(0, down: true, one, at: pad1)
 session.button(0, down: false, one, at: pad1)
 expect("down w1 pad 170,60 clicks 1", "a click reaches the covered window, where it was made")
 expect("up w1 pad 170,60", "and its release")
+print("          the app logged [\(newLog())]")
+undisturbed("a click in a covered window")
 cover.orderOut(nil)
 pump(0.3)
 mark()
@@ -511,6 +637,17 @@ session.button(0, down: true, one, at: field); session.button(0, down: false, on
 pump(0.2)
 for c: UInt16 in [0x04, 0x22] { session.key(c, down: true); session.key(c, down: false) }
 expect("text w1 'hi'", "typing in a field")
+undisturbed("all that")
+mark()
+for x in stride(from: -40.0, through: 0, by: 8) {
+    session.move(one, to: CGPoint(x: pad1.x + x, y: pad1.y))
+    pump(0.03)
+}
+expect("move w1 pad 170,60", "hovering")
+mark()
+session.leave(one)
+if !byPointer { expect("exited w1 pad", "hovering ends outside the window") }
+undisturbed("hovering")
 
 drags = []
 mark()
@@ -587,6 +724,18 @@ func openAttached(_ what: String, _ act: () -> Void) -> Seen? {
     return w
 }
 
+/// The pointer comes to a place as a hand brings it.
+func reach(_ p: CGPoint) {
+    for x in stride(from: -40.0, through: 0, by: 8) {
+        session.move(one, to: CGPoint(x: p.x + x, y: p.y))
+        pump(0.03)
+    }
+}
+func tellState() {
+    command("state 1")
+    pump(0.3)
+    print("          the app logged [\(newLog())]")
+}
 mark()
 if let menu = openAttached("a context menu", {
     session.button(1, down: true, one, at: pad1); session.button(1, down: false, one, at: pad1)
@@ -622,11 +771,46 @@ if let s = openAttached("a sheet", { session.button(0, down: true, one, at: shee
     check(wait(2) { gone.contains(s.state.id) }, "it goes away")
 }
 let tip = layout(1, "Press")
-session.move(one, to: CGPoint(x: tip.x - 5, y: tip.y))
-if let t = openAttached("a tooltip", { session.move(one, to: tip) }) {
+mark()
+if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
+    // There they come now and then, with that Mac's own pointer too.
+    let known = Set(windows.keys)
+    reach(tip)
+    print("          a tooltip: \(newWindow(attached: true, after: known) == nil ? "none" : "came")")
+    tellState()
     session.move(one, to: CGPoint(x: tip.x, y: tip.y + 60))
-    wait(3) { gone.contains(t.state.id) }
+    pump(1)
+} else if let t = openAttached("a tooltip", { reach(tip) }) {
+    let off = CGPoint(x: t.state.frame.minX - first.state.frame.minX - tip.x, y: t.state.frame.minY - first.state.frame.minY - tip.y)
+    check(abs(off.x) < 80 && abs(off.y) < 80, String(format: "it is by the pointer here: %.0f,%.0f from it", off.x, off.y))
+    session.move(one, to: CGPoint(x: tip.x, y: tip.y + 60))
+    check(wait(3) { gone.contains(t.state.id) }, "it goes once the pointer has left the button")
+} else {
+    tellState()
 }
+
+undisturbed("menus, a popover, a sheet and a tooltip")
+
+func slide(from: CGPoint, to: CGPoint) {
+    session.move(one, to: from)
+    session.button(0, down: true, one, at: from)
+    pump(0.05)
+    for i in 1...12 {
+        session.move(one, to: CGPoint(x: from.x + (to.x - from.x) * Double(i) / 12, y: from.y + (to.y - from.y) * Double(i) / 12))
+        pump(0.02)
+    }
+    session.button(0, down: false, one, at: to)
+}
+mark()
+let knob = layout(1, "slider")
+slide(from: knob, to: CGPoint(x: knob.x + 60, y: knob.y))
+expect("slider w1 100", "a slider follows a drag")
+undisturbed("a slider")
+mark()
+slide(from: layout(1, "card"), to: layout(1, "drop"))
+expect("dropped w1 'a card'", "drag and drop inside a window")
+wait(4) { let now = MacState(); return now.pointer == before.pointer && now.front == before.front && now.others == before.others }
+undisturbed("a drag and drop, once it ended,")
 
 // MARK: The menu bar
 
@@ -651,6 +835,7 @@ mark()
 session.key(0x37, down: true); session.key(0x11, down: true); session.key(0x11, down: false); session.key(0x37, down: false)
 expect("menu 'Toggle Me' on", "a Command shortcut")
 
+undisturbed("the menu bar")
 mark()
 session.act(.stepBack)
 expect("resigned-key w1", "its window looks inactive while another app is used here")
@@ -726,16 +911,24 @@ check(badges() == 0, "still no sharing badge")
 // MARK: Sound
 
 do {
+    mark()
     lock.lock(); soundBytes = 0; lock.unlock()
+    let asked = uptimeNs()
     command("sound 1")
     if ProcessInfo.processInfo.environment["SOUND"] == "1" {
         func heard() -> Bool { lock.lock(); defer { lock.unlock() }; return soundBytes > 48_000 }
-        var plays = 1
-        while !wait(1.5, heard), plays < 4 {
-            plays += 1
-            command("sound 1")
+        func since(_ t: UInt64) -> Double { Double(uptimeNs() - t) / 1e6 }
+        // From when the app plays it: a busy Mac can take seconds to get there.
+        let plays = wait(10) { logged("sound started 1") }
+        let began = uptimeNs()
+        check(plays, String(format: "the app plays a sound %.0f ms after it is asked to", Double(began - asked) / 1e6) + (plays ? "" : ": the app logged [\(newLog())]"))
+        if plays {
+            wait(1.5, heard)
+            let ms = since(began)
+            check(heard(), String(format: "what the app plays: %d ms of it, %.0f ms after it began", soundBytes / 192, ms))
+            wait(3) { logged("sound finished") }
+            print("          the app logged [\(newLog())], and \(soundBytes / 192) ms were heard")
         }
-        check(heard(), "what the app plays: \(soundBytes / 192) ms of it" + (plays > 1 ? ", only the \(plays). time it played" : ""))
     }
 }
 

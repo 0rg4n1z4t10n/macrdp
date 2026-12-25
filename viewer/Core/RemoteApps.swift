@@ -16,6 +16,7 @@ extension Msg {
     static let windowMove: UInt8 = 37
     static let windowButton: UInt8 = 38
     static let windowScroll: UInt8 = 39
+    static let windowLeave: UInt8 = 44
     static let windowKeyframe: UInt8 = 40
     static let appAction: UInt8 = 41
     static let clipboard: UInt8 = 42
@@ -83,6 +84,8 @@ public enum RemoteAppAction: UInt8, Sendable {
     case activate = 1, hide, unhide, quit
     /// Another app is in use here: its windows are to look inactive.
     case stepBack
+    /// The remote Mac's pointer and front app are used for this app, or left alone.
+    case usePointer, sparePointer
 }
 
 /// One decoded picture of a window. The window is the top left part of the image.
@@ -233,6 +236,8 @@ public final class RemoteAppSession {
         send(Msg.windowMove) { w in w.u32(window); w.f32(Float(p.x)); w.f32(Float(p.y)) }
     }
 
+    /// The pointer went out of the window.
+    public func leave(_ window: UInt32) { send(Msg.windowLeave) { $0.u32(window) } }
     public func button(_ button: Int, down: Bool, _ window: UInt32, at p: CGPoint) {
         send(Msg.windowButton) { w in
             w.u32(window); w.u8(UInt8(clamping: button)); w.u8(down ? 1 : 0); w.f32(Float(p.x)); w.f32(Float(p.y))

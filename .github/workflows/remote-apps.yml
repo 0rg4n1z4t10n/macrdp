@@ -4,6 +4,13 @@ name: Remote apps
 # test on every push to master, with everything else).
 on:
   workflow_dispatch:
+    inputs:
+      os:
+        description: Runners, as a JSON list
+        default: '["macos-26", "macos-15"]'
+      probe:
+        description: Parts of tools/background/probe.sh to run too
+        default: ''
   push:
     branches: [claude/remote-apps-2z5wec]
     paths:
@@ -19,9 +26,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15]
+        os: ${{ fromJSON(inputs.os || '["macos-26", "macos-15"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Build the viewer
@@ -39,6 +46,19 @@ jobs:
           GUI: 0
           TOUR: 0
         run: tools/remoteapps/ci.sh out/apps-own --set apps-screen=own
+      - name: The same with that Mac's own pointer
+        if: always()
+        env:
+          MACRDP_PASSWORD: ci-secret
+          GUI: 0
+          TOUR: 0
+        run: tools/remoteapps/ci.sh out/apps-pointer --set apps-input=pointer
+      - name: Input to one app
+        if: always() && inputs.probe
+        env:
+          MODES: ${{ inputs.probe }}
+          NO_PAGES: 1
+        run: tools/background/probe.sh out/background
       - name: Upload test output
         if: always()
         uses: actions/upload-artifact@v4

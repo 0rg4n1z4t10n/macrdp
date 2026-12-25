@@ -40,6 +40,8 @@ else
 	build/viewerhost 3402 "$out/cert.pem" "$out/key.pem" "$@" > "$out/server.log" 2>&1 &
 fi
 pid=$!
+case " $* " in *" apps-input=pointer "*) export APPS_INPUT=pointer ;; esac
+case " $* " in *" apps-screen=own "*) export APPS_SCREEN=own ;; esac
 sleep 3
 rc=0
 [ -x build/macrdp ] || export SOUND=1
@@ -92,6 +94,8 @@ echo "---- pictures that came late ----"
 grep -a "its last picture" "$out/server.log" | head -20
 echo "---- sound ----"
 grep -a "sound" "$out/server.log" | head -20
+echo "---- windows put back ----"
+grep -a "goes back on top" "$out/server.log" | head -60
 echo "---- server log ----"
 grep -a "viewer\|window\|app\|display\|error\|gesture" "$out/server.log" | tail -90
 exit $rc
