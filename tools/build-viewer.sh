@@ -39,6 +39,10 @@ codesign --force --sign - "$out/macrdp-bench"
 xcrun -sdk macosx swiftc "${swiftflags[@]}" -target "$(uname -m)-apple-macos14.0" \
 	"${c[@]}" "${core[@]}" viewer/AppsBench/main.swift -o "$out/macrdp-apps-bench"
 codesign --force --sign - "$out/macrdp-apps-bench"
+# And for a trackpad's gestures (tools/gestures).
+xcrun -sdk macosx swiftc "${swiftflags[@]}" -target "$(uname -m)-apple-macos14.0" \
+	"${c[@]}" "${core[@]}" viewer/Apps/TrackpadGestures.swift viewer/GestureBench/main.swift -o "$out/macrdp-gesture-bench"
+codesign --force --sign - "$out/macrdp-gesture-bench"
 [ "$what" = bench ] && exit 0
 
 plist_common() { # name, executable, identifier

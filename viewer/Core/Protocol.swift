@@ -42,6 +42,7 @@ enum Msg {
     static let keyframe: UInt8 = 9
     static let codec: UInt8 = 10
     static let releaseAll: UInt8 = 11
+    static let gesture: UInt8 = 13
     /// From here on this side's messages are numbered (Link.swift).
     static let linked: UInt8 = 14
     static let numbered: UInt8 = 15

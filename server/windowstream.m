@@ -213,6 +213,9 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	// Not the best one, which can be twice the screen's.
 	c.captureResolution = SCCaptureResolutionAutomatic;
 	c.ignoreShadowsSingleWindow = YES;
+	// A menu's or a sheet's picture would hold the window that it is on.
+	if (@available(macOS 14.2, *))
+		c.includeChildWindows = NO;
 	return c;
 }
 

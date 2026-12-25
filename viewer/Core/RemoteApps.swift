@@ -19,6 +19,7 @@ extension Msg {
     static let windowKeyframe: UInt8 = 40
     static let appAction: UInt8 = 41
     static let clipboard: UInt8 = 42
+    static let windowGesture: UInt8 = 43
 
     static let response: UInt8 = 70
     static let app: UInt8 = 96
@@ -141,6 +142,7 @@ public final class RemoteAppSession {
     private let clock = ClockSync()
     private var pingTimer: DispatchSourceTimer?
     private var welcomed = false
+    private var takesGestures = false
     private var videos: [UInt32: Video] = [:] // network queue
 
     private let lock = NSLock()
@@ -244,6 +246,11 @@ public final class RemoteAppSession {
         }
     }
 
+    public func gesture(_ g: RemoteGesture, _ window: UInt32, at p: CGPoint) {
+        guard takesGestures else { return }
+        send(Msg.windowGesture, capacity: 48) { w in w.u32(window); w.f32(Float(p.x)); w.f32(Float(p.y)); g.write(&w) }
+    }
+
     public func key(_ code: UInt16, down: Bool) { send(Msg.key) { w in w.u16(code); w.u8(down ? 1 : 0) } }
     public func text(_ s: String) { send(Msg.text) { $0.str(s) } }
     public func releaseAll() { send(Msg.releaseAll) }
@@ -292,6 +299,7 @@ public final class RemoteAppSession {
                 return
             }
             welcomed = true
+            takesGestures = w.takesGestures
             onMain { self.onWelcome?(w) }
             startPings()
         case Msg.pong:

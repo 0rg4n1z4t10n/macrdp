@@ -165,6 +165,8 @@
 			out[i * 2] = (int16_t)lrintf(fmaxf(-1, fminf(1, l)) * 32767);
 			out[i * 2 + 1] = (int16_t)lrintf(fmaxf(-1, fminf(1, r)) * 32767);
 		}
+		if (!silent && _silent >= SILENCE_FRAMES)
+			MRDP_DBG("sound of process %d: it plays, after %.1f s of silence", _pid, (double)_silent / RATE);
 		_silent = silent ? _silent + frames : 0;
 		if (_silent < SILENCE_FRAMES)
 			_onSound(out, frames);

@@ -164,6 +164,25 @@ let before = logText().components(separatedBy: "down w1 pad").count
 click(CGPoint(x: here.minX + 200, y: here.minY + 110))
 check(wait(3) { logText().components(separatedBy: "down w1 pad").count > before }, "a click on it reaches the remote app")
 
+if let probe = ProcessInfo.processInfo.environment["GESTUREPROBE"] {
+    // The remote app, on this same Mac, soon comes in front of its window here and
+    // takes the next gesture itself. One that gets through shows the way is there;
+    // macrdp-apps-bench checks what macrdp makes of each.
+    var through: [String] = []
+    for ms in [5, 15, 25, 40, 60, 100] where through.isEmpty {
+        for (what, amount, there) in [("smart", "0", "smartmagnify w1"), ("rotate", "7", "rotate w1 7.00"),
+                                      ("magnify", "0.25", "magnify w1 0.250"), ("swipe", "1", "swipe w1 1,0")] {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: probe)
+            p.arguments = ["send", what, amount, "\(Int(here.minX + 200))", "\(Int(here.minY + 110))", "\(pid)", "\(ms)"]
+            try? p.run()
+            p.waitUntilExit()
+            if wait(1, { logText().contains(there) }) { through.append(what) }
+        }
+    }
+    print(through.isEmpty ? "      no gesture on it was early enough" : "ok    gestures on it reach the remote app: \(through)")
+}
+
 command("sheet 1")
 check(wait(4) { windows(of: pid).filter { $0.frame.width > 60 && $0.layer == 0 }.count >= 2 }, "a sheet comes with it: \(windows(of: pid).map { "\($0.frame) layer \($0.layer)" })")
 pause(0.8)

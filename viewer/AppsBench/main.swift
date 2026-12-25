@@ -486,6 +486,19 @@ mark()
 session.scroll(one, at: pad1, dx: 0, dy: -30, phase: 0, momentum: 0)
 expect("scroll w1", "a scroll")
 mark()
+session.gesture(RemoteGesture(RemoteGesture.magnify, phase: 1), one, at: pad1)
+session.gesture(RemoteGesture(RemoteGesture.magnify, phase: 2, value: 0.25), one, at: pad1)
+session.gesture(RemoteGesture(RemoteGesture.magnify, phase: 3), one, at: pad1)
+expect("magnify w1 0.250 phase 4", "a pinch")
+session.gesture(RemoteGesture(RemoteGesture.rotate, phase: 1), one, at: pad1)
+session.gesture(RemoteGesture(RemoteGesture.rotate, phase: 2, value: 7), one, at: pad1)
+session.gesture(RemoteGesture(RemoteGesture.rotate, phase: 3), one, at: pad1)
+expect("rotate w1 7.00 phase 4", "a turn")
+session.gesture(RemoteGesture(RemoteGesture.smartMagnify), one, at: pad1)
+expect("smartmagnify w1", "a double tap for smart zoom")
+session.gesture(RemoteGesture(RemoteGesture.pageSwipe, x: 1), one, at: pad1)
+expect("swipe w1 1,0", "a swipe to the previous page")
+mark()
 session.key(0x00, down: true); session.key(0x00, down: false)
 expect("key w1 0 'a'", "a key")
 mark()
@@ -568,6 +581,8 @@ func openAttached(_ what: String, _ act: () -> Void) -> Seen? {
     check(w.state.parent == one, String(format: "%@ came, attached to its window, %.0f ms after the click (%dx%d at %.0f,%.0f from it)", what, ms, w.width, w.height,
                                         w.state.frame.minX - first.state.frame.minX, w.state.frame.minY - first.state.frame.minY))
     pump(0.6)
+    check(abs(Double(w.width) - size.width * scale) < 2 && abs(Double(w.height) - size.height * scale) < 2,
+          "and stays so: \(w.width)x\(w.height)")
     printImage(what.replacingOccurrences(of: " ", with: "-"), w, side: 300)
     return w
 }
@@ -714,7 +729,13 @@ do {
     lock.lock(); soundBytes = 0; lock.unlock()
     command("sound 1")
     if ProcessInfo.processInfo.environment["SOUND"] == "1" {
-        check(wait(4) { lock.lock(); defer { lock.unlock() }; return soundBytes > 48_000 }, "what the app plays: \(soundBytes / 192) ms of it")
+        func heard() -> Bool { lock.lock(); defer { lock.unlock() }; return soundBytes > 48_000 }
+        var plays = 1
+        while !wait(1.5, heard), plays < 4 {
+            plays += 1
+            command("sound 1")
+        }
+        check(heard(), "what the app plays: \(soundBytes / 192) ms of it" + (plays > 1 ? ", only the \(plays). time it played" : ""))
     }
 }
 

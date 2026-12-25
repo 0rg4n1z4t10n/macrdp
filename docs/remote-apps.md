@@ -50,18 +50,19 @@ cover it on the remote Mac, and it is where you put it on yours.
   use another app.
 - **The clipboard,** both ways: text, styled text, pictures and whatever else
   apps copy, up to 12 MB. Not files.
-- **Keyboard and mouse:** shortcuts go to the app, scrolling is smooth and
-  works over windows that aren't in front.
+- **Keyboard, mouse and trackpad:** shortcuts go to the app, scrolling is
+  smooth and works over windows that aren't in front. Pinches, turns, smart
+  zoom, page swipes and Look Up go to the app in use, as on any Mac. Swipes
+  for Spaces and Mission Control stay your own Mac's.
 
 ## What gives it away, or doesn't work
 
 - **Files are the remote Mac's.** Open and save panels show its folders.
   Dragging files, or anything else, between a remote window and a local one
   doesn't work, nor does copying files.
+- **A short sound after a long silence** can get lost. The next one plays.
 - **While you resize a window,** its contents follow its edge a few frames
   behind.
-- **Trackpad gestures** other than scrolling (pinch, rotate, swipe between
-  pages, force click) don't reach the app.
 - **The keyboard layout is the remote Mac's.** Use the same one on both.
 - **Windows of other programs aren't shown:** macOS's permission questions,
   notifications, Spotlight, and an app's icons at the right of the menu bar.
