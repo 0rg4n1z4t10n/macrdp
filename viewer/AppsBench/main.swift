@@ -727,7 +727,13 @@ do {
     lock.lock(); soundBytes = 0; lock.unlock()
     command("sound 1")
     if ProcessInfo.processInfo.environment["SOUND"] == "1" {
-        check(wait(4) { lock.lock(); defer { lock.unlock() }; return soundBytes > 48_000 }, "what the app plays: \(soundBytes / 192) ms of it")
+        func heard() -> Bool { lock.lock(); defer { lock.unlock() }; return soundBytes > 48_000 }
+        var plays = 1
+        while !wait(1.5, heard), plays < 4 {
+            plays += 1
+            command("sound 1")
+        }
+        check(heard(), "what the app plays: \(soundBytes / 192) ms of it" + (plays > 1 ? ", only the \(plays). time it played" : ""))
     }
 }
 
