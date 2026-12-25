@@ -1,0 +1,23 @@
+name: Covered windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/remote-apps-2z5wec]
+    paths:
+      - tools/cover/**
+      - .github/workflows/cover.yml
+
+jobs:
+  cover:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p build
+          clang -fobjc-arc -O2 -Wall -mmacosx-version-min=15.0 -o build/coverprobe tools/cover/coverprobe.m \
+            -framework AppKit -framework CoreMedia -framework ScreenCaptureKit
+          for how in "100 none" "120 wake"; do
+            perl -e 'alarm 900; exec @ARGV' build/coverprobe $how || true
+          done

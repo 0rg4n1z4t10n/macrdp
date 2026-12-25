@@ -1,9 +1,9 @@
 // Research: does a covered window keep drawing once a 2x2 capture of its
 // display includes it (server/windowstream.m, keepDrawing), every time?
 //
-//   coverprobe ROUNDS [none|filter|config|list|second]
-// With 'none' it tries, on a miss, what brings the window back; with another it
-// does that 300 and 1000 ms after each keeper has started.
+//   coverprobe ROUNDS none|wake
+// Each round covers a new window, uncovers it and covers it again. With 'wake',
+// a second such capture runs for a moment 600 ms after each covering.
 
 #import <AppKit/AppKit.h>
 #import <CoreMedia/CoreMedia.h>
@@ -182,8 +182,7 @@ int main(int argc, char** argv)
 					((NSWindow*)w).backgroundColor = c;
 		}];
 		[NSRunLoop.mainRunLoop addTimer:t forMode:NSRunLoopCommonModes];
-		int never = 0, late = 0, bare = 0;
-		double sum = 0, most = 0;
+		int missed[2] = {0}, cured = 0;
 		for (int i = 0; i < rounds; i++)
 		{
 			@autoreleasepool
@@ -196,58 +195,36 @@ int main(int argc, char** argv)
 				Capture* own = [Capture new];
 				[own start:(CGWindowID)w.windowNumber keeper:NO queue:q];
 				until(4000, ^BOOL { return seen() && own.frames > 3; });
-				const double wait = (i % 6) * 40;
-				[cover orderFront:nil];
-				const double covered = now_ms();
-				until(wait, ^BOOL { return NO; });
 				Capture* keeper = [Capture new];
-				[keeper start:(CGWindowID)w.windowNumber keeper:YES queue:q];
-				const BOOL hid = until(1000, ^BOOL { return !seen(); });
-				const double hidAt = now_ms() - covered;
-				if (!hid)
-					bare++;
-				BOOL ok;
-				if ([how isEqualToString:@"none"])
-					ok = until(2500, seen);
-				else
+				for (int again = 0; again < 2; again++)
 				{
-					until(2000, ^BOOL { return keeper.started > 0; });
-					for (int n = 0; n < 2; n++)
+					[cover orderFront:nil];
+					const double covered = now_ms();
+					until((i % 6) * 40, ^BOOL { return NO; });
+					if (!again)
+						[keeper start:(CGWindowID)w.windowNumber keeper:YES queue:q];
+					if ([how isEqualToString:@"wake"])
 					{
-						const double at = keeper.started + (n ? 1000 : 300);
-						until(at - now_ms(), ^BOOL { return NO; });
-						[keeper nudge:how queue:q];
+						until(covered + 600 - now_ms(), ^BOOL { return NO; });
+						[keeper nudge:@"second" queue:q];
+						until(1100, ^BOOL { return NO; });
 					}
+					until(covered + 2200 - now_ms(), ^BOOL { return seen() && now_ms() > covered + 800; });
+					until(150, ^BOOL { return NO; });
+					const int before = own.frames;
+					until(200, ^BOOL { return NO; });
+					if (!seen())
+					{
+						missed[again]++;
+						printf("round %d: MISSED, covered %s; %d pictures in 200 ms; keeper: %s\n", i, again ? "again" : "first",
+						       own.frames - before, keeper.told.UTF8String);
+						[keeper nudge:@"second" queue:q];
+						const BOOL healed = until(1500, seen);
+						cured += healed;
+						printf("  with a second keeper: %d\n", healed);
+					}
+					[w orderFront:nil];
 					until(300, ^BOOL { return NO; });
-					ok = until(1000, seen);
-				}
-				const double ms = now_ms() - covered;
-				const int before = own.frames;
-				until(300, ^BOOL { return NO; });
-				const int drew = own.frames - before;
-				if (ok && drew > 3)
-				{
-					sum += ms;
-					most = MAX(most, ms);
-					if (ms > 2500)
-						late++;
-				}
-				else
-				{
-					never++;
-					printf("round %d: MISSED. keeper %.0f ms after the cover, hidden %d at %.0f ms, seen %d, %d pictures in 300 ms; keeper: %s\n", i, wait,
-					       hid, hidAt, seen(), drew, keeper.told.UTF8String);
-					BOOL healed = until(1500, seen);
-					printf("  with time: %d\n", healed);
-					NSArray* cures = @[ @"filter", @"config", @"list", @"second" ];
-					for (int n = 0; n < 4 && !healed; n++)
-					{
-						NSString* cure = cures[(never + n) % 4];
-						[keeper nudge:cure queue:q];
-						healed = until(1200, seen);
-						until(1000, ^BOOL { return NO; });
-						printf("  with %s: %d, a second later %d\n", cure.UTF8String, healed, seen());
-					}
 				}
 				[keeper stop];
 				[own stop];
@@ -257,8 +234,8 @@ int main(int argc, char** argv)
 				until(100, ^BOOL { return NO; });
 			}
 		}
-		printf("%d rounds, %s: %d missed, %d late, %d never hidden; back in sight after %.0f ms on average, %.0f at most\n", rounds, how.UTF8String,
-		       never, late, bare, sum / MAX(1, rounds - never), most);
+		printf("%d rounds, %s: %d missed when first covered, %d when covered again, %d of them cured by a second keeper\n", rounds, how.UTF8String,
+		       missed[0], missed[1], cured);
 	}
 	return 0;
 }
