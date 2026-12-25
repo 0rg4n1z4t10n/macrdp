@@ -403,7 +403,7 @@ typedef struct
 	CGRect _sidebarOf;
 	double _sidebar;
 	uint64_t _panesNs;
-	NSMutableDictionary<NSNumber*, NSValue*>* _entered; // this Mac's own pointer then, and the window's size
+	NSMutableDictionary<NSNumber*, NSValue*>* _entered; // and where this Mac's own pointer was then
 	NSInteger _dragCount; // of the drag pasteboard, at the press
 	BOOL _borrowed;       // this Mac's pointer is in use, for a drag and drop or Look Up
 	uint64_t _errand;
@@ -430,7 +430,6 @@ typedef struct
 	dispatch_queue_t _orderQueue;
 	CGPoint _shapeAt;      // under _frameLock
 	NSMutableDictionary<NSNumber*, NSValue*>* _pastTips; // tooltips that stay though the pointer left, and their sizes
-	atomic_uint _resizes;
 	BOOL _shapeWaiting;    // under _frameLock
 	uint64_t _shapeSerial;
 
@@ -519,13 +518,7 @@ typedef struct
 			const uint32_t n = get32(r);
 			const CGSize size = CGSizeMake(getf(r), getf(r));
 			if (!r->bad && size.width >= 1 && size.height >= 1)
-			{
-				atomic_fetch_add(&_resizes, 1);
-				dispatch_async(_inputQueue, ^{
-					[self->_entered removeObjectForKey:@(n)];
-				});
 				[self want:n size:size];
-			}
 			return YES;
 		}
 		case MSG_WINDOW_ACTION:
@@ -1577,16 +1570,14 @@ static uint64_t drawn_in(CGRect frame)
 	mrdp_input_aim(_input, to.pid, to.window, to.frame.origin);
 	_inside = to;
 	const CGPoint own = own_pointer();
-	const CGRect now = { own, to.frame.size };
 	NSValue* then = _entered[@(to.window)];
-	if (then && CGRectEqualToRect(NSRectToCGRect(then.rectValue), now))
+	if (then && CGPointEqualToPoint(NSPointToCGPoint(then.pointValue), own))
 		return;
-	_entered[@(to.window)] = [NSValue valueWithRect:NSRectFromCGRect(now)];
+	_entered[@(to.window)] = [NSValue valueWithPoint:NSPointFromCGPoint(own)];
 	const CGRect all = desktop();
 	const CGPoint at = CGPointMake(p.x + all.origin.x, p.y + all.origin.y);
 	NSMutableData* regions = [NSMutableData dataWithLength:MOST_REGIONS * sizeof(uint64_t)];
-	const size_t n = mrdp_direct_regions(to.pid, to.window, drags_take_events() ? 32 + 2 * atomic_load(&_resizes) : 0,
-	                                      regions.mutableBytes, MOST_REGIONS);
+	const size_t n = mrdp_direct_regions(to.pid, to.window, regions.mutableBytes, MOST_REGIONS);
 	void (^tell)(void) = ^{
 		mrdp_direct_enter(to.pid, to.window, regions.bytes, n, at, CGPointMake(at.x - to.frame.origin.x, at.y - to.frame.origin.y), to.frame.size.height);
 	};
