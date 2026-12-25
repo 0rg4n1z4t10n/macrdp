@@ -1,0 +1,27 @@
+name: Sound
+
+# Why a short sound of an app can get lost.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/remote-apps-2z5wec]
+    paths:
+      - tools/sound/**
+      - .github/workflows/sound.yml
+
+jobs:
+  sound:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p build
+          clang -fobjc-arc -O2 -mmacosx-version-min=15.0 -Wno-deprecated-declarations -o build/soundprobe tools/sound/soundprobe.m \
+            -framework AppKit -framework AVFoundation -framework CoreAudio -framework CoreMedia -framework ScreenCaptureKit
+      - run: |
+          sw_vers -productVersion; sysctl -n hw.ncpu
+          for how in "fresh" "fresh busy" "silence" "silence busy" "fresh busy awake"; do
+            perl -e 'alarm 110; exec @ARGV' build/soundprobe $how || true
+            pkill -x yes || true
+          done
