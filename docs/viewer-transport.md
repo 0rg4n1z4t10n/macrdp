@@ -178,20 +178,23 @@ be near the network's millisecond.
 In the last two TCP is the better one: it fills a link that is too slow more
 closely. macrdp itself makes smaller pictures then, which `linkbench` does not.
 
-The viewer itself (`viewer.sh`, macOS 15 on Apple silicon, same run): a page
-that scrolls, HEVC 4:4:4, 1024x768, about 4 Mbit/s and 20 pictures a second,
-which is what these virtual Macs manage. Milliseconds from macrdp's capture to
-the decoded picture. Twelve seconds each, so the last digits mean little.
+The viewer itself (`viewer.sh`, macOS 15 on Apple silicon, one run): a page
+that scrolls, HEVC 4:4:4, 1024x768, about 4 Mbit/s and 13 to 26 pictures a
+second, which is what these virtual Macs manage. Milliseconds from macrdp's
+capture to the decoded picture. Twelve seconds each, without loss four times
+and with 0.1% lost twice, averaged.
 
-| Network | Half within: TCP | UDP | 95% within: TCP | UDP | 99% within: TCP | UDP |
+| Network | Half within: TCP | UDP | 95% within: TCP | UDP | Longest time without a new picture: TCP | UDP |
 | --- | --- | --- | --- | --- | --- | --- |
-| no loss | 16 | 17 | 25 | 37 | 38 | 55 |
-| 0.1% lost | 25 | 21 | 67 | 63 | 179 | 105 |
-| 1% lost | 33 | 21 | 72 | 34 | 143 | 71 |
-| 3% lost | 62 | 20 | 277 | 28 | 617 | 69 |
-| half lost for 10 ms, every 0.4 s | 22 | 21 | 44 | 35 | 94 | 69 |
-| nothing for 100 ms, every 1.6 s | 20 | 23 | 116 | 79 | 282 | 203 |
-| delay varying by up to 10 ms | 32 | 28 | 89 | 57 | 161 | 81 |
+| no loss | 17 | 17 | 31 | 33 | 119 | 111 |
+| 0.1% lost | 21 | 23 | 42 | 38 | 118 | 113 |
+| 1% lost | 29 | 23 | 78 | 37 | 297 | 139 |
+| 3% lost | 71 | 23 | 365 | 31 | 941 | 138 |
+| half lost for 10 ms, every 0.4 s | 27 | 24 | 80 | 46 | 151 | 114 |
+| nothing for 100 ms, every 1.6 s | 27 | 26 | 340 | 136 | 552 | 261 |
+| delay varying by up to 10 ms | 37 | 33 | 141 | 64 | 191 | 156 |
 
-With UDP blocked it signs in and shows the picture by TCP, with nothing to do.
-None of this was measured between two real Macs, on an iPhone or on real Wi-Fi.
+An earlier run says the same: with 3% lost, 95% within 277 ms by TCP and 28 by
+UDP. With UDP blocked the viewer signs in and shows the picture by TCP, with
+nothing to do. None of this was measured between two real Macs, on an iPhone or
+on real Wi-Fi.
