@@ -726,16 +726,24 @@ check(badges() == 0, "still no sharing badge")
 // MARK: Sound
 
 do {
+    mark()
     lock.lock(); soundBytes = 0; lock.unlock()
+    let asked = uptimeNs()
     command("sound 1")
     if ProcessInfo.processInfo.environment["SOUND"] == "1" {
         func heard() -> Bool { lock.lock(); defer { lock.unlock() }; return soundBytes > 48_000 }
-        var plays = 1
-        while !wait(1.5, heard), plays < 4 {
-            plays += 1
-            command("sound 1")
+        func since(_ t: UInt64) -> Double { Double(uptimeNs() - t) / 1e6 }
+        // From when the app plays it: a busy Mac can take seconds to get there.
+        let plays = wait(10) { logged("sound started 1") }
+        let began = uptimeNs()
+        check(plays, String(format: "the app plays a sound %.0f ms after it is asked to", Double(began - asked) / 1e6) + (plays ? "" : ": the app logged [\(newLog())]"))
+        if plays {
+            wait(1.5, heard)
+            let ms = since(began)
+            check(heard(), String(format: "what the app plays: %d ms of it, %.0f ms after it began", soundBytes / 192, ms))
+            wait(3) { logged("sound finished") }
+            print("          the app logged [\(newLog())], and \(soundBytes / 192) ms were heard")
         }
-        check(heard(), "what the app plays: \(soundBytes / 192) ms of it" + (plays > 1 ? ", only the \(plays). time it played" : ""))
     }
 }
 
