@@ -12,7 +12,7 @@ on:
 jobs:
   sound:
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -21,7 +21,7 @@ jobs:
             -framework AppKit -framework AVFoundation -framework CoreAudio -framework CoreMedia -framework ScreenCaptureKit
       - run: |
           sw_vers -productVersion; sysctl -n hw.ncpu
-          for how in "fresh streams" "fresh streams busy" "silence streams busy" "fresh streams busy" "fresh streams busy awake"; do
+          for how in "fresh streams" "silence streams" "fresh streams" "fresh streams awake"; do
             perl -e 'alarm 110; exec @ARGV' build/soundprobe $how || true
-            pkill -x yes || true
+            pkill -9 soundprobe || true
           done
