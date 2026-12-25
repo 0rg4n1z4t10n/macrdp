@@ -1,11 +1,12 @@
 // soundprobe: whether a capture of one app hears the app's first sound, and
 // what makes it miss one.
 //
-//   soundprobe fresh|silence [busy] [awake]
+//   soundprobe fresh|silence [busy] [awake] [streams]
 //
 // fresh: new apps, each playing two sounds. silence: one app, after longer and
 // longer silences. busy: with every processor taken. awake: with the output
-// device kept running by this program.
+// device kept running by this program. streams: the app draws in seven windows
+// all the time, and each is captured.
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <CoreAudio/CoreAudio.h>
@@ -16,6 +17,7 @@
 #include <math.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdatomic.h>
 #include <unistd.h>
 
 extern char** environ;
@@ -40,7 +42,20 @@ static void run_for(double s)
 }
 @end
 
-static int player(void)
+@interface Moving : NSView
+@end
+@implementation Moving
+- (void)drawRect:(NSRect)r
+{
+	static int n;
+	[[NSColor colorWithHue:(n++ % 360) / 360.0 saturation:0.5 brightness:0.9 alpha:1] setFill];
+	NSRectFill(self.bounds);
+	for (int i = 0; i < 12; i++)
+		[[NSString stringWithFormat:@"%d some text that changes %d", i, n] drawAtPoint:NSMakePoint(10, 20 * i) withAttributes:nil];
+}
+@end
+
+static int player(BOOL draws)
 {
 	NSApplication* app = NSApplication.sharedApplication;
 	app.activationPolicy = NSApplicationActivationPolicyRegular;
@@ -49,6 +64,25 @@ static int player(void)
 	                                            backing:NSBackingStoreBuffered
 	                                              defer:NO];
 	[w orderFrontRegardless];
+	NSMutableArray<Moving*>* views = [NSMutableArray array];
+	for (int i = 0; draws && i < 7; i++)
+	{
+		NSWindow* m = [[NSWindow alloc] initWithContentRect:NSMakeRect(60 + 36 * i, 300 - 30 * i, 460, 300)
+		                                          styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskResizable
+		                                            backing:NSBackingStoreBuffered
+		                                              defer:NO];
+		m.releasedWhenClosed = NO;
+		m.contentView = [Moving new];
+		[views addObject:(Moving*)m.contentView];
+		[m orderFrontRegardless];
+	}
+	if (draws)
+		[NSTimer scheduledTimerWithTimeInterval:1 / 60.0
+		                                repeats:YES
+		                                  block:^(NSTimer* t) {
+			                                  for (Moving* v in views)
+				                                  v.needsDisplay = YES;
+		                                  }];
 	Player* delegate = [Player new];
 	NSSound* glass = [NSSound soundNamed:@"Glass"];
 	glass.delegate = delegate;
@@ -157,6 +191,48 @@ static Ear* listen_to(pid_t pid)
 	return e;
 }
 
+@interface Eye : NSObject <SCStreamOutput>
+@property(nonatomic) SCStream* stream;
+@end
+static atomic_int g_frames;
+@implementation Eye
+- (void)stream:(SCStream*)s didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)type
+{
+	if (CMSampleBufferGetImageBuffer(sb))
+		atomic_fetch_add(&g_frames, 1);
+}
+@end
+
+static NSArray<Eye*>* look_at(pid_t pid)
+{
+	SCShareableContent* c = content();
+	NSMutableArray* eyes = [NSMutableArray array];
+	for (SCWindow* w in c.windows)
+	{
+		if (w.owningApplication.processID != pid || w.frame.size.width < 300)
+			continue;
+		for (int k = 0; k < 2; k++)
+		{
+			SCStreamConfiguration* g = [SCStreamConfiguration new];
+			g.width = k ? 2 : (size_t)w.frame.size.width * 2;
+			g.height = k ? 2 : (size_t)w.frame.size.height * 2;
+			g.minimumFrameInterval = CMTimeMake(1, 60);
+			Eye* e = [Eye new];
+			SCContentFilter* f = k ? [[SCContentFilter alloc] initWithDisplay:c.displays.firstObject includingWindows:@[ w ]]
+			                       : [[SCContentFilter alloc] initWithDesktopIndependentWindow:w];
+			e.stream = [[SCStream alloc] initWithFilter:f configuration:g delegate:nil];
+			[e.stream addStreamOutput:e type:SCStreamOutputTypeScreen sampleHandlerQueue:dispatch_queue_create("eye", 0) error:nil];
+			((void (*)(id, SEL, long))objc_msgSend)(e.stream, NSSelectorFromString(@"setClientOutputType:"), 0);
+			[e.stream startCaptureWithCompletionHandler:^(NSError* x) {
+				if (x)
+					printf("      a window's capture: %s\n", x.localizedDescription.UTF8String);
+			}];
+			[eyes addObject:e];
+		}
+	}
+	return eyes;
+}
+
 static AudioObjectID output(void)
 {
 	AudioObjectPropertyAddress a = { kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, 0 };
@@ -207,7 +283,7 @@ static void one(int to, NSArray<Ear*>* ears, const char* what)
 	fflush(stdout);
 }
 
-static pid_t launch(const char* self, int* to)
+static pid_t launch(const char* self, BOOL draws, int* to)
 {
 	int p[2];
 	pipe(p);
@@ -216,7 +292,7 @@ static pid_t launch(const char* self, int* to)
 	posix_spawn_file_actions_adddup2(&actions, p[0], 0);
 	posix_spawn_file_actions_addclose(&actions, p[1]);
 	pid_t pid = 0;
-	char* args[] = { (char*)self, "player", NULL };
+	char* args[] = { (char*)self, "player", draws ? "draws" : NULL, NULL };
 	posix_spawn(&pid, self, &actions, NULL, args, environ);
 	close(p[0]);
 	*to = p[1];
@@ -230,16 +306,18 @@ int main(int argc, char** argv)
 		setvbuf(stdout, NULL, _IOLBF, 0);
 		signal(SIGPIPE, SIG_IGN);
 		if (argc > 1 && !strcmp(argv[1], "player"))
-			return player();
+			return player(argc > 2);
 		[NSApplication sharedApplication];
-		BOOL busy = NO, awake = NO, silence = NO;
+		BOOL busy = NO, awake = NO, silence = NO, streams = NO;
 		for (int i = 1; i < argc; i++)
 		{
 			busy = busy || !strcmp(argv[i], "busy");
 			awake = awake || !strcmp(argv[i], "awake");
+			streams = streams || !strcmp(argv[i], "streams");
 			silence = silence || !strcmp(argv[i], "silence");
 		}
-		printf("==== %s%s%s\n", silence ? "silence" : "fresh", busy ? " busy" : "", awake ? " awake" : "");
+		printf("==== %s%s%s%s\n", silence ? "silence" : "fresh", busy ? " busy" : "", awake ? " awake" : "",
+		       streams ? " streams" : "");
 		watch_output();
 		NSMutableArray* tasks = [NSMutableArray array];
 		for (NSUInteger i = 0; busy && i < NSProcessInfo.processInfo.activeProcessorCount * 3; i++)
@@ -268,7 +346,7 @@ int main(int argc, char** argv)
 		for (int r = 0; r < rounds; r++)
 		{
 			int to = -1;
-			const pid_t pid = launch(argv[0], &to);
+			const pid_t pid = launch(argv[0], streams, &to);
 			Ear* its = nil;
 			for (int i = 0; i < 40 && !its; i++)
 			{
@@ -278,7 +356,11 @@ int main(int argc, char** argv)
 			if (!its)
 				printf("the app isn't listed\n");
 			NSArray* ears = its ? @[ mac, its ] : @[ mac ];
-			run_for(1);
+			NSArray<Eye*>* eyes = streams ? look_at(pid) : @[];
+			atomic_store(&g_frames, 0);
+			run_for(streams ? 3 : 1);
+			if (streams)
+				printf("      %d captures, %d pictures a second\n", (int)eyes.count, atomic_load(&g_frames) / 3);
 			one(to, ears, "first sound");
 			if (silence)
 				for (int i = 0; i < 4; i++)
@@ -290,6 +372,9 @@ int main(int argc, char** argv)
 				}
 			else
 				one(to, ears, "second sound");
+			for (Eye* e in eyes)
+				[e.stream stopCaptureWithCompletionHandler:^(NSError* x){
+				}];
 			[its.stream stopCaptureWithCompletionHandler:^(NSError* e){
 			}];
 			close(to);
