@@ -47,6 +47,14 @@
 
 - (void)setOutputWidth:(int)width height:(int)height;
 
+// Whether the Mac's pointer is part of the picture (NO unless set). On the
+// queue given to init.
+- (void)showPointer:(BOOL)show;
+
+// Once started: a window that the pictures don't show, from a moment after
+// this. 0: none.
+- (void)leaveOut:(uint32_t)window;
+
 // Set before start: how many pictures ScreenCaptureKit may have ready at
 // once (default 6), and whether to read a Retina screen at its size in
 // points (nominal) rather than at its full pixels (best, the default).

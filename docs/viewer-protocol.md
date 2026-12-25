@@ -37,6 +37,8 @@ byte, then its fields, little-endian. `str` is a 16-bit length and UTF-8.
 | 10 | codec | u8 codec (1 to 3): switch to it |
 | 11 | release all | (none): lift every key and button, and end every gesture |
 | 13 | gesture | u8 what, u8 phase, f32 value, f32 x, f32 y: see [Gestures](#gestures). From version 4. |
+| 16 | mode | u8 mode (1 watch, 2 guide, 3 control), str name: see [Modes](#modes). From version 5. |
+| 17 | guide | u8 what (0 the pointer is here, 1 pressed, 2 let go, 3 it went out of the picture), f32 x, f32 y (picture pixels). From version 5. |
 | 14, 15 | linked, numbered | see [viewer-transport.md](viewer-transport.md) |
 | 20 | ask number | 32 bytes |
 
@@ -74,10 +76,38 @@ happen where the pointer is. The phase is as a scroll's.
 16 to 29 are the Dock's: 16 plus macOS's number for the motion
 (IOHIDGestureMotion), less one.
 
+### Modes
+
+A connection watches (1), guides (2) or controls (3). It controls unless it
+says otherwise with a mode message, at any time and as often as it likes. The
+Mac's user sets the most it may do, for everybody or for this connection, also
+while it is connected. The lower of the two is in force. macrdp says which one
+that is with a mode now message (73): after the welcome, after every mode
+message, and whenever the Mac's user changes something.
+
+- **Watching:** macrdp drops everything that would do something on the Mac,
+  whoever sent it: pointer, keys, text, scrolling, gestures, the clipboard, and
+  what sizes, closes, opens or quits an app's windows. What was held down is let
+  go when it starts. Requests are refused but for those that look: info,
+  displays, screenshot, state, ui.tree, apps.list, apps.icon and menu. The
+  Mac's own pointer is part of the picture, since the viewer's is somewhere
+  else.
+- **Guiding:** the same, but guide messages (17, and 45 for an app's window)
+  show the Mac's user a second pointer with the name on it. A press puts a ring
+  there, and moving while pressed draws a line; both fade once let go. They go
+  over every space and full screen app, and take no clicks. The rings and lines
+  are in the picture of the whole screen. The guide's own pointer is left out of
+  it, as the viewer draws that one.
+
+A viewer's settings can't undo this: `server/modes.m` holds the permission, and
+every way in asks it. RDP clients and macrdp-mcp go by it too. RDP has no
+message for pointing things out, so a client that may do that only watches.
+
 ## macrdp to viewer
 
 | Type | Name | Fields |
 | --- | --- | --- |
+| 73 | mode now | u8 mode in force, u8 the most allowed (as in mode), u32 the colour of the guide's pointer (0xRRGGBB, 0 while it doesn't guide). From version 5. |
 | 64 | welcome | u16 version, u8 signed in, str why not, u32 width, u32 height, u8 codec, f32 display width, f32 display height (points), str host name |
 | 65 | format | u8 codec, u32 width, u32 height, u8 count, then each parameter set (VPS, SPS, PPS; or SPS, PPS): u16 length and the NAL unit. Comes before every keyframe. |
 | 66 | picture | u32 number, u8 flags (1 keyframe, 2 refresh of a still screen), u64 capture time (macrdp's clock, ns), u32 encode time (µs), u32 wait before encoding (µs), then the picture: NAL units, each after a 4-byte big-endian length |
@@ -173,6 +203,7 @@ the window into one on its screen.
 | 42 | clipboard | what was copied on the viewer's side |
 | 43 | window gesture | u32 window, f32 x, f32 y, then as gesture. Not the Dock's (16 and up). From version 4. |
 | 44 | window leave | u32 window: the pointer went out of it |
+| 45 | window guide | u32 window, then as guide, from the window's top left. Shown on the Mac only where that window is in sight. From version 5. |
 
 ### macrdp to viewer
 

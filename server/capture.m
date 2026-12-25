@@ -132,6 +132,8 @@ static CVPixelBufferRef copy_frame(mrdp_frame_pool *fp, CVPixelBufferRef src)
 	size_t _audioBufferFrames;
 	// Our own copies of the captured frames (see copy_frame).
 	mrdp_frame_pool _pool;
+	SCStreamConfiguration *_cfg;
+	BOOL _pointer;
 }
 @end
 
@@ -213,7 +215,7 @@ static CVPixelBufferRef copy_frame(mrdp_frame_pool *fp, CVPixelBufferRef src)
 	cfg.colorSpaceName = kCGColorSpaceSRGB;
 	cfg.minimumFrameInterval = CMTimeMake(1, _fps);
 	cfg.queueDepth = _queueDepth >= 3 ? _queueDepth : 6;
-	cfg.showsCursor = NO;
+	cfg.showsCursor = _pointer;
 	cfg.scalesToFit = YES;
 	// A screen of another shape than the frame is centred, with black bars
 	// (the session maps the pointer around them), never stretched.
@@ -230,6 +232,7 @@ static CVPixelBufferRef copy_frame(mrdp_frame_pool *fp, CVPixelBufferRef src)
 		cfg.excludesCurrentProcessAudio = YES;
 	}
 
+	_cfg = cfg;
 	_stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
 	NSError *err = nil;
 	if (![_stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:_queue error:&err])
@@ -263,6 +266,52 @@ static CVPixelBufferRef copy_frame(mrdp_frame_pool *fp, CVPixelBufferRef src)
 	          _displayID, _width, _height, _fps, _nominalResolution ? "nominal" : "best",
 	          (int)cfg.queueDepth);
 	return YES;
+}
+
+- (void)showPointer:(BOOL)show
+{
+	if (show == _pointer)
+		return;
+	_pointer = show;
+	_cfg.showsCursor = show;
+	[_stream updateConfiguration:_cfg
+	           completionHandler:^(NSError *e) {
+		           if (e)
+			           MRDP_ERR("showing the pointer in the picture: %s", e.localizedDescription.UTF8String);
+	           }];
+}
+
+- (void)leaveOut:(uint32_t)window
+{
+	__weak MRDPCapture *weak = self;
+	[SCShareableContent
+	    getShareableContentExcludingDesktopWindows:NO
+	                           onScreenWindowsOnly:NO
+	                             completionHandler:^(SCShareableContent *content, NSError *error) {
+		                             MRDPCapture *me = weak;
+		                             if (!me)
+			                             return;
+		                             NSMutableArray<SCWindow *> *out = [NSMutableArray array];
+		                             for (SCWindow *w in content.windows)
+		                             {
+			                             if (window && w.windowID == window)
+				                             [out addObject:w];
+		                             }
+		                             if (window && !out.count)
+			                             MRDP_ERR("window %u can't be left out of the picture", window);
+		                             dispatch_async(me->_queue, ^{
+			                             if (!me->_stream)
+				                             return;
+			                             SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:me->_display
+			                                                                               excludingWindows:out];
+			                             [me->_stream updateContentFilter:filter
+			                                            completionHandler:^(NSError *e) {
+				                                            if (e)
+					                                            MRDP_ERR("leaving a window out: %s",
+					                                                     e.localizedDescription.UTF8String);
+			                                            }];
+		                             });
+	                             }];
 }
 
 - (void)stop

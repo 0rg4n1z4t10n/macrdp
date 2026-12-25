@@ -84,6 +84,7 @@ final class AgentSession {
         o.decodeBGRA = true
         o.readClock = false
         o.udp = false
+        o.name = "macrdp-mcp"
         o.trustNewCertificate = trustNewCertificate
         viewer = ViewerSession(endpoint: endpoint, hostKey: hostKey, options: o, renderer: nil)
     }
@@ -287,11 +288,19 @@ final class AgentSession {
 
     // MARK: Input
 
+    /// The person at that Mac can limit what others do there, at any time.
+    private func mayAct() throws {
+        if let why = closedReason { throw ToolError("The session \(name) is closed: \(why)") }
+        guard viewer.modes.mode == .control else {
+            throw ToolError("The Mac \(label) is set so that you can only look at it. Whoever uses it can change that in macrdp's menu there.")
+        }
+    }
+
     func markAction() { lock.locked { _lastActionNs = uptimeNs() } }
 
     /// action: move, down or up. point: the display's own points.
     func pointer(_ action: String, display: UInt32, at point: CGPoint, button: Int = 0) async throws {
-        if let why = closedReason { throw ToolError("The session \(name) is closed: \(why)") }
+        try mayAct()
         markAction()
         if version >= 2 {
             _ = try await request("pointer", ["display": Int(display), "x": Double(point.x), "y": Double(point.y),
@@ -309,20 +318,20 @@ final class AgentSession {
     }
 
     func key(_ code: UInt16, down: Bool) throws {
-        if let why = closedReason { throw ToolError("The session \(name) is closed: \(why)") }
+        try mayAct()
         markAction()
         viewer.key(code, down: down)
     }
 
     func text(_ s: String) throws {
-        if let why = closedReason { throw ToolError("The session \(name) is closed: \(why)") }
+        try mayAct()
         markAction()
         viewer.text(s)
     }
 
     /// phase as a trackpad's: 1 began, 2 changed, 3 ended.
     func scroll(dx: Double, dy: Double, phase: Int = 0) throws {
-        if let why = closedReason { throw ToolError("The session \(name) is closed: \(why)") }
+        try mayAct()
         markAction()
         viewer.scroll(dx: dx, dy: dy, phase: phase)
     }

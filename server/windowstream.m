@@ -205,7 +205,7 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	c.width = _streamWidth;
 	c.height = _streamHeight;
 	c.scalesToFit = NO;
-	c.showsCursor = NO;
+	c.showsCursor = _showsPointer;
 	c.pixelFormat = kCVPixelFormatType_32BGRA;
 	c.colorSpaceName = kCGColorSpaceSRGB;
 	c.backgroundColor = NSColor.clearColor.CGColor;
@@ -389,6 +389,19 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	});
 }
 
+- (void)setShowsPointer:(BOOL)shows
+{
+	dispatch_async(_queue, ^{
+		if (shows == self->_showsPointer)
+			return;
+		self->_showsPointer = shows;
+		if (self->_stream && !self->_starting)
+			[self->_stream updateConfiguration:[self configuration]
+			                 completionHandler:^(NSError* e){
+			                 }];
+	});
+}
+
 - (void)setHidden:(BOOL)hidden
 {
 	if (hidden == _hidden)
@@ -506,6 +519,7 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 	mrdp_stream_without_badge(stream);
 	_stream = stream;
 	const size_t w = _streamWidth, h = _streamHeight;
+	const BOOL pointer = _showsPointer;
 	_starting = YES;
 	[stream startCaptureWithCompletionHandler:^(NSError* failed) {
 		dispatch_async(self->_queue, ^{
@@ -515,7 +529,7 @@ static void choose_canvas(int w, int h, int* cw, int* ch)
 				self->_stream = nil;
 				[self retry:failed.localizedDescription];
 			}
-			else if (self->_stream == stream && (w != self->_streamWidth || h != self->_streamHeight))
+			else if (self->_stream == stream && (w != self->_streamWidth || h != self->_streamHeight || pointer != self->_showsPointer))
 				[stream updateConfiguration:[self configuration]
 			                 completionHandler:^(NSError* e){
 			                 }];

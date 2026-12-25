@@ -39,6 +39,7 @@ typedef struct
 	int transport;      // mrdp_transport
 	int appsDisplay;    // remote apps' windows go on a virtual display of their own
 	int appsPointer;    // remote apps are worked with this Mac's own pointer
+	int othersMay;      // mrdp_mode: the most a new connection may do (modes.h)
 	int viewerUDP;      // macrdp Viewer gets its pictures by UDP where that works
 } mrdp_config;
 

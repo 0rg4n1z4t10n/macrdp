@@ -22,6 +22,7 @@ enum Screen {
 
 struct RemoteScreen: UIViewRepresentable {
     let model: ViewerModel
+    let mode: ViewerMode
     func makeUIView(context: Context) -> PhoneScreenView {
         let v = PhoneScreenView(model: model)
         PhoneScreenView.current = v
@@ -40,6 +41,7 @@ struct ScreenControls: View {
             HStack(spacing: 14) {
                 Spacer()
                 if shown {
+                    ModeMenu(model: model) { Image(systemName: model.mode.symbol) }
                     Button { PhoneScreenView.current?.toggleKeyboard() } label: {
                         Image(systemName: "keyboard")
                     }
@@ -72,6 +74,8 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private let model: ViewerModel
     private let cursorLayer = CALayer()
     private var shapeKey: ObjectIdentifier?
+    private var shownMode: ViewerMode?
+    private var guideImage: CGImage?
     /// Where our pointer is, in picture pixels.
     private var pointer = CGPoint(x: 100, y: 100)
     private var lastPan = CGPoint.zero
@@ -187,6 +191,18 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     // MARK: The pointer
 
     func updateCursor() {
+        if model.mode != shownMode {
+            shownMode = model.mode
+            shapeKey = nil
+            guideImage = nil
+        }
+        if model.mode == .guide {
+            if guideImage == nil {
+                guideImage = GuidePointer.image(model.session?.modes.colour ?? 0)
+                cursorLayer.contents = guideImage
+            }
+            return placeCursor()
+        }
         if let image = model.cursorImage {
             let key = ObjectIdentifier(image)
             if key != shapeKey {
@@ -205,7 +221,18 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     private func placeCursor() {
-        guard let image = model.cursorImage else {
+        if model.mode == .guide {
+            let r = pictureRect
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            cursorLayer.isHidden = false
+            cursorLayer.frame = CGRect(origin: CGPoint(x: r.minX + pointer.x / scale - GuidePointer.tip.x,
+                                                       y: r.minY + pointer.y / scale - GuidePointer.tip.y), size: GuidePointer.size)
+            CATransaction.commit()
+            return
+        }
+        // While watching, the Mac's pointer is in the picture.
+        guard model.mode == .control, let image = model.cursorImage else {
             cursorLayer.isHidden = true
             return
         }
@@ -220,6 +247,13 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         CATransaction.commit()
     }
 
+    /// Whether what was just done has no use in this mode.
+    private func refuses(_ least: ViewerMode) -> Bool {
+        if model.mode >= least { return false }
+        model.refused()
+        return true
+    }
+
     private func sendPointer() {
         clampPointer()
         placeCursor()
@@ -232,6 +266,7 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         let t = g.translation(in: self)
         switch g.state {
         case .began:
+            if refuses(.guide) { return }
             lastPan = t
         case .changed:
             let dx = t.x - lastPan.x, dy = t.y - lastPan.y
@@ -255,6 +290,7 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     @objc private func onRightTap(_ g: UITapGestureRecognizer) { click(1) }
 
     private func click(_ b: Int) {
+        if refuses(b == 0 ? .guide : .control) { return }
         model.session?.button(b, down: true, x: pointer.x, y: pointer.y)
         model.session?.button(b, down: false, x: pointer.x, y: pointer.y)
     }
@@ -263,6 +299,7 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         let p = g.location(in: self)
         switch g.state {
         case .began:
+            if refuses(.guide) { return }
             dragging = true
             lastPan = p
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -283,6 +320,7 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         let t = g.translation(in: self)
         switch g.state {
         case .began:
+            if refuses(.control) { return }
             stopMomentum()
             lastScroll = t
             model.session?.scroll(dx: 0, dy: 0, phase: 1)
@@ -364,6 +402,7 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     // A mouse or trackpad on an iPad: the pointer goes where it is.
     @objc private func onHover(_ g: UIHoverGestureRecognizer) {
+        if g.state == .ended { model.session?.leave() }
         guard g.state == .changed || g.state == .began else { return }
         pointer = toPicture(g.location(in: self))
         sendPointer()
@@ -404,6 +443,7 @@ final class PhoneScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     override var canBecomeFirstResponder: Bool { true }
 
     func toggleKeyboard() {
+        if !isFirstResponder, refuses(.control) { return }
         if isFirstResponder { _ = resignFirstResponder() } else { _ = becomeFirstResponder() }
     }
 

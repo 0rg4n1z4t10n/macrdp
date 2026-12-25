@@ -18,9 +18,9 @@ macrdp that has it.
    and waits.
 2. A popup comes up on the remote Mac, on top of everything, with your name,
    where the request comes from and six digits. Read each other the digits.
-3. If they are the same, the person there picks what you may do (**Watch**,
-   **Guide** or **Control**; Watch unless they change it, and never more than
-   the Mac's own limit) and clicks **Accept**.
+3. If they are the same, the person there picks what you may do (**Only
+   Watch**, **Point Things Out** or **Control**; watching unless they change
+   it, and never more than macrdp's menu allows) and clicks **Accept**.
 
 While you are connected, a small panel on the remote Mac says so. There the
 person can change what you may do, and **Stop** ends it at once, as does the

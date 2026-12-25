@@ -18,6 +18,17 @@ struct DiscoveredMac: Identifiable, Hashable {
     var id: String { name }
 }
 
+/// Who this is, for the person at the remote Mac.
+enum Person {
+    static var name: String {
+        #if os(iOS)
+        return UIDevice.current.name
+        #else
+        return NSFullUserName()
+        #endif
+    }
+}
+
 enum PictureSize: String, CaseIterable, Identifiable {
     case fit, half, full
     var id: String { rawValue }
@@ -76,6 +87,11 @@ final class ViewerModel: ObservableObject {
     /// Where the Mac's pointer is, in picture pixels.
     @Published var remoteCursor = CGPoint.zero
 
+    @Published private(set) var mode = ViewerMode.control
+    /// Shown over the picture for a moment.
+    @Published private(set) var notice: String?
+    private var noticeEnds: DispatchWorkItem?
+
     let renderer = FrameRenderer()
     /// The last two minutes of statistics, a second each.
     private(set) var history: [ViewerStats] = []
@@ -122,6 +138,7 @@ final class ViewerModel: ObservableObject {
                 self.phase = .asking(code: code, until: until, accepted: true)
             } else {
                 self.phase = .connected
+                self.modeChanged(limited: false)
             }
         }
         s.onClose = { [weak self, weak s] message, fingerprint in
@@ -142,15 +159,55 @@ final class ViewerModel: ObservableObject {
             self.history.append(st)
             if self.history.count > 120 { self.history.removeFirst(self.history.count - 120) }
         }
+        s.onMode = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.modeChanged(limited: true)
+        }
         s.onCursorShape = { [weak self] image, hot in
             self?.cursorImage = image
             self?.cursorHot = hot
         }
         s.onCursorPosition = { [weak self] p in self?.remoteCursor = p }
         session = s
+        mode = options.mode
         history.removeAll()
         phase = .connecting
         s.start()
+    }
+
+    // MARK: Watching, guiding, controlling
+
+    func allows(_ m: ViewerMode) -> Bool { session?.modes.allows(m) ?? false }
+
+    func setMode(_ m: ViewerMode) {
+        session?.setMode(m)
+        modeChanged(limited: false)
+    }
+
+    private func modeChanged(limited: Bool) {
+        guard let modes = session?.modes else { return }
+        let now = modes.mode
+        guard now != mode || now != modes.wanted else { return objectWillChange.send() }
+        let same = now == mode
+        mode = now
+        if now == modes.wanted { return tell(now.doing) }
+        if same && limited { return objectWillChange.send() }
+        if modes.most < modes.wanted {
+            tell(now == .guide ? "That Mac lets you point things out, not control it" : "That Mac only lets you watch")
+        } else {
+            tell("Only watching: pointing things out needs a newer macrdp on that Mac")
+        }
+    }
+
+    /// Something that this mode doesn't do was tried.
+    func refused() { tell(mode == .guide ? "Pointing things out: your keys and scrolling stay here" : "Only watching: nothing you do here reaches that Mac") }
+
+    private func tell(_ text: String) {
+        noticeEnds?.cancel()
+        notice = text
+        let ends = DispatchWorkItem { [weak self] in self?.notice = nil }
+        noticeEnds = ends
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: ends)
     }
 
     /// The last minute in a few lines, to paste somewhere.
@@ -191,6 +248,7 @@ final class ViewerModel: ObservableObject {
     func sameCode() {
         session?.rememberCertificate()
         phase = .connected
+        modeChanged(limited: false)
     }
 
     func disconnect() {

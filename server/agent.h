@@ -32,3 +32,7 @@ typedef void (^MRDPAgentReply)(BOOL ok, NSString* error, NSDictionary* result, N
 // reply when done, from any thread.
 void mrdp_agent_request(const mrdp_agent_context* ctx, NSString* method, NSDictionary* args,
                         NSData* payload, MRDPAgentReply reply);
+
+// Whether a request changes nothing on this Mac, nor takes anything from it
+// that isn't on its screen: what a connection that only watches may ask.
+BOOL mrdp_agent_only_looks(NSString* method);

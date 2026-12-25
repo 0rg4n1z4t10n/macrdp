@@ -28,6 +28,7 @@ final class RemotePictureView: NSView {
     private let holder = CALayer()
     private let picture = CALayer()
     private let shape = CALayer()
+    let ink = GuideInk()
     private let lock = NSLock()
     private var size = CGSize.zero
     private var part = CGSize(width: 1, height: 1) // of the image, the window's
@@ -48,6 +49,7 @@ final class RemotePictureView: NSView {
         shape.contentsGravity = .resize
         layer?.addSublayer(holder)
         holder.addSublayer(picture)
+        layer?.addSublayer(ink.layer)
         size = frame.size
     }
 
@@ -145,6 +147,17 @@ final class RemotePictureView: NSView {
     /// Shortcuts go to the remote app, whose menus hold them.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.type == .keyDown, let w = remote, w.isKeyWindow else { return false }
+        // This Mac's own few, while the remote app gets no keys.
+        guard w.controlled else {
+            guard event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command else { return false }
+            switch event.charactersIgnoringModifiers {
+            case "q": NSApp.terminate(nil)
+            case "h": NSApp.hide(nil)
+            case "m": w.miniaturize(nil)
+            default: return false
+            }
+            return true
+        }
         events?.key(w, event, down: true)
         return true
     }
@@ -157,6 +170,10 @@ final class RemoteWindow: NSPanel, NSWindowDelegate {
     let view: RemotePictureView
     private var applying = false
     private(set) var isShown = false
+    /// While the remote app is only watched, its windows keep the size they have there.
+    var controlled = true {
+        didSet { if controlled != oldValue, !styleMask.contains(.fullScreen) { styleMask = style(state) } }
+    }
     var wantedSize: CGSize?
 
     init(state: RemoteWindowState, frame: NSRect, events: RemoteWindowEvents) {
@@ -184,6 +201,10 @@ final class RemoteWindow: NSPanel, NSWindowDelegate {
         initialFirstResponder = view
         makeFirstResponder(view)
         levelFromState()
+    }
+
+    private func style(_ s: RemoteWindowState) -> NSWindow.StyleMask {
+        controlled ? Self.style(s) : Self.style(s).subtracting(.resizable)
     }
 
     static func style(_ s: RemoteWindowState) -> NSWindow.StyleMask {
@@ -218,7 +239,7 @@ final class RemoteWindow: NSPanel, NSWindowDelegate {
         state = s
         if s.title != title { title = s.title }
         if s.flags != old.flags || s.attached != old.attached {
-            let mask = Self.style(s)
+            let mask = style(s)
             if !styleMask.contains(.fullScreen), mask != styleMask { styleMask = mask }
             levelFromState()
         }

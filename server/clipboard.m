@@ -295,6 +295,9 @@ static UINT on_client_format_list(CliprdrServerContext* context, const CLIPRDR_F
 	const BOOL first = !self->_clientListSeen;
 	self->_clientListSeen = YES;
 
+	if (!self->_permission.controls)
+		return CHANNEL_RC_OK;
+
 	if (hasText)
 	{
 		const unsigned long generation = atomic_fetch_add(&self->_generation, 1) + 1;
@@ -327,7 +330,7 @@ static UINT on_client_format_data_request(CliprdrServerContext* context,
 	response.common.msgType = CB_FORMAT_DATA_RESPONSE;
 
 	NSMutableData* data = nil;
-	if (request->requestedFormatId == CF_UNICODETEXT)
+	if (request->requestedFormatId == CF_UNICODETEXT && clipboard_of(context)->_permission.controls)
 	{
 		NSString* text = [clipboard_of(context) localText];
 		if (text)
@@ -491,7 +494,7 @@ static NSString* text_of_response(const CLIPRDR_FORMAT_DATA_RESPONSE* response)
 	}
 	// Announce Mac changes only once the client has said what it has, so
 	// the first exchange happens in the order clients expect.
-	if (_clientListSeen && atomic_exchange(&_localChanged, false))
+	if (_clientListSeen && _permission.controls && atomic_exchange(&_localChanged, false))
 	{
 		if ([self announceLocal] != CHANNEL_RC_OK)
 			return NO;

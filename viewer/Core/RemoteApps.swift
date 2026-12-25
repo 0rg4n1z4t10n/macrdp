@@ -115,6 +115,8 @@ public final class RemoteAppSession {
         public var bitrateKbps = 0
         public var trustNewCertificate = false
         public var udp = true
+        public var mode: ViewerMode = .control
+        public var name = ""
         public init() {}
     }
 
@@ -140,6 +142,10 @@ public final class RemoteAppSession {
 
     public private(set) var signInRefused = false
 
+    public let modes: ModeState
+    /// The remote Mac said what this connection may do.
+    public var onMode: (() -> Void)?
+
     private let connection: ViewerConnection
     private let options: Options
     private let clock = ClockSync()
@@ -154,6 +160,7 @@ public final class RemoteAppSession {
 
     public init(endpoint: NWEndpoint, hostKey: String, options: Options) {
         self.options = options
+        modes = ModeState(options.mode, name: options.name)
         connection = ViewerConnection(endpoint: endpoint, hostKey: hostKey, trustNewCertificate: options.trustNewCertificate)
         connection.onReady = { [weak self] in self?.sendHello() }
         connection.onMessage = { [weak self] type, body in self?.received(type, body) }
@@ -216,35 +223,63 @@ public final class RemoteAppSession {
         }
     }
 
-    public func focus(_ window: UInt32) { send(Msg.windowFocus) { $0.u32(window) } }
+    private var controls: Bool { modes.mode == .control }
+
+    public func setMode(_ m: ViewerMode) {
+        if m != .control { releaseAll() }
+        if let message = modes.want(m) { connection.send(message) }
+    }
+
+    private func guide(_ act: GuideAct, _ window: UInt32, _ p: CGPoint) {
+        send(Msg.windowGuide) { w in w.u32(window); w.u8(act.rawValue); w.f32(Float(p.x)); w.f32(Float(p.y)) }
+    }
+
+    /// Sends a message built elsewhere (MessageWriter.finished()).
+    func send(message: Data) { connection.send(message) }
+
+    public func focus(_ window: UInt32) { if controls { send(Msg.windowFocus) { $0.u32(window) } } }
 
     public func resize(_ window: UInt32, to size: CGSize) {
+        guard controls else { return }
         send(Msg.windowSize) { w in w.u32(window); w.f32(Float(size.width)); w.f32(Float(size.height)) }
     }
 
     public func act(_ action: RemoteWindowAction, on window: UInt32) {
+        guard controls else { return }
         send(Msg.windowAction) { w in w.u32(window); w.u8(action.rawValue) }
     }
 
     /// A whole new picture of a window.
     public func wantPicture(_ window: UInt32) { send(Msg.windowKeyframe) { $0.u32(window) } }
 
-    public func act(_ action: RemoteAppAction) { send(Msg.appAction) { $0.u8(action.rawValue) } }
+    public func act(_ action: RemoteAppAction) {
+        guard controls || action.rawValue > RemoteAppAction.quit.rawValue else { return }
+        send(Msg.appAction) { $0.u8(action.rawValue) }
+    }
 
     /// Points from the window's top left.
     public func move(_ window: UInt32, to p: CGPoint) {
+        if modes.mode == .guide { return guide(.move, window, p) }
+        guard controls else { return }
         send(Msg.windowMove) { w in w.u32(window); w.f32(Float(p.x)); w.f32(Float(p.y)) }
     }
 
     /// The pointer went out of the window.
-    public func leave(_ window: UInt32) { send(Msg.windowLeave) { $0.u32(window) } }
+    public func leave(_ window: UInt32) {
+        if modes.mode == .guide { return guide(.leave, window, .zero) }
+        if controls { send(Msg.windowLeave) { $0.u32(window) } }
+    }
+
     public func button(_ button: Int, down: Bool, _ window: UInt32, at p: CGPoint) {
+        if button == 0, modes.mode == .guide { return guide(down ? .press : .release, window, p) }
+        guard controls else { return }
         send(Msg.windowButton) { w in
             w.u32(window); w.u8(UInt8(clamping: button)); w.u8(down ? 1 : 0); w.f32(Float(p.x)); w.f32(Float(p.y))
         }
     }
 
     public func scroll(_ window: UInt32, at p: CGPoint, dx: Double, dy: Double, phase: Int, momentum: Int) {
+        guard controls else { return }
         send(Msg.windowScroll, capacity: 48) { w in
             w.u32(window); w.f32(Float(p.x)); w.f32(Float(p.y)); w.f32(Float(dx)); w.f32(Float(dy))
             w.u8(UInt8(clamping: phase)); w.u8(UInt8(clamping: momentum))
@@ -252,16 +287,17 @@ public final class RemoteAppSession {
     }
 
     public func gesture(_ g: RemoteGesture, _ window: UInt32, at p: CGPoint) {
-        guard takesGestures else { return }
+        guard controls, takesGestures else { return }
         send(Msg.windowGesture, capacity: 48) { w in w.u32(window); w.f32(Float(p.x)); w.f32(Float(p.y)); g.write(&w) }
     }
 
-    public func key(_ code: UInt16, down: Bool) { send(Msg.key) { w in w.u16(code); w.u8(down ? 1 : 0) } }
-    public func text(_ s: String) { send(Msg.text) { $0.str(s) } }
+    public func key(_ code: UInt16, down: Bool) { if controls { send(Msg.key) { w in w.u16(code); w.u8(down ? 1 : 0) } } }
+    public func text(_ s: String) { if controls { send(Msg.text) { $0.str(s) } } }
     public func releaseAll() { send(Msg.releaseAll) }
 
     /// A packed pasteboard (Clipboard.pack).
     public func setClipboard(_ packed: Data) {
+        guard controls else { return }
         send(Msg.clipboard, capacity: packed.count + 8) { $0.raw(packed) }
     }
 
@@ -305,8 +341,12 @@ public final class RemoteAppSession {
             }
             welcomed = true
             takesGestures = w.takesGestures
+            if let message = modes.welcomed(version: version) { connection.send(message) }
             onMain { self.onWelcome?(w) }
             startPings()
+        case Msg.modeNow:
+            modes.received(body)
+            onMain { self.onMode?() }
         case Msg.pong:
             let sent = r.u64(), server = r.u64()
             clock.add(sent: sent, server: server, received: uptimeNs())

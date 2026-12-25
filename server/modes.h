@@ -21,6 +21,7 @@ typedef NS_ENUM(uint8_t, mrdp_mode) {
 // control. It is listed until end. who: what the menu calls it.
 - (instancetype)initWithName:(NSString*)who;
 @property(nonatomic, readonly) NSString* who;
+@property(copy) NSString* called; // the name the client gave, if any
 // NO for RDP, which has no way to point things out: guiding is then watching.
 @property(nonatomic) BOOL canGuide;
 
@@ -29,6 +30,10 @@ typedef NS_ENUM(uint8_t, mrdp_mode) {
 @property(nonatomic) mrdp_mode wanted; // set by the client
 @property(nonatomic, readonly) mrdp_mode mode;
 @property(nonatomic, readonly) BOOL controls;
+
+// Let in by the person at this Mac (ask.h) for this much at most: a change of mrdp_modes_most then only
+// lowers what it may do.
+- (void)letIn:(mrdp_mode)most;
 
 // The mode in force or the most allowed changed. On the thread that changed it.
 @property(copy) void (^onChange)(void);

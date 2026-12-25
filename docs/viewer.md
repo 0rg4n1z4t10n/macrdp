@@ -41,6 +41,33 @@ the password, the person at that Mac can let you in: see [asking.md](asking.md).
   bottom right show the keyboard, send Escape, copy the numbers, and
   disconnect. An iPad's mouse or trackpad moves the pointer directly.
 
+### Watch, or point things out, without taking over
+
+Choose **Start by** before you connect, or change it at any time while you are
+connected: with the first button in the window's toolbar on a Mac, with the
+first of the buttons at the bottom right on an iPhone or iPad.
+
+- **Control:** you work the Mac, as before.
+- **Point Things Out:** the person at the Mac keeps their pointer and keyboard,
+  and sees a second pointer in a colour of its own, with your name on it. Click,
+  or press and hold, to put a ring around something. Drag to draw; the lines
+  fade four seconds after you let go. Nothing else that you do reaches the Mac.
+- **Only Watch:** you see the screen and the Mac's own pointer. Nothing that you
+  do reaches the Mac.
+
+Both ends hold to it: the viewer sends nothing, and macrdp takes nothing. For an
+app in windows of its own, the choice is in its Dock icon's menu.
+
+**On the Mac being controlled,** macrdp's menu has **People Who Connect May**:
+Control This Mac, Point Things Out or Only Watch. It holds for macrdp Viewer,
+Windows App and every other client, whatever they ask for, and applies at once.
+Under it is a line for each connection, to let one of them do more or less than
+the others. With Windows App and other RDP clients, Point Things Out is the same
+as Only Watch: they have no way to show where they point.
+
+macrdp has to be 0.0.16 or later on the remote Mac to point things out. With an
+older one Only Watch works, but you don't see that Mac's pointer.
+
 ### Trackpad and Magic Mouse gestures
 
 macrdp on the remote Mac has to be as new as the viewer. RDP has no gestures,

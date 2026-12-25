@@ -9,14 +9,6 @@ enum SignIn: String, CaseIterable, Identifiable {
     case password, ask
     var id: String { rawValue }
     var label: String { self == .password ? "Use the password" : "Ask the person there" }
-
-    static var defaultName: String {
-        #if os(iOS)
-        UIDevice.current.name
-        #else
-        NSFullUserName()
-        #endif
-    }
 }
 
 struct AskingView: View {

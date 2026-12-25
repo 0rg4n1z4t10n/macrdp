@@ -96,6 +96,9 @@ press Accept ax
 check "accessibility accepts nothing while someone is connected" silent "$log" '"Bob" was let in'
 press Accept post
 check "nor does a click by a program" silent "$log" '"Bob" was let in'
+press Control ax
+panel > "$out/bob.txt"
+check "or raises what may be done" says "$out/bob.txt" "click or type"
 press Decline ax
 gone
 check "declined" says "$seen" "declined"
@@ -116,13 +119,15 @@ middle=$!
 sleep 1
 asks Eve 3411 4
 panel | tee "$out/middle.txt"
-check "someone in the middle: both ends show a code" test -n "$code" -a "$(grep -cE '[0-9]{3} [0-9]{3}$' "$out/middle.txt")" = 1
+check "someone in the middle: both ends show a code" [ -n "$code" -a "$(grep -cE '[0-9]{3} [0-9]{3}$' "$out/middle.txt")" = 1 ]
 check "and not the same one ($code there)" silent "$out/middle.txt" "$code"
 gone
-sleep 1
-check "the popup goes when the viewer leaves" [ "$(panels)" = 0 ]
+panel > "$out/left.txt"
+check "the popup says when the viewer leaves" says "$out/left.txt" "is no longer asking"
+sleep 5
+check "and goes" [ "$(panels)" = 0 ]
 kill $middle
-sleep 10
+sleep 6
 asks Carl 3410 20
 gone
 check "no answer is a no" says "$seen" "Nobody answered"
@@ -141,7 +146,7 @@ serve lock --ask
 asks Dan 3410 25
 press Accept hid
 silent "$log" "was let in" && press Accept ax
-check "accepted, to watch" says "$log" "was let in: Watch"
+check "accepted, to watch" says "$log" "was let in: Only Watch"
 build/press lock
 gone
 if python3 - <<'P'

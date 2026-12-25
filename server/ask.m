@@ -217,7 +217,7 @@ static NSTextField* text(NSString* s, NSFont* font, NSColor* colour)
 
 static NSArray<NSString*>* mode_names(void)
 {
-	return @[ @"Watch", @"Guide", @"Control" ];
+	return @[ @"Only Watch", @"Point Things Out", @"Control" ];
 }
 
 static NSScreen* menu_bar_screen(void)

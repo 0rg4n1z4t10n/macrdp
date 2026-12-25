@@ -46,6 +46,7 @@
 #import "audio.h"
 #import "capture.h"
 #import "clipboard.h"
+#import "modes.h"
 #import "cursor.h"
 #import "avc444.h"
 #import "encoder.h"
@@ -134,6 +135,8 @@ typedef struct
 	FILE* statsFile;
 	MRDPCursor* cursor;
 	MRDPClipboard* clipboard;
+	MRDPPermission* permission; // once signed in
+	BOOL watching; // it may not control, and this is seen to
 	BOOL clipboardTried;
 	MRDPAudio* audio; // set before the pipeline starts, if the client takes sound
 	BOOL audioTried;
@@ -465,6 +468,7 @@ static BOOL start_pipeline(MRDPSession* s)
 		sck.capturesBGRA = bgra;
 		sck.queueDepth = s->config.captureQueue;
 		sck.nominalResolution = s->config.captureDetail == 1;
+		[sck showPointer:!s->permission.controls];
 		capture = sck;
 	}
 
@@ -1152,7 +1156,7 @@ static BOOL send_cursor(MRDPSession* s)
 		const BOOL quiet = now - s->lastClientMouseNs > MRDP_POINTER_QUIET_NS;
 		// One pixel of difference is rounding between points and pixels.
 		const BOOL moved = abs((int)x - (int)s->pointerX) > 1 || abs((int)y - (int)s->pointerY) > 1;
-		if (quiet && moved)
+		if (quiet && moved && !s->watching) // then it is in the picture
 		{
 			const POINTER_POSITION_UPDATE position = { .xPos = x, .yPos = y };
 			if (!s->peer->context->update->pointer->PointerPosition(s->peer->context, &position))
@@ -1874,7 +1878,7 @@ static void choose_size(MRDPSession* s, rdpSettings* settings)
 		MRDP_INFO("sending twice the pixels, %ux%u, for sharp text", pw, ph);
 
 	// With a virtual display the client gets the size it asked for.
-	if (s->config.virtualDisplay && !s->vdisplay)
+	if (s->config.virtualDisplay && !s->vdisplay && s->permission.controls)
 		create_virtual_display(s, pw, ph, hidpi);
 	// Without one, the Mac's screen fitted to the client's window, so a
 	// phone isn't sent a 4K picture.
@@ -1915,6 +1919,13 @@ static BOOL on_post_connect(freerdp_peer* client)
 		return FALSE;
 	}
 	MRDP_INFO("user '%s' logged in from %s", user ? user : "", client->hostname);
+
+	s->permission = [[MRDPPermission alloc] initWithName:@(client->hostname)];
+	s->permission.canGuide = NO;
+	const HANDLE wake = s->frameEvent;
+	s->permission.onChange = ^{
+		(void)SetEvent(wake);
+	};
 
 	if (!freerdp_settings_get_bool(settings, FreeRDP_SupportGraphicsPipeline))
 	{
@@ -1987,10 +1998,31 @@ static BOOL on_activate(freerdp_peer* client)
 	return start_graphics(s);
 }
 
+// The client's hands on this Mac, or NULL while it only watches.
+static mrdp_input* hands(MRDPSession* s)
+{
+	return s->permission.controls ? s->input : NULL;
+}
+
+// Peer thread: what goes with a change of mode.
+static void follow_mode(MRDPSession* s)
+{
+	const BOOL watching = s->permission && !s->permission.controls;
+	if (watching == s->watching)
+		return;
+	s->watching = watching;
+	if (watching && s->input)
+		mrdp_input_release_all(s->input);
+	dispatch_async(s->encodeQueue, ^{
+		if ([s->source respondsToSelector:@selector(showPointer:)])
+			[(MRDPCapture*)s->source showPointer:watching];
+	});
+}
+
 static BOOL on_synchronize(rdpInput* input, UINT32 flags)
 {
 	MRDPSession* s = session_of(input->context);
-	if (s->input)
+	if (hands(s))
 		mrdp_input_synchronize(s->input, flags);
 	return TRUE;
 }
@@ -1998,20 +2030,22 @@ static BOOL on_synchronize(rdpInput* input, UINT32 flags)
 static BOOL on_keyboard(rdpInput* input, UINT16 flags, UINT8 code)
 {
 	MRDPSession* s = session_of(input->context);
+	if (!hands(s))
+		return TRUE;
 	if (!(flags & KBD_FLAGS_RELEASE))
 		note_press(s);
-	if (s->input)
-		mrdp_input_keyboard(s->input, flags, code);
+	mrdp_input_keyboard(s->input, flags, code);
 	return TRUE;
 }
 
 static BOOL on_unicode(rdpInput* input, UINT16 flags, UINT16 code)
 {
 	MRDPSession* s = session_of(input->context);
+	if (!hands(s))
+		return TRUE;
 	if (!(flags & KBD_FLAGS_RELEASE))
 		note_press(s);
-	if (s->input)
-		mrdp_input_unicode(s->input, flags, code);
+	mrdp_input_unicode(s->input, flags, code);
 	return TRUE;
 }
 
@@ -2031,28 +2065,30 @@ static void clamp_to_content(const MRDPSession* s, UINT16* x, UINT16* y)
 static BOOL on_mouse(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	MRDPSession* s = session_of(input->context);
+	if (!hands(s))
+		return TRUE;
 	clamp_to_content(s, &x, &y);
 	s->lastClientMouseNs = mrdp_now_ns();
 	s->pointerX = x;
 	s->pointerY = y;
 	if (flags & PTR_FLAGS_DOWN)
 		note_press(s);
-	if (s->input)
-		mrdp_input_mouse(s->input, flags, x, y);
+	mrdp_input_mouse(s->input, flags, x, y);
 	return TRUE;
 }
 
 static BOOL on_extended_mouse(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y)
 {
 	MRDPSession* s = session_of(input->context);
+	if (!hands(s))
+		return TRUE;
 	clamp_to_content(s, &x, &y);
 	s->lastClientMouseNs = mrdp_now_ns();
 	s->pointerX = x;
 	s->pointerY = y;
 	if (flags & PTR_XFLAGS_DOWN)
 		note_press(s);
-	if (s->input)
-		mrdp_input_extended_mouse(s->input, flags, x, y);
+	mrdp_input_extended_mouse(s->input, flags, x, y);
 	return TRUE;
 }
 
@@ -2320,6 +2356,7 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 
 			if (!client->CheckFileDescriptor(client))
 				break;
+			follow_mode(s);
 
 			if (!WTSVirtualChannelManagerCheckFileDescriptorEx(s->vcm, s->activated))
 			{
@@ -2347,6 +2384,7 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 				s->clipboard = [[MRDPClipboard alloc] initWithChannelManager:s->vcm
 				                                                     context:client->context
 				                                                        wake:s->frameEvent];
+				s->clipboard.permission = s->permission;
 				if (![s->clipboard open])
 					s->clipboard = nil;
 			}
@@ -2421,6 +2459,7 @@ void mrdp_peer_run(freerdp_peer* client, const mrdp_config* config)
 		}
 		remove_virtual_display(s);
 		// Stop the pointer watch before its wake event is closed.
+		[s->permission end];
 		[s->cursor stop];
 		s->cursor = nil;
 		[s->clipboard close];

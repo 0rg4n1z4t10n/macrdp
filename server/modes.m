@@ -19,10 +19,15 @@ static const char* name_of(mrdp_mode m)
 	return m == MRDP_CONTROL ? "control" : m == MRDP_GUIDE ? "guide" : "watch";
 }
 
+@interface MRDPPermission ()
+@property(nonatomic, readonly) BOOL wasLetIn;
+@end
+
 @implementation MRDPPermission
 {
 	_Atomic(uint8_t) _most;
 	_Atomic(uint8_t) _wanted;
+	atomic_bool _letIn;
 	NSRecursiveLock* _changing;
 	void (^_onChange)(void);
 }
@@ -77,6 +82,20 @@ static const char* name_of(mrdp_mode m)
 - (void)setMost:(mrdp_mode)most
 {
 	[self change:&_most to:most];
+}
+
+- (void)letIn:(mrdp_mode)most
+{
+	@synchronized(MRDPPermission.class)
+	{
+		atomic_store(&_letIn, true);
+		self.most = MIN(most, atomic_load(&g_most));
+	}
+}
+
+- (BOOL)wasLetIn
+{
+	return atomic_load(&_letIn);
 }
 
 - (void)setWanted:(mrdp_mode)wanted
@@ -141,5 +160,5 @@ void mrdp_modes_set_most(mrdp_mode most)
 		all = [g_all copy];
 	}
 	for (MRDPPermission* p in all)
-		p.most = most;
+		p.most = p.wasLetIn ? MIN(most, p.most) : most;
 }

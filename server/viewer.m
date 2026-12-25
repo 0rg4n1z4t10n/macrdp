@@ -45,15 +45,18 @@
 #import "cursor.h"
 #import "direct.h"
 #import "encoder.h"
+#import "guide.h"
 #include "input.h"
 #include "log.h"
+#import "modes.h"
 #import "remoteapps.h"
 #import "viewerencoder.h"
 #import "viewerlink.h"
 #include "wire.h"
 
 // 2: requests (agent.h). 3: apps' windows (remoteapps.h). 4: gestures (gestures.h).
-#define VIEWER_VERSION 4
+// 5: watching and guiding (modes.h, guide.h).
+#define VIEWER_VERSION 5
 
 enum
 {
@@ -73,6 +76,9 @@ enum
 	MSG_GESTURE = 13,
 	MSG_LINKED = 14, // from here on the viewer numbers its messages (viewerlink.h)
 	MSG_NUMBERED = 15,
+	MSG_MODE = 16,
+	MSG_GUIDE = 17,
+	MSG_WINDOW_GUIDE = 45,
 	MSG_ASK_NUMBER = 20, // asking to be let in (ask.h)
 	// server -> viewer
 	MSG_WELCOME = 64,
@@ -82,6 +88,7 @@ enum
 	MSG_CURSOR_SHAPE = 68,
 	MSG_CURSOR_POS = 69,
 	MSG_RESPONSE = 70,
+	MSG_MODE_NOW = 73,
 	MSG_ASK_COMMITMENT = 80,
 	MSG_ASK_REVEAL = 81,
 	MSG_ENDED = 82,
@@ -95,6 +102,14 @@ enum
 	HELLO_APPS = 8,    // wants an app's windows rather than the whole screen
 	HELLO_UDP = 16,    // can take messages by UDP
 	HELLO_ASK = 128,   // asks the person at this Mac to be let in, rather than with a password
+};
+
+enum
+{
+	GUIDE_MOVE = 0,
+	GUIDE_PRESS = 1,
+	GUIDE_RELEASE = 2,
+	GUIDE_LEAVE = 3,
 };
 
 static atomic_int g_sessions;
@@ -125,7 +140,6 @@ int mrdp_viewer_sessions(void)
 	size_t _writeOffset;
 	atomic_bool _closing;
 	MRDPViewerLink* _link;
-	MRDPPermission* _permission;
 	MRDPVisit* _visit; // let in by the person here
 	atomic_bool _ending; // once what is queued is sent
 	uint64_t _endNs;
@@ -151,6 +165,8 @@ int mrdp_viewer_sessions(void)
 	uint64_t _refreshGeneration;
 	uint64_t _lastAckNs;
 	BOOL _sentFormat;
+	BOOL _showPointer;
+	uint32_t _leftOut; // the window of the viewer's own pointer while it guides
 
 	// Geometry: the picture and the display it shows.
 	int _width;
@@ -164,6 +180,10 @@ int mrdp_viewer_sessions(void)
 	uint64_t _shapeSerial;
 	uint64_t _positionSerial;
 	atomic_bool _cursorChanged;
+	MRDPPermission* _permission;
+	atomic_bool _modeChanged;
+	NSString* _guideName;
+	MRDPGuide* _guide;
 
 	// Statistics, for a line in the log every 5 seconds.
 	atomic_uint_fast64_t _captured;
@@ -241,6 +261,7 @@ int mrdp_viewer_sessions(void)
 	capture.capturesBGRA = encoder.wantsBGRA;
 	capture.queueDepth = _config.captureQueue;
 	capture.nominalResolution = _config.captureDetail == 1;
+	[capture showPointer:_showPointer];
 	__weak MRDPViewerSession* weak = self;
 	capture.onFrame = ^(CVPixelBufferRef frame, uint64_t displayNs) {
 		MRDPViewerSession* s = weak;
@@ -260,6 +281,8 @@ int mrdp_viewer_sessions(void)
 		_capture = nil;
 		return NO;
 	}
+	if (_leftOut)
+		[capture leaveOut:_leftOut];
 	MRDP_INFO("viewer %s: streaming %dx%d at up to %d fps, %d kbit/s, %s, %s encoder, %d in flight",
 	          _peerName, _width, _height, _fps, bitrate, mrdp_codec_name(codec),
 	          encoder.usingHardware ? "hardware" : "software", _maxInflight);
@@ -431,14 +454,98 @@ int mrdp_viewer_sessions(void)
 	return SSL_write(_ssl, data.bytes, (int)data.length) == (int)data.length;
 }
 
+// The mode in force, or the most this Mac allows, changed.
+- (void)applyMode
+{
+	const mrdp_mode mode = _permission.mode;
+	if (mode != MRDP_CONTROL)
+	{
+		if (_input)
+			mrdp_input_release_all(_input);
+	}
+	[_apps modeChanged];
+	dispatch_async(_encodeQueue, ^{
+		self->_showPointer = mode != MRDP_CONTROL;
+		[self->_capture showPointer:self->_showPointer];
+	});
+	if ((mode == MRDP_GUIDE) != (_guide != nil))
+	{
+		[_guide end];
+		_guide = mode == MRDP_GUIDE ? [[MRDPGuide alloc] initWithName:_guideName ?: @""] : nil;
+		const uint32_t window = _guide.pointerWindow;
+		dispatch_async(_encodeQueue, ^{
+			self->_leftOut = window;
+			[self->_capture leaveOut:window];
+		});
+	}
+	NSMutableData* m = message(MSG_MODE_NOW);
+	put8(m, mode);
+	put8(m, _permission.most);
+	put32(m, _guide.colour);
+	[self queue:finish(m)];
+}
+
+- (void)guide:(uint8_t)what at:(CGPoint)p
+{
+	if (what == GUIDE_MOVE)
+		[_guide moveTo:p];
+	else if (what == GUIDE_PRESS)
+		[_guide pressAt:p];
+	else if (what == GUIDE_RELEASE)
+		[_guide releaseAt:p];
+	else
+		[_guide leave];
+}
+
 - (void)handle:(uint8_t)type reader:(reader*)r
 {
 	if (atomic_load(&_ending))
 		return;
 	if (_apps && [_apps handle:type reader:r])
 		return;
+	if (((type >= MSG_MOVE && type <= MSG_TEXT) || type == MSG_GESTURE) && !_permission.controls)
+		return;
 	switch (type)
 	{
+		case MSG_MODE:
+		{
+			const uint8_t mode = get8(r);
+			char* name = getstr(r);
+			NSString* s = name ? [NSString stringWithUTF8String:name] : nil;
+			free(name);
+			if (r->bad)
+				break;
+			// Someone let in keeps the name they were let in under.
+			_guideName = _visit ? _visit.name : s.length > 40 ? [s substringToIndex:[s rangeOfComposedCharacterSequenceAtIndex:40].location] : s;
+			_permission.called = _guideName;
+			_permission.wanted = mode;
+			// At once, for the messages behind this one; answered even when nothing changed.
+			atomic_store(&_modeChanged, false);
+			[self applyMode];
+			break;
+		}
+		case MSG_GUIDE:
+		{
+			const uint8_t what = get8(r);
+			const float x = getf(r), y = getf(r);
+			if (!r->bad && _guide && _width > 0 && _height > 0)
+				[self guide:what
+				         at:CGPointMake(_bounds.origin.x + MIN(MAX(x, 0), _width - 1) * _bounds.size.width / _width,
+				                        _bounds.origin.y + MIN(MAX(y, 0), _height - 1) * _bounds.size.height / _height)];
+			break;
+		}
+		case MSG_WINDOW_GUIDE:
+		{
+			const uint32_t window = get32(r);
+			const uint8_t what = get8(r);
+			const float x = getf(r), y = getf(r);
+			CGPoint p = CGPointZero;
+			if (r->bad || !_guide)
+				break;
+			const BOOL seen = what != GUIDE_LEAVE && [_apps place:&p in:window x:x y:y besides:_guide.pointerWindow];
+			[self guide:seen ? what : GUIDE_LEAVE at:p];
+			break;
+		}
 		case MSG_PING:
 		{
 			const uint64_t t = get64(r);
@@ -576,6 +683,17 @@ int mrdp_viewer_sessions(void)
 	}
 	NSString* method = [NSString stringWithUTF8String:name] ?: @"";
 	free(name);
+	if (!_permission.controls && !mrdp_agent_only_looks(method))
+	{
+		NSMutableData* m = message(MSG_RESPONSE);
+		put32(m, rid);
+		put8(m, 0);
+		putstr(m, _permission.most < MRDP_CONTROL ? "That Mac is set so that you can't change anything on it."
+		                                          : "This connection is only watching.");
+		put32(m, 0);
+		[self queue:finish(m)];
+		return;
+	}
 	id args = jsonLength ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:jsonLength]
 	                                                       options:0
 	                                                         error:NULL]
@@ -895,6 +1013,8 @@ int mrdp_viewer_sessions(void)
 			[in replaceBytesInRange:NSMakeRange(0, used) withBytes:NULL length:0];
 
 		[self handleLinked];
+		if (atomic_exchange(&_modeChanged, false))
+			[self applyMode];
 		if (atomic_exchange(&_cursorChanged, false))
 			[self sendCursor];
 		[self logStats:mrdp_now_ns()];
@@ -1058,6 +1178,29 @@ static SSL_CTX* g_ctx;
 			return;
 	}
 
+	_permission = [[MRDPPermission alloc] initWithName:@(_peerName)];
+	{
+		__weak MRDPViewerSession* weak = self;
+		_permission.onChange = ^{
+			MRDPViewerSession* s = weak;
+			if (!s)
+				return;
+			atomic_store(&s->_modeChanged, true);
+			[s wake];
+		};
+		if (asks)
+		{
+			_permission.called = visitor;
+			[_permission letIn:let];
+			_visit = [[MRDPVisit alloc] initWithName:visitor
+			                              permission:_permission
+			                                    stop:^(NSString* why) {
+				                                    [weak endVisit:why];
+			                                    }];
+		}
+	}
+	atomic_store(&_modeChanged, true);
+
 	// From here on the socket does not block.
 	tv.tv_sec = 0;
 	setsockopt(_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -1069,7 +1212,7 @@ static SSL_CTX* g_ctx;
 		const mrdp_remoteapps_options options = {
 			.codec = _codec, .fps = _fps, .inflight = _maxInflight, .bitrateKbps = _bitrateKbps,
 			.sound = !_config.noAudio, .ownDisplay = _config.appsDisplay,
-			.direct = !_config.appsPointer
+			.direct = !_config.appsPointer, .permission = _permission
 		};
 		__weak MRDPViewerSession* weak = self;
 		_apps = [[MRDPRemoteApps alloc] initWithOptions:options
@@ -1101,25 +1244,13 @@ static SSL_CTX* g_ctx;
 			MRDP_ERR("viewer %s: could not start capture", _peerName);
 	}
 
-	_permission = [[MRDPPermission alloc] initWithName:visitor ?: @(_peerName)];
-	if (asks)
-	{
-		mrdp_mode most;
-		do
-			_permission.most = MIN(let, most = mrdp_modes_most());
-		while (most != mrdp_modes_most());
-		__weak MRDPViewerSession* weak = self;
-		_visit = [[MRDPVisit alloc] initWithName:visitor
-		                              permission:_permission
-		                                    stop:^(NSString* why) {
-			                                    [weak endVisit:why];
-		                                    }];
-	}
 	[self runLoop];
 
 	atomic_store(&_closing, true);
 	[_visit ended];
 	[_permission end];
+	[_guide end];
+	_guide = nil;
 	[_apps stop];
 	_apps = nil;
 	dispatch_sync(_encodeQueue, ^{

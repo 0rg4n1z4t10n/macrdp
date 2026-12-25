@@ -3,13 +3,16 @@
 //
 //   viewerhost PORT CERTIFICATE KEY [--ask] [--set KEY=VALUE]...
 //
-// The password is MACRDP_PASSWORD. MACRDP_ASK_SECONDS: how long a popup waits for an answer. Built by build-viewerhost.sh.
+// With MACRDP_MODES set, each digit on its input is the most that those who
+// connect may do from then on (modes.h). The password is MACRDP_PASSWORD.
+// MACRDP_ASK_SECONDS: how long a popup waits for an answer. Built by build-viewerhost.sh.
 
 #import <AppKit/AppKit.h>
 
 #include "ask.h"
 #include "config.h"
 #include "log.h"
+#import "modes.h"
 #include "settings.h"
 #include "vdisplay.h"
 #include "viewer.h"
@@ -38,6 +41,13 @@ int main(int argc, char** argv)
 		for (int i = ask ? 5 : 4; i + 1 < argc; i += 2)
 			if (strcmp(argv[i], "--set") || !mrdp_settings_parse(&config, argv[i + 1]))
 				return 2;
+		mrdp_modes_set_most((mrdp_mode)config.othersMay);
+		if (getenv("MACRDP_MODES"))
+			[NSThread detachNewThreadWithBlock:^{
+				for (int c; (c = getchar()) != EOF;)
+					if (c >= '1' && c <= '3')
+						mrdp_modes_set_most((mrdp_mode)(c - '0'));
+			}];
 		setvbuf(stderr, NULL, _IOLBF, 0);
 		mrdp_vdisplay_set_mode_helper(NSBundle.mainBundle.executablePath.fileSystemRepresentation);
 		if (!mrdp_viewer_listen(&config, NULL, atol(argv[1])))

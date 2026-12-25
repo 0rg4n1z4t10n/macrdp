@@ -85,6 +85,13 @@ const mrdp_setting mrdp_settings[] = {
 	  offsetof(mrdp_config, transport), MRDP_TRANSPORT_TCP,
 	  CHOICES({ MRDP_TRANSPORT_TCP, "tcp", "TCP Only" },
 	          { MRDP_TRANSPORT_UDP, "udp", "UDP When the Client Offers It" }) },
+	// In a menu of its own (app.m). The values are modes.h's.
+	{ "others-may", "People Who Connect May",
+	  "What macrdp Viewer, Windows App and other clients may do here, whatever they ask for. "
+	  "Applies at once, to those connected too.",
+	  offsetof(mrdp_config, othersMay), 3,
+	  CHOICES({ 3, "control", "Control This Mac" }, { 2, "guide", "Point Things Out" },
+	          { 1, "watch", "Only Watch" }) },
 	{ "apps-screen", "Screen for Apps Opened from macrdp Viewer",
 	  "Where an app's windows go while macrdp Viewer shows them as its own. A screen of their own "
 	  "has the size and sharpness of the viewer's; it is added beside the Mac's while connected.",

@@ -1,0 +1,59 @@
+name: Modes
+
+# Watching, pointing things out and controlling (docs/viewer-protocol.md, Modes).
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Runners, as a JSON list
+        default: '["macos-15"]'
+  push:
+    branches: [claude/project-thread-86wfsl]
+    paths:
+      - .github/workflows/modes.yml
+
+jobs:
+  modes:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os || '["macos-15-intel"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build macrdp's side
+        run: tools/remoteapps/build-viewerhost.sh build/viewerhost
+      - name: Build the viewer
+        if: ${{ !cancelled() }}
+        run: |
+          rc=0
+          tools/build-viewer.sh 0.0.0 dist || rc=1
+          mkdir -p build/viewer
+          cp dist/macrdp-modes-bench dist/macrdp-apps-bench build/viewer/
+          exit $rc
+      - name: Build macrdp-mcp
+        if: ${{ !cancelled() }}
+        run: tools/build-mcp.sh 0.0.0 build/mcp binary
+      - name: The rest of macrdp compiles
+        if: ${{ !cancelled() }}
+        run: |
+          perl -e 'alarm 400; exec @ARGV' brew install pkgconf openssl@3 freerdp > /dev/null 2>&1 || true
+          rc=0
+          for f in peer clipboard app main; do
+            clang -fobjc-arc -fsyntax-only -Wall -Wextra -Wno-unused-parameter -Wno-unused-result -Iserver \
+              $(pkg-config --cflags freerdp3 freerdp-server3 winpr3 openssl) "server/$f.m" || rc=1
+          done
+          exit $rc
+      - name: Watch, guide, control
+        if: ${{ !cancelled() }}
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: tools/modes/ci.sh out/modes
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: modes-${{ matrix.os }}
+          path: out/
+          if-no-files-found: ignore

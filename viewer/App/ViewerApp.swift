@@ -71,7 +71,8 @@ struct ConnectView: View {
     @AppStorage("size") private var size = PictureSize.fit.rawValue
     @AppStorage("showStats") private var showStats = true
     @AppStorage("signIn") private var signIn = SignIn.password
-    @AppStorage("askAs") private var askAs = SignIn.defaultName
+    @AppStorage("askAs") private var askAs = Person.name
+    @AppStorage(ViewerMode.settingsKey) private var startMode = Int(ViewerMode.control.rawValue)
     #if os(macOS)
     @EnvironmentObject var apps: AppsModel
     @AppStorage("singleApps") private var singleApps = false
@@ -136,6 +137,13 @@ struct ConnectView: View {
                             #endif
                             .autocorrectionDisabled()
                         SecureField("Password", text: $password)
+                    }
+                }
+                Section {
+                    Picker("Start by", selection: $startMode) {
+                        Text("Controlling it").tag(Int(ViewerMode.control.rawValue))
+                        Text("Pointing things out to who uses it").tag(Int(ViewerMode.guide.rawValue))
+                        Text("Only watching").tag(Int(ViewerMode.watch.rawValue))
                     }
                 }
                 #if os(macOS)
@@ -224,6 +232,8 @@ struct ConnectView: View {
         o.codec = ViewerCodec(rawValue: UInt8(codec)) ?? .auto
         o.fps = fps
         o.trustNewCertificate = trustNew
+        o.mode = ViewerMode(rawValue: UInt8(clamping: startMode)) ?? .control
+        o.name = Person.name
         let box = Screen.pixelSize
         switch PictureSize(rawValue: size) ?? .fit {
         case .fit: (o.maxWidth, o.maxHeight) = (Int(box.width), Int(box.height))
@@ -234,7 +244,7 @@ struct ConnectView: View {
         #if os(macOS)
         if singleApps {
             let c = RemoteAppConfig(host: name, port: UInt16(clamping: port), bonjour: bonjour, user: user, password: password,
-                                    app: "", name: "", codec: UInt8(clamping: codec), fps: fps)
+                                    app: "", name: "", codec: UInt8(clamping: codec), fps: fps, mode: o.mode)
             model.phase = .idle
             apps.connect(c, trustNewCertificate: trustNew) { why, certificate in
                 model.changedCertificate = certificate
@@ -271,6 +281,23 @@ struct StatsOverlay: View {
     }
 }
 
+/// Watch, point things out or control, as far as the remote Mac allows it.
+struct ModeMenu<Face: View>: View {
+    @ObservedObject var model: ViewerModel
+    @ViewBuilder let face: () -> Face
+
+    var body: some View {
+        Menu {
+            ForEach(ViewerMode.allCases.reversed()) { m in
+                Button { model.setMode(m) } label: {
+                    if m == model.mode { Label(m.label, systemImage: "checkmark") } else { Text(m.label) }
+                }
+                .disabled(!model.allows(m))
+            }
+        } label: { face() }
+    }
+}
+
 struct ScreenView: View {
     @EnvironmentObject var model: ViewerModel
     @AppStorage("showStats") private var showStats = true
@@ -281,13 +308,23 @@ struct ScreenView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
-            RemoteScreen(model: model)
+            RemoteScreen(model: model, mode: model.mode)
                 .ignoresSafeArea()
             if model.phase == .connecting {
                 ProgressView("Connecting…").tint(.white).foregroundStyle(.white)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if showStats { StatsOverlay(stats: model.stats) }
+            if let notice = model.notice {
+                Text(notice)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.black.opacity(0.7), in: Capsule())
+                    .padding(.top, 14)
+                    .frame(maxWidth: .infinity)
+                    .allowsHitTesting(false)
+            }
             #if os(iOS)
             ScreenControls()
             #endif
@@ -299,6 +336,10 @@ struct ScreenView: View {
         #endif
         #if os(macOS)
         .toolbar {
+            ToolbarItem {
+                ModeMenu(model: model) { Label(model.mode.doing, systemImage: model.mode.symbol).labelStyle(.titleAndIcon) }
+                    .help("Control that Mac, point things out to the person using it, or only watch")
+            }
             ToolbarItem {
                 Picker("Swipes for Spaces and Mission Control go to", selection: $swipesFor) {
                     ForEach(SwipesFor.allCases) { s in Text("Swipes: " + s.label).tag(s.rawValue) }
