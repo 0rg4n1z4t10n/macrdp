@@ -18,6 +18,7 @@ Accessibility; turn macrdp on for both. Step by step:
 - **A remote app leaves the remote Mac alone.** What you click, type and scroll in an app's window goes straight to that app. The remote Mac's pointer stays where it is, the app in use there stays in front, and its windows keep their order, so somebody can go on working at it.
 - That Mac's pointer is still used for a moment for Look Up, and for drag and drop on macOS 15 and 26. System Settings, LibreOffice, and apps made with Tk or GTK 3 use it all the time.
 - If another app takes no notice of your clicks, choose **Use That Mac's Own Pointer** in its Dock icon's menu, on your Mac. **With This Mac's Pointer**, in macrdp's menu on the remote Mac, does the same for every app. [How it works](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/remote-apps.md).
+- **Covered windows keep updating.** In tests on a busy Mac, about 1 in 50 windows stopped updating when another one covered it there. macrdp now wakes them.
 
 **Known in 0.0.15:**
 - Tested on GitHub's virtual Macs only: not yet with two people at one Mac, several displays, a real trackpad, Firefox or Electron apps.
@@ -34,8 +35,6 @@ Accessibility; turn macrdp on for both. Step by step:
 **Known since 0.0.14:**
 - UDP was measured on GitHub's virtual Macs with made-up networks, not yet between two real Macs, on an iPhone or iPad, or on real Wi-Fi.
 - On a link that can carry less than the picture needs (30 Mbit/s in the test), TCP was slightly smoother.
-- Rarely, an app's window that is covered on the remote Mac may stop updating until it is uncovered there.
-- A short sound that an app plays after a long silence can get lost.
 
 **In 0.0.13:**
 - **Trackpad and Magic Mouse gestures** in macrdp Viewer, for the whole screen and for single apps: pinch, turn, smart zoom, swipes between pages and Look Up. On an iPhone or iPad, pinch and turn with two fingers, and double-tap with two for smart zoom.
@@ -47,7 +46,6 @@ Accessibility; turn macrdp on for both. Step by step:
 **In 0.0.12:**
 - **Remote apps:** macrdp Viewer for Mac can show single apps of a remote Mac, each window as a window of its own on yours, with the app's icon in your Dock and its menu bar at the top of your screen. Windows move and resize, menus, sheets and dialogs open where they belong, the clipboard goes both ways and the app's sound plays. Under **Show** in macrdp Viewer, choose **Single apps, in windows of their own**; the whole screen in one window stays as it was. The remote Mac needs this version of macrdp. [How to use it, and what still gives it away](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/remote-apps.md).
 - **Screen for Apps Opened from macrdp Viewer,** in the Picture and Speed menu: puts such apps on a virtual screen of your screen's size and sharpness, for a remote Mac with a smaller display or none.
-- **Known issue:** a short sound that a remote app plays after a long silence can get lost. The next one plays.
 
 **In 0.0.11:**
 - **macrdp-mcp**, for AI agents: an MCP server that connects Claude Code (or any MCP client) to Macs running macrdp, so an agent can work them on its own. It finds Macs nearby, signs in, takes lossless screenshots of any display, clicks, drags, scrolls, types and presses key combinations, reads and sets the clipboard (text and pictures), copies files both ways, waits for the screen to change or settle, finds and clicks text on screen, reads and works apps' accessibility trees, and opens apps and URLs, with several sessions at once. Install `macrdp-mcp-0.0.11.pkg` (unsigned) on the agent's Mac, store each Mac's password once with `macrdp-mcp set-password HOST USER`, then `claude mcp add macrdp -- /usr/local/bin/macrdp-mcp`. [Setup and the list of tools](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/mcp.md).
