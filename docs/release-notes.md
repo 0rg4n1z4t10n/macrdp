@@ -14,12 +14,22 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
-**What's new in 0.0.14:**
+**What's new in 0.0.15:**
+- **A remote app leaves the remote Mac alone.** What you click, type and scroll in an app's window goes straight to that app. The remote Mac's pointer stays where it is, the app in use there stays in front, and its windows keep their order, so somebody can go on working at it.
+- That Mac's pointer is still used for a moment for Look Up, and for drag and drop on macOS 15 and 26. System Settings, LibreOffice, and apps made with Tk or GTK 3 use it all the time.
+- If another app takes no notice of your clicks, choose **Use That Mac's Own Pointer** in its Dock icon's menu, on your Mac. **With This Mac's Pointer**, in macrdp's menu on the remote Mac, does the same for every app. [How it works](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/remote-apps.md).
+
+**Known in 0.0.15:**
+- Tested on GitHub's virtual Macs only: not yet with two people at one Mac, several displays, a real trackpad, Firefox or Electron apps.
+- Now and then a remote app's window comes in front of the others on the remote Mac for a moment before macrdp puts it back.
+- In an app that was open before macrdp started, buttons may not light up under the pointer and tooltips may not come, though clicks work.
+
+**In 0.0.14:**
 - **macrdp Viewer streams by UDP.** On a network that loses packets, such as Wi-Fi, a lost packet no longer holds up the pictures behind it: most are repaired without asking for them again. In tests that lost 3% of the packets, 95% of the pictures arrived within 31 ms instead of 365, and the longest freeze was 0.14 seconds instead of 0.94. On a network that loses nothing it is as quick as before.
 - It is encrypted, for the whole screen and for single apps, and there is nothing to set up. Where UDP is blocked, macrdp Viewer goes on by TCP. The latency display in macrdp Viewer says which one is in use, and **macrdp Viewer's Network** in macrdp's Picture and Speed menu can keep it to TCP.
 - Both sides need this version; with an older one on either side it stays on TCP. If a firewall stands between them, let port 3399 through for UDP as well as TCP. [How it works, and every measurement](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/viewer-transport.md).
 
-**Known in 0.0.14:**
+**Known since 0.0.14:**
 - UDP was measured on GitHub's virtual Macs with made-up networks, not yet between two real Macs, on an iPhone or iPad, or on real Wi-Fi.
 - On a link that can carry less than the picture needs (30 Mbit/s in the test), TCP was slightly smoother.
 - Rarely, an app's window that is covered on the remote Mac may stop updating until it is uncovered there.
