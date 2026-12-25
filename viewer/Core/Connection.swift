@@ -132,6 +132,8 @@ final class ViewerConnection {
         onClose?(error)
     }
 
+    var certificateIsNew: Bool { seenFingerprint != CertificateStore.fingerprint(for: hostKey) }
+
     func rememberCertificate() {
         if let fp = seenFingerprint { CertificateStore.remember(fp, for: hostKey) }
     }

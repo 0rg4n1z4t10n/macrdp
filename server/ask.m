@@ -18,6 +18,16 @@ static const double kAcceptAfter = 1.0; // a click meant for what was there befo
 static os_unfair_lock g_lock = OS_UNFAIR_LOCK_INIT;
 static mrdp_ask_limits g_limits;
 static __weak MRDPAsk* g_asking;
+static BOOL g_allowed;
+
+NSString* const mrdp_ask_not_allowed =
+    @"That Mac takes no requests. The person there can allow them in macrdp's menu, with Let People Ask to "
+    @"Connect. Or sign in with the Mac's password.";
+
+@interface MRDPAsk ()
+@property(atomic) BOOL isAnswered;
+- (void)finish:(mrdp_mode)mode why:(NSString*)why;
+@end
 
 static double now_s(void)
 {
@@ -33,6 +43,23 @@ void mrdp_ask_pause(double seconds)
 		memset(&g_limits, 0, sizeof(g_limits));
 	os_unfair_lock_unlock(&g_lock);
 	MRDP_INFO("ask: %s", seconds > 0 ? "no requests for a while" : "taking requests again");
+}
+
+void mrdp_ask_allow(BOOL allow)
+{
+	os_unfair_lock_lock(&g_lock);
+	g_allowed = allow;
+	MRDPAsk* asking = allow ? nil : g_asking;
+	os_unfair_lock_unlock(&g_lock);
+	[asking finish:0 why:mrdp_ask_not_allowed];
+}
+
+BOOL mrdp_ask_allowed(void)
+{
+	os_unfair_lock_lock(&g_lock);
+	const BOOL allowed = g_allowed;
+	os_unfair_lock_unlock(&g_lock);
+	return allowed;
 }
 
 double mrdp_ask_paused(void)
@@ -133,6 +160,7 @@ static BOOL made_by_a_program(NSEvent* event)
 	self.movableByWindowBackground = YES;
 	self.releasedWhenClosed = NO;
 	self.hidesOnDeactivate = NO;
+	self.canHide = NO;
 	self.becomesKeyOnlyIfNeeded = YES;
 	self.level = NSStatusWindowLevel;
 	self.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
@@ -199,10 +227,6 @@ static NSScreen* menu_bar_screen(void)
 
 // ---- The popup ----
 
-@interface MRDPAsk ()
-@property(atomic) BOOL isAnswered;
-@end
-
 @implementation MRDPAsk
 {
 	NSString* _address;
@@ -218,6 +242,9 @@ static NSScreen* menu_bar_screen(void)
 	NSButton* _accept;
 	NSTimer* _timer;
 	double _shownAt;
+	mrdp_mode _picked;
+	NSTextField* _title;
+	NSStackView* _buttons;
 	id _lockWatch;
 	id _switchWatch;
 	MRDPAsk* _self; // stays until answered or withdrawn
@@ -244,14 +271,16 @@ static NSScreen* menu_bar_screen(void)
 		return why;
 	const double now = now_s();
 	os_unfair_lock_lock(&g_lock);
-	const BOOL busy = g_asking != nil;
+	const BOOL allowed = g_allowed, busy = g_asking != nil;
 	const double wait = busy ? 0 : mrdp_ask_wait(&g_limits, _address.UTF8String, now);
-	if (!busy && wait <= 0)
+	if (allowed && !busy && wait <= 0)
 	{
 		g_asking = self;
 		mrdp_ask_began(&g_limits, _address.UTF8String, now);
 	}
 	os_unfair_lock_unlock(&g_lock);
+	if (!allowed)
+		return mrdp_ask_not_allowed;
 	if (busy)
 		return @"Someone else is asking to connect to that Mac right now. Try again in a minute or two.";
 	if (wait > 0)
@@ -294,7 +323,16 @@ static NSScreen* menu_bar_screen(void)
 	if (mode || why)
 		_answered();
 	dispatch_async(dispatch_get_main_queue(), ^{
-		[self close];
+		if (mode || why)
+			return [self close];
+		// Say so, rather than leave the place to whoever asks next.
+		[self->_timer invalidate];
+		self->_title.stringValue = [NSString stringWithFormat:@"\u201c%@\u201d is no longer asking", self->_name];
+		self->_countdown.stringValue = @"The connection closed before you answered.";
+		self->_modes.hidden = self->_may.hidden = self->_buttons.hidden = YES;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+			[self close];
+		});
 	});
 }
 
@@ -302,6 +340,10 @@ static NSScreen* menu_bar_screen(void)
 {
 	[_timer invalidate];
 	_timer = nil;
+	_countdown = _may = _title = nil;
+	_modes = nil;
+	_accept = nil;
+	_buttons = nil;
 	if (_lockWatch)
 		[NSDistributedNotificationCenter.defaultCenter removeObserver:_lockWatch];
 	if (_switchWatch)
@@ -321,7 +363,7 @@ static NSScreen* menu_bar_screen(void)
 		[weak refused];
 	};
 
-	NSTextField* title = text([NSString stringWithFormat:@"\u201c%@\u201d wants to connect to this Mac", _name],
+	NSTextField* title = _title = text([NSString stringWithFormat:@"\u201c%@\u201d wants to connect to this Mac", _name],
 	                          [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold], NSColor.labelColor);
 	NSTextField* body = text([NSString stringWithFormat:@"The request comes from %@. Anyone can type any name, so have them "
 	                                                    @"read you the code on their screen. Accept only if it is this one:",
@@ -336,7 +378,8 @@ static NSScreen* menu_bar_screen(void)
 	                                           trackingMode:NSSegmentSwitchTrackingSelectOne
 	                                                 target:self
 	                                                 action:@selector(modeChosen:)];
-	_modes.selectedSegment = MRDP_WATCH - 1;
+	_picked = MRDP_WATCH;
+	_modes.selectedSegment = _picked - 1;
 	_modes.accessibilityLabel = @"What they may do";
 	_may = text(what_it_may(MRDP_WATCH), [NSFont systemFontOfSize:12], NSColor.secondaryLabelColor);
 
@@ -351,7 +394,7 @@ static NSScreen* menu_bar_screen(void)
 	decline.controlSize = _accept.controlSize = NSControlSizeLarge;
 	NSView* space = [NSView new];
 	[space setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-	NSStackView* buttons = [NSStackView stackViewWithViews:@[ hour, space, decline, _accept ]];
+	NSStackView* buttons = _buttons = [NSStackView stackViewWithViews:@[ hour, space, decline, _accept ]];
 
 	NSStackView* all = [NSStackView stackViewWithViews:@[ title, body, code, _modes, _may, _countdown, buttons ]];
 	all.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -396,6 +439,9 @@ static NSScreen* menu_bar_screen(void)
 
 - (void)tick
 {
+	NSString* nobody = mrdp_ask_nobody_there();
+	if (nobody)
+		return [self finish:0 why:nobody];
 	const double passed = now_s() - _shownAt;
 	_accept.enabled = passed >= kAcceptAfter;
 	const int left = MAX(0, mrdp_ask_seconds - (int)passed);
@@ -416,15 +462,21 @@ static NSScreen* menu_bar_screen(void)
 
 - (void)modeChosen:(id)sender
 {
-	_may.stringValue = what_it_may((mrdp_mode)(_modes.selectedSegment + 1));
+	const mrdp_mode m = (mrdp_mode)(_modes.selectedSegment + 1);
+	if (m > _picked && ![_panel byPersonHere])
+	{
+		_modes.selectedSegment = _picked - 1;
+		return [self refused];
+	}
+	_picked = m;
+	_may.stringValue = what_it_may(m);
 }
 
 - (void)accept:(id)sender
 {
 	if (![_panel byPersonHere])
 		return [self refused];
-	const mrdp_mode picked = (mrdp_mode)(_modes.selectedSegment + 1);
-	[self finish:MIN(MAX(picked, MRDP_WATCH), mrdp_modes_most()) why:nil];
+	[self finish:MIN(_picked, mrdp_modes_most()) why:nil];
 }
 
 - (void)decline:(id)sender
@@ -434,8 +486,8 @@ static NSScreen* menu_bar_screen(void)
 
 - (void)declineForAnHour:(id)sender
 {
-	[self decline:sender];
 	mrdp_ask_pause(3600);
+	[self decline:sender];
 }
 
 @end
@@ -517,12 +569,12 @@ static NSMutableArray<MRDPVisit*>* g_visits; // main thread
 	            usingBlock:gone];
 	[self update];
 	[_panel orderFrontRegardless];
-	if (mrdp_ask_nobody_there())
-		gone(nil);
 }
 
 - (void)update
 {
+	if (mrdp_ask_nobody_there())
+		return [self stop:@"The connection ended because that Mac was locked."];
 	const mrdp_mode most = mrdp_modes_most();
 	for (NSInteger i = 0; i < _modes.numberOfItems; i++)
 		[_modes itemAtIndex:i].enabled = i < most;
@@ -559,7 +611,10 @@ static NSMutableArray<MRDPVisit*>* g_visits; // main thread
 		MRDP_INFO("ask: \"%s\": %s", _name.UTF8String, why.UTF8String);
 		stop(why);
 	}
-	[self close];
+	// Not at once: this may be the panel's own button.
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[self close];
+	});
 }
 
 - (void)ended
@@ -581,6 +636,7 @@ static NSMutableArray<MRDPVisit*>* g_visits; // main thread
 	_lockWatch = _switchWatch = nil;
 	[_panel orderOut:nil];
 	_panel = nil;
+	_modes = nil;
 	[g_visits removeObjectIdenticalTo:self];
 }
 

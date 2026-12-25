@@ -33,8 +33,9 @@ int main(int argc, char** argv)
 		mrdp_settings_defaults(&config);
 		if (getenv("MACRDP_ASK_SECONDS"))
 			mrdp_ask_seconds = atoi(getenv("MACRDP_ASK_SECONDS"));
-		config.ask = argc > 4 && strcmp(argv[4], "--ask") == 0;
-		for (int i = config.ask ? 5 : 4; i + 1 < argc; i += 2)
+		const BOOL ask = argc > 4 && strcmp(argv[4], "--ask") == 0;
+		mrdp_ask_allow(ask);
+		for (int i = ask ? 5 : 4; i + 1 < argc; i += 2)
 			if (strcmp(argv[i], "--set") || !mrdp_settings_parse(&config, argv[i + 1]))
 				return 2;
 		setvbuf(stderr, NULL, _IOLBF, 0);

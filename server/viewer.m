@@ -639,9 +639,8 @@ int mrdp_viewer_sessions(void)
 {
 	uint8_t secret[MRDP_ASK_BYTES], ours[MRDP_ASK_BYTES], commitment[MRDP_ASK_BYTES];
 	NSString* why = nil;
-	if (!_config.ask)
-		why = @"That Mac takes no requests. The person there can allow them in macrdp's menu, with Let People "
-		      @"Ask to Connect. Or sign in with the Mac's password.";
+	if (!mrdp_ask_allowed())
+		why = mrdp_ask_not_allowed;
 	else if (apps)
 		why = @"Asking is for the whole screen. To open single apps, sign in with the Mac's password.";
 	else if (SSL_version(_ssl) != TLS1_3_VERSION || RAND_bytes(ours, sizeof(ours)) != 1 ||
@@ -847,8 +846,8 @@ int mrdp_viewer_sessions(void)
 				{
 					os_unfair_lock_lock(&_outLock);
 					_outBytes -= _writing.length;
-					os_unfair_lock_unlock(&_outLock);
 					_writing = nil;
+					os_unfair_lock_unlock(&_outLock);
 				}
 				wantWrite = NO;
 				continue;
@@ -1105,7 +1104,10 @@ static SSL_CTX* g_ctx;
 	_permission = [[MRDPPermission alloc] initWithName:visitor ?: @(_peerName)];
 	if (asks)
 	{
-		_permission.most = let;
+		mrdp_mode most;
+		do
+			_permission.most = MIN(let, most = mrdp_modes_most());
+		while (most != mrdp_modes_most());
 		__weak MRDPViewerSession* weak = self;
 		_visit = [[MRDPVisit alloc] initWithName:visitor
 		                              permission:_permission
@@ -1144,6 +1146,7 @@ static SSL_CTX* g_ctx;
 	_out = [NSMutableArray array];
 	_in = [NSMutableArray array];
 	_encodeQueue = dispatch_queue_create("macrdp.viewer.encode", DISPATCH_QUEUE_SERIAL);
+	_wake[0] = _wake[1] = -1;
 	if (pipe(_wake) != 0)
 		return nil;
 	fcntl(_wake[0], F_SETFL, O_NONBLOCK);
@@ -1162,6 +1165,11 @@ static SSL_CTX* g_ctx;
 	if (_fd >= 0)
 		close(_fd);
 	_fd = -1;
+}
+
+// Not before: other threads may still be waking it.
+- (void)dealloc
+{
 	close(_wake[0]);
 	close(_wake[1]);
 }

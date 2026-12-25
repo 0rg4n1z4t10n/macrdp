@@ -49,8 +49,8 @@ struct RootView: View {
 
     private var desktop: some View {
         Group {
-            if case .asking(let code, let until) = model.phase {
-                AskingView(code: code, until: until) { model.disconnect() }
+            if case .asking(let code, let until, let accepted) = model.phase {
+                AskingView(code: code, until: until, confirm: accepted ? { model.sameCode() } : nil) { model.disconnect() }
             } else if model.phase == .connected || model.phase == .connecting {
                 ScreenView()
             } else {

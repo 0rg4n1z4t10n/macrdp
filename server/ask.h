@@ -35,6 +35,11 @@
 // How long the person has.
 extern int mrdp_ask_seconds;
 
+// Whether viewers may ask at all: off until set. Turning it off takes back the popup there is.
+void mrdp_ask_allow(BOOL allow);
+BOOL mrdp_ask_allowed(void);
+extern NSString* const mrdp_ask_not_allowed; // for the viewer
+
 // Set when nobody can answer: the Mac is locked or another user is on its screen.
 NSString* mrdp_ask_nobody_there(void);
 

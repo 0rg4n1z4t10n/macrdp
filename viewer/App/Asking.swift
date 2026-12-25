@@ -22,30 +22,40 @@ enum SignIn: String, CaseIterable, Identifiable {
 struct AskingView: View {
     let code: String
     let until: Date
+    /// Set once the person there accepted, on a Mac whose certificate is not known here yet: anyone could
+    /// have said so, but only the right Mac shows the same code.
+    let confirm: (() -> Void)?
     let cancel: () -> Void
 
     var body: some View {
         VStack(spacing: 18) {
-            Text("Asking to connect").font(.title2.bold())
+            Text(confirm == nil ? "Asking to connect" : "Accepted. Was it the same code?").font(.title2.bold())
             Text(code)
                 .font(.system(size: 52, weight: .semibold, design: .rounded).monospacedDigit())
                 .textSelection(.enabled)
                 .accessibilityLabel(code.map(String.init).joined(separator: " "))
-            Text("The person at the Mac sees a popup with a code. Read them this one: if theirs is different, they should decline.")
+            Text(confirm == nil
+                ? "The person at the Mac sees a popup with a code. Compare it with this one: if theirs is different, they should decline."
+                : "You are connecting to this Mac for the first time. Continue only if the person there saw this code.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 380)
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("Waiting for an answer, up to") + Text(" ") + Text(timerInterval: Date.now...max(until, .now), countsDown: true).monospacedDigit()
+            if let confirm {
+                Button("Yes, the Same", action: confirm).buttonStyle(.borderedProminent)
+                Button("No, or I Don't Know", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Waiting for an answer, up to") + Text(" ") + Text(timerInterval: Date.now...max(until, .now), countsDown: true).monospacedDigit()
+                }
+                .foregroundStyle(.secondary)
+                Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
             }
-            .foregroundStyle(.secondary)
-            Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         #if os(iOS)
-        .onAppear(perform: stayAwake)
+        .onAppear(perform: stayConnected)
         .onDisappear(perform: rest)
         #endif
     }
@@ -54,13 +64,11 @@ struct AskingView: View {
     @State private var background = UIBackgroundTaskIdentifier.invalid
 
     /// The code is often sent from another app: the connection has to last while that one is in front.
-    private func stayAwake() {
-        UIApplication.shared.isIdleTimerDisabled = true
+    private func stayConnected() {
         background = UIApplication.shared.beginBackgroundTask { rest() }
     }
 
     private func rest() {
-        UIApplication.shared.isIdleTimerDisabled = false
         if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
         background = .invalid
     }

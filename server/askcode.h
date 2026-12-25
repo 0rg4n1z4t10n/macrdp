@@ -34,6 +34,7 @@ typedef struct
 		double at; // seconds; 0: unused
 	} kept[MRDP_ASK_KEPT];
 	double pausedUntil;
+	double quietUntil; // after each of them nobody may ask for a moment: a popup must not take another's place
 } mrdp_ask_limits;
 
 // How many seconds address has to wait before it may ask; 0: it may now.

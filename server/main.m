@@ -21,6 +21,7 @@
 #include <winpr/wtsapi.h>
 
 #import "app.h"
+#import "ask.h"
 #import "capture.h"
 #include "config.h"
 #include "input.h"
@@ -338,7 +339,7 @@ int main(int argc, char* argv[])
 					}
 					break;
 				case OPT_ASK:
-					g_config.ask = true;
+					mrdp_ask_allow(YES);
 					break;
 				case OPT_DISPLAY:
 					g_config.display = (CGDirectDisplayID)strtoul(optarg, NULL, 10);

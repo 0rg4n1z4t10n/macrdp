@@ -160,6 +160,11 @@ public final class ViewerSession {
 
     public func start() { connection.start() }
 
+    /// The Mac's certificate is not the one known here, and is not remembered yet. Only after asking to be let in.
+    public var certificateIsNew: Bool { connection.certificateIsNew }
+    /// Once someone has compared the code.
+    public func rememberCertificate() { connection.rememberCertificate() }
+
     public func stop() {
         send { $0 = MessageWriter(Msg.releaseAll) }
         connection.cancel()
@@ -263,7 +268,6 @@ public final class ViewerSession {
                 DispatchQueue.main.async { self.onClose?(why, nil) }
                 return
             }
-            if options.askAs != nil { connection.rememberCertificate() }
             welcomed = true
             self.codec = codec
             var w = ViewerWelcome(width: width, height: height, codec: codec, displayWidth: dw, displayHeight: dh, hostName: host)

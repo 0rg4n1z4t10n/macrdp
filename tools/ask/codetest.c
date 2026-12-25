@@ -21,7 +21,8 @@ static void waits(void)
 		t += 5; // leaves or is declined after 5 s: the wait starts then
 		mrdp_ask_ended(&l, "a", false, t);
 		assert(mrdp_ask_wait(&l, "a", t) == expected[i]);
-		assert(mrdp_ask_wait(&l, "b", t) == 0);
+		assert(mrdp_ask_wait(&l, "b", t) == 10);
+		assert(mrdp_ask_wait(&l, "b", t + 10) == 0);
 		t += expected[i];
 		assert(mrdp_ask_wait(&l, "a", t) == 0);
 	}

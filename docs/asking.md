@@ -25,7 +25,8 @@ macrdp that has it.
 While you are connected, a small panel on the remote Mac says so. There the
 person can change what you may do, and **Stop** ends it at once, as does the
 menu. Locking the Mac or switching to another user ends it too. The next time
-you have to ask again.
+you have to ask again. Turning the setting off takes back a popup that is
+waiting.
 
 ## What a visitor gets
 
@@ -73,8 +74,10 @@ numbers until the digits agree. They have one chance in a million for each
 popup. The digits only help if the two people compare them: a name is only
 what someone typed.
 
-The viewer remembers a new Mac's certificate only once the person there has
-accepted.
+On a Mac the viewer hasn't connected to before, or whose certificate changed,
+it also asks you whether the person there saw the same digits, before it shows
+the screen and remembers the certificate. Otherwise someone in the middle could
+simply say that the request was accepted.
 
 **The popup.** Accept works only with the Mac's own mouse, trackpad and
 keyboard. Clicks and keys that a program makes, which is how those of any
@@ -85,8 +88,10 @@ first second, so a click meant for something else doesn't count, and the
 popup never takes the keyboard from the app in use.
 
 **Repeated requests.** One popup at a time; others are told to try later.
-After a request that wasn't accepted, the same address waits 10 seconds, then
-30, then 2 and 5 minutes. After five of them in ten minutes, whoever sent
+When a viewer leaves, its popup says so for a few seconds, and nobody can ask
+for 10 seconds after a request that wasn't accepted, so one popup can't slip
+into the place of another. The same address waits 10 seconds, then 30, then 2
+and 5 minutes. After five of them in ten minutes, whoever sent
 them, macrdp takes no more until ten minutes have passed since the first. **Decline,
 and No Requests for an Hour** stops them all, and the menu takes them again.
 A request counts from the moment its digits exist, so leaving early to try

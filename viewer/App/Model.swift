@@ -62,7 +62,7 @@ enum Keychain {
 final class ViewerModel: ObservableObject {
     enum Phase: Equatable {
         case idle, connecting, connected
-        case asking(code: String, until: Date)
+        case asking(code: String, until: Date, accepted: Bool)
         case failed(String)
     }
 
@@ -111,12 +111,18 @@ final class ViewerModel: ObservableObject {
         lastTarget = (host, port, bonjour)
         let s = ViewerSession(endpoint: endpoint, hostKey: bonjour ? "bonjour:" + host : host + ":\(port)",
                               options: options, renderer: renderer)
-        s.onAsking = { [weak self] code, seconds in
-            self?.phase = .asking(code: code, until: Date().addingTimeInterval(Double(seconds)))
+        s.onAsking = { [weak self, weak s] code, seconds in
+            guard let self, self.session === s else { return }
+            self.phase = .asking(code: code, until: Date().addingTimeInterval(Double(seconds)), accepted: false)
         }
-        s.onWelcome = { [weak self] w in
-            self?.welcome = w
-            self?.phase = .connected
+        s.onWelcome = { [weak self, weak s] w in
+            guard let self, let s, self.session === s else { return }
+            self.welcome = w
+            if case .asking(let code, let until, _) = self.phase, s.certificateIsNew {
+                self.phase = .asking(code: code, until: until, accepted: true)
+            } else {
+                self.phase = .connected
+            }
         }
         s.onClose = { [weak self, weak s] message, fingerprint in
             guard let self, let s, self.session === s else { return }
@@ -179,6 +185,12 @@ final class ViewerModel: ObservableObject {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(summary(), forType: .string)
         #endif
+    }
+
+    /// The person at the Mac saw the same code.
+    func sameCode() {
+        session?.rememberCertificate()
+        phase = .connected
     }
 
     func disconnect() {

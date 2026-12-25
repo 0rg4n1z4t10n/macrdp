@@ -59,7 +59,7 @@ double mrdp_ask_wait(const mrdp_ask_limits* l, const char* address, double now)
 			ownNewest = fmax(ownNewest, at);
 		}
 	}
-	double wait = fmax(0, l->pausedUntil - now);
+	double wait = fmax(0, fmax(l->pausedUntil, l->quietUntil) - now);
 	if (own)
 		wait = fmax(wait, ownNewest + kWaits[own] - now);
 	if (all == MRDP_ASK_KEPT)
@@ -84,6 +84,7 @@ void mrdp_ask_ended(mrdp_ask_limits* l, const char* address, bool accepted, doub
 		memset(l->kept, 0, sizeof(l->kept));
 		return;
 	}
+	l->quietUntil = now + 10;
 	int newest = -1;
 	for (int i = 0; i < MRDP_ASK_KEPT; i++)
 		if (l->kept[i].at > 0 && strncmp(l->kept[i].address, address, sizeof(l->kept[i].address) - 1) == 0 &&

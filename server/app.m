@@ -79,7 +79,7 @@ void mrdp_app_prepare(bool appMode, mrdp_config* config)
 
 		NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
 		config->virtualDisplay = [d boolForKey:kVirtualDisplay];
-		config->ask = [d boolForKey:kAsk];
+		mrdp_ask_allow([d boolForKey:kAsk]);
 		load_settings(config);
 		char line[1024];
 		mrdp_settings_describe(config, line, sizeof(line));
@@ -245,10 +245,10 @@ static NSArray<NSString*>* addresses(void)
 		            @"protocol (HEVC); other apps use RDP on the port above.";
 	}
 	NSMenuItem* ask = [self add:menu title:@"Let People Ask to Connect" action:@selector(toggleAsk:)];
-	ask.state = self.config->ask ? NSControlStateValueOn : NSControlStateValueOff;
+	ask.state = mrdp_ask_allowed() ? NSControlStateValueOn : NSControlStateValueOff;
 	ask.toolTip = @"Someone with macrdp Viewer can ask to connect without a password. A popup here shows who it "
 	              @"is, and you accept or decline. The password still works too.";
-	if (self.config->ask && mrdp_ask_paused() > 0)
+	if (mrdp_ask_allowed() && mrdp_ask_paused() > 0)
 		[self add:menu
 		     title:[NSString stringWithFormat:@"    No requests for another %.0f minutes: take them again",
 		                                      ceil(mrdp_ask_paused() / 60)]
@@ -300,9 +300,10 @@ static NSArray<NSString*>* addresses(void)
 
 - (void)toggleAsk:(NSMenuItem*)sender
 {
-	self.config->ask = !self.config->ask;
-	[NSUserDefaults.standardUserDefaults setBool:self.config->ask forKey:kAsk];
-	MRDP_INFO("macrdp Viewer %s ask to be let in", self.config->ask ? "can now" : "can no longer");
+	const BOOL allow = !mrdp_ask_allowed();
+	mrdp_ask_allow(allow);
+	[NSUserDefaults.standardUserDefaults setBool:allow forKey:kAsk];
+	MRDP_INFO("macrdp Viewer %s ask to be let in", allow ? "can now" : "can no longer");
 }
 
 - (void)resumeAsking:(id)sender
