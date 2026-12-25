@@ -493,7 +493,15 @@ func tour(_ id: String) -> Never {
         }
     }
     check(badges() == 0, "no sharing badge over its title-bar buttons")
-    if short == "finder" { finishUp() }
+    if short == "finder" {
+        // The viewer goes away with the pointer there borrowed and a button held; the next app shows that macrdp lives.
+        let empty = CGPoint(x: w.state.frame.width * 0.6, y: w.state.frame.height - 60)
+        session.gesture(RemoteGesture(RemoteGesture.lookUp, phase: 0), one, at: empty)
+        session.button(0, down: true, one, at: empty)
+        session.gesture(RemoteGesture(RemoteGesture.lookUp, phase: 0), one, at: empty)
+        pump(0.45)
+        finishUp()
+    }
     let quit = uptimeNs()
     session.act(.quit)
     check(wait(15) { lastApp?.state == .gone }, String(format: "it quits, after %.1f s: ", Double(uptimeNs() - quit) / 1e9) + "\(windows.values.map(describe))")
