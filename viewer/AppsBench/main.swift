@@ -479,8 +479,10 @@ func tour(_ id: String) -> Never {
                 return before.count == after.count ? (zip(before, after).filter { abs($0 - $1) > 12 }.count, before.count) : (0, 1)
             }
             let row = CGPoint(x: middle.x, y: 250), item = CGPoint(x: 90, y: 388)
-            let opened = click(row)
-            check(opened.changed * 20 > opened.of, "a click on a row in the pane opens it: \(opened.changed) of \(opened.of) points changed")
+            // macOS 26 can lose the first clicks in a pane that has just come, the pointer's too.
+            var opened = click(row), clicks = 1
+            while opened.changed * 20 <= opened.of, clicks < 3 { opened = click(row); clicks += 1 }
+            check(opened.changed * 20 > opened.of, "a click on a row in the pane opens it: \(opened.changed) of \(opened.of) points changed, click \(clicks)")
             printImage(short + "-row", w, side: 640)
             let other = click(item)
             check(other.changed * 20 > other.of, "a click in the sidebar opens another pane: \(other.changed) of \(other.of) points changed")

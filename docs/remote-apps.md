@@ -93,8 +93,9 @@ back at once.
 - **Apps that follow the pointer itself:** those made with Tk or GTK 3, and
   LibreOffice. macrdp knows them by what they load. Games may be among them,
   and other apps that nobody has tried.
-- **System Settings:** its panes are drawn by other programs, and the first click
-  in one that goes past the pointer can get lost, mostly on macOS 26.
+- **System Settings:** its panes are drawn by other programs. On macOS 26 one that
+  has just come can lose the first clicks: past the pointer 3 of 4 in the
+  tests, and with the pointer 2 of 4.
 
 While a menu or an open or save panel is open, macOS sends what is typed at
 the remote Mac to it, as it always does.
