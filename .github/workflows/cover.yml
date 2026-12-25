@@ -18,6 +18,6 @@ jobs:
           mkdir -p build
           clang -fobjc-arc -O2 -Wall -mmacosx-version-min=15.0 -o build/coverprobe tools/cover/coverprobe.m \
             -framework AppKit -framework CoreMedia -framework ScreenCaptureKit
-          for how in "100 none" "120 wake"; do
-            perl -e 'alarm 900; exec @ARGV' build/coverprobe $how || true
-          done
+          yes > /dev/null & yes > /dev/null &
+          perl -e 'alarm 1500; exec @ARGV' build/coverprobe 260 || true
+          pkill yes

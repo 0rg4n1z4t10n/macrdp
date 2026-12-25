@@ -1,9 +1,10 @@
 // Research: does a covered window keep drawing once a 2x2 capture of its
 // display includes it (server/windowstream.m, keepDrawing), every time?
 //
-//   coverprobe ROUNDS none|wake
-// Each round covers a new window, uncovers it and covers it again. With 'wake',
-// a second such capture runs for a moment 600 ms after each covering.
+//   coverprobe ROUNDS
+// Each round covers a new window, uncovers it and covers it again. In every
+// other round, a second such capture runs for a moment 600 ms after each
+// covering.
 
 #import <AppKit/AppKit.h>
 #import <CoreMedia/CoreMedia.h>
@@ -153,7 +154,6 @@ int main(int argc, char** argv)
 	{
 		setvbuf(stdout, NULL, _IOLBF, 0);
 		const int rounds = argc > 1 ? atoi(argv[1]) : 50;
-		NSString* how = argc > 2 ? @(argv[2]) : @"none";
 		const BOOL load = YES;
 		[NSApplication sharedApplication];
 		NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
@@ -162,7 +162,7 @@ int main(int argc, char** argv)
 		dispatch_queue_t q = dispatch_queue_create("probe", DISPATCH_QUEUE_SERIAL);
 		NSMutableArray* more = [NSMutableArray array];
 		if (load)
-			for (int i = 0; i < 4; i++)
+			for (int i = 0; i < 8; i++)
 			{
 				NSWindow* w = window(NSMakeRect(640 + 40 * i, 60 + 40 * i, 300, 200), NSColor.systemTealColor);
 				[w orderFront:nil];
@@ -182,7 +182,7 @@ int main(int argc, char** argv)
 					((NSWindow*)w).backgroundColor = c;
 		}];
 		[NSRunLoop.mainRunLoop addTimer:t forMode:NSRunLoopCommonModes];
-		int missed[2] = {0}, cured = 0;
+		int missed[2][2] = {{0}}, cured = 0;
 		for (int i = 0; i < rounds; i++)
 		{
 			@autoreleasepool
@@ -195,15 +195,16 @@ int main(int argc, char** argv)
 				Capture* own = [Capture new];
 				[own start:(CGWindowID)w.windowNumber keeper:NO queue:q];
 				until(4000, ^BOOL { return seen() && own.frames > 3; });
+				const BOOL wake = i % 2;
 				Capture* keeper = [Capture new];
 				for (int again = 0; again < 2; again++)
 				{
 					[cover orderFront:nil];
 					const double covered = now_ms();
-					until((i % 6) * 40, ^BOOL { return NO; });
+					until((i / 2 % 6) * 40, ^BOOL { return NO; });
 					if (!again)
 						[keeper start:(CGWindowID)w.windowNumber keeper:YES queue:q];
-					if ([how isEqualToString:@"wake"])
+					if (wake)
 					{
 						until(covered + 600 - now_ms(), ^BOOL { return NO; });
 						[keeper nudge:@"second" queue:q];
@@ -215,8 +216,8 @@ int main(int argc, char** argv)
 					until(200, ^BOOL { return NO; });
 					if (!seen())
 					{
-						missed[again]++;
-						printf("round %d: MISSED, covered %s; %d pictures in 200 ms; keeper: %s\n", i, again ? "again" : "first",
+						missed[wake][again]++;
+						printf("round %d, %s: MISSED, covered %s; %d pictures in 200 ms; keeper: %s\n", i, wake ? "cure" : "nothing", again ? "again" : "first",
 						       own.frames - before, keeper.told.UTF8String);
 						[keeper nudge:@"second" queue:q];
 						const BOOL healed = until(1500, seen);
@@ -234,8 +235,10 @@ int main(int argc, char** argv)
 				until(100, ^BOOL { return NO; });
 			}
 		}
-		printf("%d rounds, %s: %d missed when first covered, %d when covered again, %d of them cured by a second keeper\n", rounds, how.UTF8String,
-		       missed[0], missed[1], cured);
+		for (int wake = 0; wake < 2; wake++)
+			printf("%s: %d rounds, %d missed when first covered, %d when covered again\n", wake ? "with the cure" : "with nothing", rounds / 2,
+			       missed[wake][0], missed[wake][1]);
+		printf("a second keeper later cured %d\n", cured);
 	}
 	return 0;
 }
