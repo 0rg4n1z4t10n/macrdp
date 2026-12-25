@@ -450,6 +450,7 @@ func tour(_ id: String) -> Never {
         check(ms.count >= 9, String(format: "scrolling: sent to picture shown p50 %.1f p95 %.1f ms (%d of 12)", percentile(ms, 0.5), percentile(ms, 0.95), ms.count))
         printImage(short + "-resized", w, side: 640)
         if short == "systempreferences" {
+            session.focus(one)
             for _ in 0..<8 { session.scroll(one, at: middle, dx: 0, dy: 200, phase: 0, momentum: 0); pump(0.05) }
             pump(1.5)
             func pane() -> [Int] {
@@ -762,7 +763,7 @@ undisturbed("a slider")
 mark()
 slide(from: layout(1, "card"), to: layout(1, "drop"))
 expect("dropped w1 'a card'", "drag and drop inside a window")
-pump(0.8)
+wait(4) { let now = MacState(); return now.pointer == before.pointer && now.front == before.front && now.others == before.others }
 undisturbed("a drag and drop, once it ended,")
 
 // MARK: The menu bar

@@ -2270,7 +2270,7 @@ static BOOL bring_front(pid_t pid, uint32_t window)
 		else if (![self attached:number])
 			[self wake:number];
 		// Another process hears that the app is active a little after the app.
-		while (_aim.pid != _pid && mrdp_now_ns() - _toldNs < 300 * NSEC_PER_MSEC)
+		while (_aim.pid != _pid && mrdp_now_ns() - _toldNs < 500 * NSEC_PER_MSEC)
 			usleep(10000);
 	}
 	else if (![self attached:number] && [self soonCovered:number at:p])
