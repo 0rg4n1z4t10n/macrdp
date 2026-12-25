@@ -521,6 +521,9 @@ typedef struct
 			if (!r->bad && size.width >= 1 && size.height >= 1)
 			{
 				atomic_fetch_add(&_resizes, 1);
+				dispatch_async(_inputQueue, ^{
+					[self->_entered removeObjectForKey:@(n)];
+				});
 				[self want:n size:size];
 			}
 			return YES;
