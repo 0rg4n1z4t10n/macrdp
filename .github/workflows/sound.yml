@@ -23,9 +23,11 @@ jobs:
       - run: |
           tools/build-viewer.sh 0.0.0 build/viewer bench
           tools/remoteapps/build-viewerhost.sh build/viewerhost
-          build/soundprobe listen 1080 > /tmp/listen.log 2>&1 &
-          ROUNDS=15 TOUR=0 GUI=0 perl -e 'alarm 1080; exec @ARGV' tools/remoteapps/ci.sh out/sound --set apps-screen=own || true
-          pkill soundprobe || true
-          echo "---- the whole Mac"; cat /tmp/listen.log
+          for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
+            sudo sqlite3 "$db" "select service, client, auth_value from access where service in ('kTCCServiceAccessibility','kTCCServicePostEvent','kTCCServiceScreenCapture','kTCCServiceListenEvent')" || true
+          done
+          (sleep 75; screencapture -x /tmp/s.png; ps -Aro %cpu,comm | head -8) &
+          TOUR=0 GUI=0 tools/remoteapps/ci.sh out/sound --set apps-screen=own || true
+          echo "---- the server"; grep -v "keep\|picture" out/sound/server.log | head -150
         env:
           MACRDP_PASSWORD: ci-secret
