@@ -58,6 +58,7 @@ cover it on the remote Mac, and it is where you put it on yours.
 - **Files are the remote Mac's.** Open and save panels show its folders.
   Dragging files, or anything else, between a remote window and a local one
   doesn't work, nor does copying files.
+- **A short sound after a long silence** can get lost. The next one plays.
 - **While you resize a window,** its contents follow its edge a few frames
   behind.
 - **Trackpad gestures** other than scrolling (pinch, rotate, swipe between
