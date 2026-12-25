@@ -90,6 +90,7 @@ enum
 #define CLIPBOARD_MAX (12u << 20)
 #define TITLE_ZONE 90.0
 #define TOOLBAR_HEIGHT 52.0
+#define TOOLTIP_LAYER 103
 #define SIDEBAR_WIDTH 220.0
 #define DOUBLE_CLICK_NS 500000000ull
 #define MOST_REGIONS 8000
@@ -165,6 +166,15 @@ static CGDirectDisplayID display_at(CGPoint p)
 	CGDirectDisplayID d = 0;
 	uint32_t n = 0;
 	return CGGetDisplaysWithPoint(p, 1, &d, &n) == kCGErrorSuccess && n ? d : CGMainDisplayID();
+}
+
+static CGPoint own_pointer(void)
+{
+	CGEventRef now = CGEventCreate(NULL);
+	const CGPoint at = now ? CGEventGetLocation(now) : CGPointZero;
+	if (now)
+		CFRelease(now);
+	return at;
 }
 
 // Pixels a point.
@@ -248,6 +258,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 @property(nonatomic) double scale;
 @property(nonatomic) CGPoint corner; // the top left of the display it is on
 @property(nonatomic) int layer;
+@property(nonatomic) CGVector shift; // from where macOS put it
 @property(nonatomic) int kind;
 @property(nonatomic) int flags;
 @property(nonatomic) NSString* title;
@@ -1011,12 +1022,20 @@ static NSArray* without_badges(NSArray* list, pid_t pid)
 			w.openedNs = now;
 			_windows[number] = w;
 			[opened addObject:w];
+			// It comes by this Mac's own pointer.
+			if (layer == TOOLTIP_LAYER && _direct && !_borrowed)
+			{
+				const CGPoint own = own_pointer();
+				os_unfair_lock_lock(&_frameLock);
+				w.shift = CGVectorMake(_shapeAt.x - own.x, _shapeAt.y - own.y);
+				os_unfair_lock_unlock(&_frameLock);
+			}
 		}
 		w.missingNs = 0;
-		w.frame = frame;
+		w.frame = CGRectOffset(frame, w.shift.dx, w.shift.dy);
 		w.layer = layer;
 		w.title = info[(__bridge NSString*)kCGWindowName] ?: @"";
-		const CGDirectDisplayID on = display_at(CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame)));
+		const CGDirectDisplayID on = display_at(CGPointMake(CGRectGetMidX(w.frame), CGRectGetMidY(w.frame)));
 		w.scale = display_scale(on);
 		w.corner = CGDisplayBounds(on).origin;
 		[order addObject:w];
@@ -1525,15 +1544,6 @@ static uint64_t drawn_in(CGRect frame)
 		if (_panes[i].window == _typing.window)
 			return YES;
 	return NO;
-}
-
-static CGPoint own_pointer(void)
-{
-	CGEventRef now = CGEventCreate(NULL);
-	const CGPoint at = now ? CGEventGetLocation(now) : CGPointZero;
-	if (now)
-		CFRelease(now);
-	return at;
 }
 
 // The window's hovering begins, and that of the last one ends. An entered

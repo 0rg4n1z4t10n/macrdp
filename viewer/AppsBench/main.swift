@@ -739,6 +739,8 @@ if let s = openAttached("a sheet", { session.button(0, down: true, one, at: shee
 let tip = layout(1, "Press")
 session.move(one, to: CGPoint(x: tip.x - 5, y: tip.y))
 if let t = openAttached("a tooltip", { session.move(one, to: tip) }) {
+    let off = CGPoint(x: t.state.frame.minX - first.state.frame.minX - tip.x, y: t.state.frame.minY - first.state.frame.minY - tip.y)
+    check(abs(off.x) < 80 && abs(off.y) < 80, String(format: "it is by the pointer here: %.0f,%.0f from it", off.x, off.y))
     session.move(one, to: CGPoint(x: tip.x, y: tip.y + 60))
     wait(3) { gone.contains(t.state.id) }
 }
