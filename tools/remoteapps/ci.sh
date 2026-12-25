@@ -90,6 +90,8 @@ PY
 fi
 echo "---- pictures that came late ----"
 grep -a "its last picture" "$out/server.log" | head -20
+echo "---- sound ----"
+grep -a "sound" "$out/server.log" | head -20
 echo "---- server log ----"
 grep -a "viewer\|window\|app\|display\|error" "$out/server.log" | tail -90
 exit $rc
