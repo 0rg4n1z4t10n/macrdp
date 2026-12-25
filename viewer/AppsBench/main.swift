@@ -722,7 +722,7 @@ do {
             command("sound 1")
         }
         check(heard(), "what the app plays: \(soundBytes / 192) ms of it" + (plays > 1 ? ", only the \(plays). time it played" : ""))
-        if plays > 1 { 
+        if plays > 1 {
             let its = logText().split(separator: "\n").filter { $0.contains(" sound ") }.joined(separator: " | ")
             print("          asked at \(told); the app logged [\(its)]")
         }

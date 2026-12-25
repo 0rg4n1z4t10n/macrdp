@@ -7,6 +7,7 @@ on:
     branches: [claude/remote-apps-2z5wec]
     paths:
       - tools/sound/**
+      - viewer/AppsBench/**
       - .github/workflows/sound.yml
 
 jobs:
