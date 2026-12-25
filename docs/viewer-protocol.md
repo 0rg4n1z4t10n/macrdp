@@ -15,6 +15,9 @@ unless the user trusts it. TCP with Nagle off, DSCP EF, and a short kernel
 send queue (`TCP_NOTSENT_LOWAT`), so pictures wait in macrdp's own queue,
 where a newer one replaces them.
 
+A viewer that asks for it gets most messages by UDP, on the same port number,
+and sends its own that way: see [viewer-transport.md](viewer-transport.md).
+
 Every message is a 32-bit little-endian length (of what follows), a type
 byte, then its fields, little-endian. `str` is a 16-bit length and UTF-8.
 
@@ -22,7 +25,7 @@ byte, then its fields, little-endian. `str` is a 16-bit length and UTF-8.
 
 | Type | Name | Fields |
 | --- | --- | --- |
-| 1 | hello | u16 version (1), u16 flags (1 picture wanted, 2 can decode HEVC, 4 can try HEVC 4:4:4, 8 an app's windows wanted instead of the screen: see [Windows of an app](#windows-of-an-app)), u8 codec wanted (0 best, 1 HEVC 4:4:4, 2 HEVC 4:2:0, 3 H.264), u8 frames per second, u16 pictures in flight (0: 2), u32 width, u32 height (the largest picture wanted, pixels; 0: the Mac's size), u32 kbit/s (0: chosen by macrdp), str user, str password |
+| 1 | hello | u16 version (1), u16 flags (1 picture wanted, 2 can decode HEVC, 4 can try HEVC 4:4:4, 8 an app's windows wanted instead of the screen: see [Windows of an app](#windows-of-an-app), 16 can take messages by UDP), u8 codec wanted (0 best, 1 HEVC 4:4:4, 2 HEVC 4:2:0, 3 H.264), u8 frames per second, u16 pictures in flight (0: 2), u32 width, u32 height (the largest picture wanted, pixels; 0: the Mac's size), u32 kbit/s (0: chosen by macrdp), str user, str password |
 | 2 | ping | u64 viewer's clock (ns) |
 | 3 | ack | u32 picture number, u32 decode time (µs) |
 | 4 | move | f32 x, f32 y (picture pixels) |
@@ -32,9 +35,31 @@ byte, then its fields, little-endian. `str` is a 16-bit length and UTF-8.
 | 8 | text | str (typed as is, for on-screen keyboards) |
 | 9 | keyframe | (none) |
 | 10 | codec | u8 codec (1 to 3): switch to it |
-| 11 | release all | (none): lift every key and button |
+| 11 | release all | (none): lift every key and button, and end every gesture |
+| 13 | gesture | u8 what, u8 phase, f32 value, f32 x, f32 y: see [Gestures](#gestures). From version 4. |
+| 14, 15 | linked, numbered | see [viewer-transport.md](viewer-transport.md) |
 
 The hello is the first message. Everything else waits for the welcome.
+
+### Gestures
+
+Sent only to a macrdp of version 4 or later (the welcome's version). They
+happen where the pointer is. The phase is as a scroll's.
+
+| What | Name | value | x, y |
+| --- | --- | --- | --- |
+| 1 | pinch | how much larger since the last one (NSEvent's magnification) | |
+| 2 | turn | degrees anticlockwise since the last one | |
+| 3 | smart zoom: a double tap of two fingers | | |
+| 4 | swipe between pages, not in steps | | 1 left or up, -1 right or down |
+| 5 | how hard the button is pressed | 0 to 1 | x: the stage (1 a click, 2 a force click), y: how near the next stage is |
+| 6 | look up: a tap of three fingers | | |
+| 16 | swipe between spaces | how far since it began: 1 is a space, positive to the next one | x: how fast at the end, spaces a second |
+| 17 | swipe up for Mission Control, down for App Exposé | how far since it began, positive up | y: how fast at the end |
+| 18 | thumb and three fingers: Launchpad or Apps, and Show Desktop | how far since it began | x: how fast at the end |
+
+16 to 29 are the Dock's: 16 plus macOS's number for the motion
+(IOHIDGestureMotion), less one.
 
 ## macrdp to viewer
 
@@ -46,6 +71,7 @@ The hello is the first message. Everything else waits for the welcome.
 | 67 | pong | u64 the ping's time, u64 macrdp's clock (ns) |
 | 68 | pointer shape | u16 width, u16 height, u16 hot spot x, u16 hot spot y, then BGRA pixels (straight alpha, top row first) |
 | 69 | pointer position | f32 x, f32 y (picture pixels) |
+| 71, 72 | offer, numbered | see [viewer-transport.md](viewer-transport.md) |
 
 ## Pacing
 
@@ -129,6 +155,7 @@ the window into one on its screen.
 | 40 | window keyframe | u32 window |
 | 41 | app action | u8 (1 activate, 2 hide, 3 show, 4 quit, 5 step back: another app is in use on the viewer's side, so this one's windows are to look inactive) |
 | 42 | clipboard | what was copied on the viewer's side |
+| 43 | window gesture | u32 window, f32 x, f32 y, then as gesture. Not the Dock's (16 and up). From version 4. |
 
 ### macrdp to viewer
 

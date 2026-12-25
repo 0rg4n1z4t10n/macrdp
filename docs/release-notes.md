@@ -14,10 +14,26 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
-**What's new in 0.0.12:**
+**What's new in 0.0.14:**
+- **macrdp Viewer streams by UDP.** On a network that loses packets, such as Wi-Fi, a lost packet no longer holds up the pictures behind it: most are repaired without asking for them again. In tests that lost 3% of the packets, 95% of the pictures arrived within 31 ms instead of 365, and the longest freeze was 0.14 seconds instead of 0.94. On a network that loses nothing it is as quick as before.
+- It is encrypted, for the whole screen and for single apps, and there is nothing to set up. Where UDP is blocked, macrdp Viewer goes on by TCP. The latency display in macrdp Viewer says which one is in use, and **macrdp Viewer's Network** in macrdp's Picture and Speed menu can keep it to TCP.
+- Both sides need this version; with an older one on either side it stays on TCP. If a firewall stands between them, let port 3399 through for UDP as well as TCP. [How it works, and every measurement](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/viewer-transport.md).
+
+**Known in 0.0.14:**
+- UDP was measured on GitHub's virtual Macs with made-up networks, not yet between two real Macs, on an iPhone or iPad, or on real Wi-Fi.
+- On a link that can carry less than the picture needs (30 Mbit/s in the test), TCP was slightly smoother.
+- Rarely, an app's window that is covered on the remote Mac may stop updating until it is uncovered there.
+
+**In 0.0.13:**
+- **Trackpad and Magic Mouse gestures** in macrdp Viewer, for the whole screen and for single apps: pinch, turn, smart zoom, swipes between pages and Look Up. On an iPhone or iPad, pinch and turn with two fingers, and double-tap with two for smart zoom.
+- **Swipes for Spaces, Mission Control, App Exposé, Show Desktop, and Launchpad or Apps** go to the remote Mac while macrdp Viewer is in full screen; a setting makes them always the remote Mac's, or always your own. On a Mac, macrdp Viewer has to be allowed under System Settings > Privacy & Security > Accessibility for it. On an iPhone or iPad, swipe with three fingers. Single apps leave these swipes to your own Mac.
+- Both sides need this version. RDP has no gestures, so Windows App doesn't send any. [Every gesture, and how to do it](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/viewer.md#trackpad-and-magic-mouse-gestures).
+- The gestures have been tested on GitHub's virtual Macs with macOS 15, 26 and 27, not yet on a real trackpad or Magic Mouse, nor on an iPhone or iPad.
+- A force click looks up what is under the pointer, whatever else the app has for one.
+
+**In 0.0.12:**
 - **Remote apps:** macrdp Viewer for Mac can show single apps of a remote Mac, each window as a window of its own on yours, with the app's icon in your Dock and its menu bar at the top of your screen. Windows move and resize, menus, sheets and dialogs open where they belong, the clipboard goes both ways and the app's sound plays. Under **Show** in macrdp Viewer, choose **Single apps, in windows of their own**; the whole screen in one window stays as it was. The remote Mac needs this version of macrdp. [How to use it, and what still gives it away](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/remote-apps.md).
 - **Screen for Apps Opened from macrdp Viewer,** in the Picture and Speed menu: puts such apps on a virtual screen of your screen's size and sharpness, for a remote Mac with a smaller display or none.
-- **Known issue:** a short sound that a remote app plays after a long silence can get lost. The next one plays.
 
 **In 0.0.11:**
 - **macrdp-mcp**, for AI agents: an MCP server that connects Claude Code (or any MCP client) to Macs running macrdp, so an agent can work them on its own. It finds Macs nearby, signs in, takes lossless screenshots of any display, clicks, drags, scrolls, types and presses key combinations, reads and sets the clipboard (text and pictures), copies files both ways, waits for the screen to change or settle, finds and clicks text on screen, reads and works apps' accessibility trees, and opens apps and URLs, with several sessions at once. Install `macrdp-mcp-0.0.11.pkg` (unsigned) on the agent's Mac, store each Mac's password once with `macrdp-mcp set-password HOST USER`, then `claude mcp add macrdp -- /usr/local/bin/macrdp-mcp`. [Setup and the list of tools](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/mcp.md).

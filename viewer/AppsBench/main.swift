@@ -269,6 +269,7 @@ var options = RemoteAppSession.Options()
 options.user = arg("--user") ?? NSUserName()
 options.password = ProcessInfo.processInfo.environment["MACRDP_PASSWORD"] ?? ""
 options.trustNewCertificate = true
+options.udp = !CommandLine.arguments.contains("--tcp")
 let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(arg("--host") ?? "127.0.0.1"), port: NWEndpoint.Port(rawValue: port)!)
 let session = RemoteAppSession(endpoint: endpoint, hostKey: "apps-bench:\(port)", options: options)
 session.onWelcome = { welcome = $0 }
@@ -293,6 +294,7 @@ session.onSound = { d in lock.lock(); soundBytes += d.count; lock.unlock() }
 session.start()
 
 func finishUp() -> Never {
+    if options.udp { check(session.linkStats?.usable == true, "by UDP: \(session.linkStats.map { "\($0)" } ?? "no")") }
     session.stop()
     if let f = arg("--json"), let d = try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys]) {
         try? d.write(to: URL(fileURLWithPath: f))
@@ -483,6 +485,19 @@ expect("drag w1 pad 210,60", "a drag inside the window")
 mark()
 session.scroll(one, at: pad1, dx: 0, dy: -30, phase: 0, momentum: 0)
 expect("scroll w1", "a scroll")
+mark()
+session.gesture(RemoteGesture(RemoteGesture.magnify, phase: 1), one, at: pad1)
+session.gesture(RemoteGesture(RemoteGesture.magnify, phase: 2, value: 0.25), one, at: pad1)
+session.gesture(RemoteGesture(RemoteGesture.magnify, phase: 3), one, at: pad1)
+expect("magnify w1 0.250 phase 4", "a pinch")
+session.gesture(RemoteGesture(RemoteGesture.rotate, phase: 1), one, at: pad1)
+session.gesture(RemoteGesture(RemoteGesture.rotate, phase: 2, value: 7), one, at: pad1)
+session.gesture(RemoteGesture(RemoteGesture.rotate, phase: 3), one, at: pad1)
+expect("rotate w1 7.00 phase 4", "a turn")
+session.gesture(RemoteGesture(RemoteGesture.smartMagnify), one, at: pad1)
+expect("smartmagnify w1", "a double tap for smart zoom")
+session.gesture(RemoteGesture(RemoteGesture.pageSwipe, x: 1), one, at: pad1)
+expect("swipe w1 1,0", "a swipe to the previous page")
 mark()
 session.key(0x00, down: true); session.key(0x00, down: false)
 expect("key w1 0 'a'", "a key")

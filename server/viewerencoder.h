@@ -43,5 +43,7 @@ const char* mrdp_codec_name(int codec);
        picture:(MRDPViewerPicture*)picture
       keyframe:(BOOL)keyframe
     completion:(void (^)(MRDPViewerPicture* done))completion;
+// Lowers the bit rate to this at most; 0: as it was made.
+- (void)limitKbps:(int)kbps;
 - (void)invalidate;
 @end

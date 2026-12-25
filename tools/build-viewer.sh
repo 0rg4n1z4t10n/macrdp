@@ -18,17 +18,31 @@ out=$(cd "$out" && pwd)
 cd "$root"
 
 core=(viewer/Core/*.swift)
+objects=$(mktemp -d)
+transport() { # sdk, target: compiles transport/ and sets "c" to what swiftc needs of it
+	c=(-import-objc-header viewer/Core/transport.h)
+	local f
+	for f in dgram dglink fec; do
+		xcrun -sdk "$1" clang -target "$2" -O2 -Wall -Wextra -c "transport/$f.c" -o "$objects/$f-$2.o"
+		c+=("$objects/$f-$2.o")
+	done
+}
 app=(viewer/App/*.swift viewer/Apps/*.swift)
 swiftflags=(-swift-version 5 -O -whole-module-optimization)
 
 # The headless viewer, for this Mac.
+transport macosx "$(uname -m)-apple-macos14.0"
 xcrun -sdk macosx swiftc "${swiftflags[@]}" -target "$(uname -m)-apple-macos14.0" \
-	"${core[@]}" viewer/Bench/main.swift -o "$out/macrdp-bench"
+	"${c[@]}" "${core[@]}" viewer/Bench/main.swift -o "$out/macrdp-bench"
 codesign --force --sign - "$out/macrdp-bench"
 # The same for an app's windows (docs/remote-apps.md).
 xcrun -sdk macosx swiftc "${swiftflags[@]}" -target "$(uname -m)-apple-macos14.0" \
-	"${core[@]}" viewer/AppsBench/main.swift -o "$out/macrdp-apps-bench"
+	"${c[@]}" "${core[@]}" viewer/AppsBench/main.swift -o "$out/macrdp-apps-bench"
 codesign --force --sign - "$out/macrdp-apps-bench"
+# And for a trackpad's gestures (tools/gestures).
+xcrun -sdk macosx swiftc "${swiftflags[@]}" -target "$(uname -m)-apple-macos14.0" \
+	"${c[@]}" "${core[@]}" viewer/Apps/TrackpadGestures.swift viewer/GestureBench/main.swift -o "$out/macrdp-gesture-bench"
+codesign --force --sign - "$out/macrdp-gesture-bench"
 [ "$what" = bench ] && exit 0
 
 plist_common() { # name, executable, identifier
@@ -49,8 +63,9 @@ PLIST
 # ---- The Mac app ----
 tmp=$(mktemp -d)
 for arch in arm64 x86_64; do
+	transport macosx "$arch-apple-macos14.0"
 	xcrun -sdk macosx swiftc "${swiftflags[@]}" -parse-as-library -target "$arch-apple-macos14.0" \
-		"${core[@]}" "${app[@]}" -o "$tmp/viewer-$arch"
+		"${c[@]}" "${core[@]}" "${app[@]}" -o "$tmp/viewer-$arch"
 done
 mac="$out/macrdp Viewer.app"
 rm -rf "$mac"
@@ -87,8 +102,9 @@ rm -rf "$dmgdir"
 payload="$tmp/Payload"
 ios="$payload/macrdp Viewer.app"
 mkdir -p "$ios"
+transport iphoneos arm64-apple-ios17.0
 xcrun -sdk iphoneos swiftc "${swiftflags[@]}" -parse-as-library -target arm64-apple-ios17.0 \
-	"${core[@]}" "${app[@]}" -o "$ios/macrdp-viewer"
+	"${c[@]}" "${core[@]}" "${app[@]}" -o "$ios/macrdp-viewer"
 sdkver=$(xcrun -sdk iphoneos --show-sdk-version)
 cat > "$ios/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -29,6 +29,7 @@ add_executable(macrdp
   server/encoder.m
   server/rfx.m
   server/input.m
+  server/gestures.m
   server/auth.m
   server/vdisplay.m
   server/app.m
@@ -36,6 +37,11 @@ add_executable(macrdp
   server/planar.m
   server/viewer.m
   server/viewerencoder.m
+  server/viewerlink.m
+  transport/crypto_openssl.c
+  transport/dgram.c
+  transport/dglink.c
+  transport/fec.c
   server/remoteapps.m
   server/windowstream.m
   server/appaudio.m

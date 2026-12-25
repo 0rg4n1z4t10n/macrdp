@@ -11,6 +11,7 @@ protocol RemoteWindowEvents: AnyObject {
     func mouse(_ window: RemoteWindow, moved event: NSEvent)
     func mouse(_ window: RemoteWindow, button: Int, down: Bool, _ event: NSEvent)
     func scroll(_ window: RemoteWindow, _ event: NSEvent)
+    func gesture(_ window: RemoteWindow, _ event: NSEvent)
     func key(_ window: RemoteWindow, _ event: NSEvent, down: Bool)
     func flags(_ window: RemoteWindow, _ event: NSEvent)
     func becameKey(_ window: RemoteWindow)
@@ -129,6 +130,12 @@ final class RemotePictureView: NSView {
     override func otherMouseDown(with event: NSEvent) { remote.map { events?.mouse($0, button: event.buttonNumber, down: true, event) } }
     override func otherMouseUp(with event: NSEvent) { remote.map { events?.mouse($0, button: event.buttonNumber, down: false, event) } }
     override func scrollWheel(with event: NSEvent) { remote.map { events?.scroll($0, event) } }
+    override func magnify(with event: NSEvent) { remote.map { events?.gesture($0, event) } }
+    override func rotate(with event: NSEvent) { remote.map { events?.gesture($0, event) } }
+    override func smartMagnify(with event: NSEvent) { remote.map { events?.gesture($0, event) } }
+    override func swipe(with event: NSEvent) { remote.map { events?.gesture($0, event) } }
+    override func quickLook(with event: NSEvent) { remote.map { events?.gesture($0, event) } }
+    override func pressureChange(with event: NSEvent) { remote.map { events?.gesture($0, event) } }
     override func keyDown(with event: NSEvent) { remote.map { events?.key($0, event, down: true) } }
     override func keyUp(with event: NSEvent) { remote.map { events?.key($0, event, down: false) } }
     override func flagsChanged(with event: NSEvent) { remote.map { events?.flags($0, event) } }

@@ -35,6 +35,7 @@ enum
 	MSG_WINDOW_KEYFRAME = 40,
 	MSG_APP_ACTION = 41,
 	MSG_CLIPBOARD = 42,
+	MSG_WINDOW_GESTURE = 43,
 	// macrdp -> viewer
 	MSG_CURSOR_SHAPE = 68,
 	MSG_APP = 96,
@@ -259,6 +260,7 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 @implementation MRDPRemoteApps
 {
 	mrdp_remoteapps_options _options;
+	int _limitKbps;
 	NSString* _name;
 	void (^_send)(NSData*);
 	atomic_bool _stopped;
@@ -440,6 +442,32 @@ static void ask_for_notes(NSArray<NSNumber*>* windows)
 						mrdp_input_scroll_pixels_there(self->_input, dx, dy, phase, momentum);
 						[self giveBackSoon];
 					}
+				});
+			return YES;
+		}
+		case MSG_WINDOW_GESTURE:
+		{
+			const uint32_t n = get32(r);
+			const double x = getf(r), y = getf(r);
+			const mrdp_gesture g = get_gesture(r);
+			if (!r->bad && g.kind < MRDP_GESTURE_DOCK_SIDEWAYS)
+				dispatch_async(_inputQueue, ^{
+					CGPoint p;
+					if (self->_swallow || ![self point:&p in:n x:x y:y])
+						return;
+					if (g.kind == MRDP_GESTURE_PRESSURE)
+					{
+						mrdp_input_gesture(self->_input, &g);
+						return;
+					}
+					// macOS gives gestures to the app in front, wherever the pointer is.
+					pid_t front = 0;
+					if (g.kind == MRDP_GESTURE_LOOK_UP || !front_process(&front) || front != self->_pid)
+						[self hold];
+					[self uncover:n at:p];
+					mrdp_input_move_to(self->_input, p.x, p.y);
+					mrdp_input_gesture(self->_input, &g);
+					[self giveBackSoon];
 				});
 			return YES;
 		}
@@ -1108,6 +1136,7 @@ static BOOL all_covered(CGRect r, const CGRect* rects, size_t n)
 			                                               [self tell:data];
 		                                               }];
 		[w.stream setSize:w.frame.size scale:w.scale];
+		[w.stream limitKbps:_limitKbps];
 		[w.stream start];
 	}
 	else
@@ -1708,6 +1737,15 @@ NSArray<NSPasteboardItem*>* mrdp_pasteboard_unpack(NSData* data)
 	NSMutableData* m = message(MSG_CLIPBOARD_CHANGED);
 	[m appendData:packed];
 	[self tell:finish(m)];
+}
+
+- (void)limitKbps:(int)kbps
+{
+	dispatch_async(_queue, ^{
+		self->_limitKbps = kbps;
+		for (MRDPRemoteWindow* w in self->_windows.allValues)
+			[w.stream limitKbps:kbps];
+	});
 }
 
 // ---- The end ----

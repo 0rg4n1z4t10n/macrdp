@@ -8,6 +8,8 @@
 // a slow network or decoder makes the server skip pictures rather than queue
 // them (the picture shown is always the newest).
 //
+// A viewer that can gets most messages by UDP instead (viewerlink.h).
+//
 // Messages: a 32-bit little-endian length, then a type byte and its fields
 // (little-endian). See docs/viewer-protocol.md.
 
@@ -42,10 +44,11 @@
 #include "log.h"
 #import "remoteapps.h"
 #import "viewerencoder.h"
+#import "viewerlink.h"
 #include "wire.h"
 
-// 2: requests (agent.h). 3: apps' windows (remoteapps.h).
-#define VIEWER_VERSION 3
+// 2: requests (agent.h). 3: apps' windows (remoteapps.h). 4: gestures (gestures.h).
+#define VIEWER_VERSION 4
 
 enum
 {
@@ -62,6 +65,9 @@ enum
 	MSG_CODEC = 10,
 	MSG_RELEASE_ALL = 11,
 	MSG_REQUEST = 12,
+	MSG_GESTURE = 13,
+	MSG_LINKED = 14, // from here on the viewer numbers its messages (viewerlink.h)
+	MSG_NUMBERED = 15,
 	// server -> viewer
 	MSG_WELCOME = 64,
 	MSG_FORMAT = 65,
@@ -78,6 +84,7 @@ enum
 	HELLO_HEVC = 2,    // can decode HEVC
 	HELLO_HEVC444 = 4, // can decode HEVC 4:4:4
 	HELLO_APPS = 8,    // wants an app's windows rather than the whole screen
+	HELLO_UDP = 16,    // can take messages by UDP
 };
 
 static atomic_int g_sessions;
@@ -107,6 +114,9 @@ int mrdp_viewer_sessions(void)
 	NSData* _writing;
 	size_t _writeOffset;
 	atomic_bool _closing;
+	MRDPViewerLink* _link;
+	NSMutableArray<NSData*>* _in; // what came by UDP, under _outLock
+	uint64_t _rateNs;
 
 	// Encode queue
 	dispatch_queue_t _encodeQueue;
@@ -153,6 +163,13 @@ int mrdp_viewer_sessions(void)
 }
 
 - (void)queue:(NSData*)data
+{
+	if (atomic_load(&_closing) || [_link send:data])
+		return;
+	[self queueTCP:data];
+}
+
+- (void)queueTCP:(NSData*)data
 {
 	if (atomic_load(&_closing))
 		return;
@@ -453,6 +470,13 @@ int mrdp_viewer_sessions(void)
 				mrdp_input_scroll_pixels(_input, dx, dy, phase, momentum);
 			break;
 		}
+		case MSG_GESTURE:
+		{
+			const mrdp_gesture g = get_gesture(r);
+			if (!r->bad && _input)
+				mrdp_input_gesture(_input, &g);
+			break;
+		}
 		case MSG_KEY:
 		{
 			const uint16_t key = get16(r);
@@ -510,6 +534,9 @@ int mrdp_viewer_sessions(void)
 			break;
 		case MSG_REQUEST:
 			[self request:r];
+			break;
+		case MSG_NUMBERED:
+			[_link receive:r];
 			break;
 		default:
 			break;
@@ -592,6 +619,9 @@ int mrdp_viewer_sessions(void)
 	if (seconds < 5)
 		return;
 	_statsNs = now;
+	NSString* udp = _link.summary;
+	if (udp)
+		MRDP_INFO("viewer %s: %s", _peerName, udp.UTF8String);
 	const uint64_t sent = atomic_exchange(&_sent, 0), bytes = atomic_exchange(&_sentBytes, 0);
 	const uint64_t enc = atomic_exchange(&_encodeUs, 0), acked = atomic_exchange(&_acked, 0);
 	const uint64_t dec = atomic_exchange(&_decodeUs, 0), captured = atomic_exchange(&_captured, 0);
@@ -603,6 +633,41 @@ int mrdp_viewer_sessions(void)
 	          _peerName, captured / seconds, sent / seconds, (unsigned long long)skipped,
 	          bytes * 8 / seconds / 1e6, sent ? enc / 1000.0 / sent : 0,
 	          acked ? dec / 1000.0 / acked : 0);
+}
+
+// What came by UDP, and by TCP in its place.
+- (void)handleLinked
+{
+	for (;;)
+	{
+		os_unfair_lock_lock(&_outLock);
+		NSArray<NSData*>* in = _in.count ? _in : nil;
+		if (in)
+			_in = [NSMutableArray array];
+		os_unfair_lock_unlock(&_outLock);
+		if (!in)
+			return;
+		for (NSData* m in in)
+		{
+			const uint8_t* p = m.bytes;
+			reader r = { p + 1, m.length - 1, false };
+			[self handle:p[0] reader:&r];
+		}
+	}
+}
+
+// Pictures get smaller rather than fewer when the network carries less than
+// they would take. Connection thread.
+- (void)fitNetwork:(uint64_t)now
+{
+	if (!_link || now - _rateNs < 250000000ull)
+		return;
+	_rateNs = now;
+	const int kbps = (int)(_link.kbps * 0.7);
+	[_apps limitKbps:kbps];
+	dispatch_async(_encodeQueue, ^{
+		[self->_encoder limitKbps:kbps];
+	});
 }
 
 // Reads and writes until the connection closes. Returns when it does.
@@ -687,9 +752,11 @@ int mrdp_viewer_sessions(void)
 		if (used)
 			[in replaceBytesInRange:NSMakeRange(0, used) withBytes:NULL length:0];
 
+		[self handleLinked];
 		if (atomic_exchange(&_cursorChanged, false))
 			[self sendCursor];
 		[self logStats:mrdp_now_ns()];
+		[self fitNetwork:mrdp_now_ns()];
 
 		os_unfair_lock_lock(&_outLock);
 		const BOOL more = _out.count > 0 || _writing != nil;
@@ -832,6 +899,25 @@ static SSL_CTX* g_ctx;
 	if (![self sendNow:finish(w)] || !ok || _width < 2 || _height < 2)
 		return;
 
+	if (flags & HELLO_UDP && _config.viewerUDP)
+	{
+		__weak MRDPViewerSession* weak = self;
+		_link = [[MRDPViewerLink alloc] initWithReceived:^(NSData* m) {
+			MRDPViewerSession* s = weak;
+			if (!s)
+				return;
+			os_unfair_lock_lock(&s->_outLock);
+			[s->_in addObject:m];
+			os_unfair_lock_unlock(&s->_outLock);
+			[s wake];
+		}
+		                                            tcp:^(NSData* m) {
+			                                            [weak queueTCP:m];
+		                                            }];
+		if (_link && ![self sendNow:_link.offer])
+			return;
+	}
+
 	// From here on the socket does not block.
 	tv.tv_sec = 0;
 	setsockopt(_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -884,6 +970,7 @@ static SSL_CTX* g_ctx;
 	});
 	[_cursor stop];
 	_cursor = nil;
+	[_link stop];
 	if (_input)
 	{
 		mrdp_input_free(_input);
@@ -900,6 +987,7 @@ static SSL_CTX* g_ctx;
 	snprintf(_peerName, sizeof(_peerName), "%s", name);
 	_outLock = OS_UNFAIR_LOCK_INIT;
 	_out = [NSMutableArray array];
+	_in = [NSMutableArray array];
 	_encodeQueue = dispatch_queue_create("macrdp.viewer.encode", DISPATCH_QUEUE_SERIAL);
 	if (pipe(_wake) != 0)
 		return nil;
@@ -1074,6 +1162,8 @@ bool mrdp_viewer_listen(const mrdp_config* config, const char* address, long por
 		close(fd);
 		return false;
 	}
+	if (!mrdp_viewer_link_listen((struct sockaddr*)&sa, sizeof(sa), (uint16_t)port))
+		MRDP_ERR("viewer: no UDP on port %ld (%s): TCP only", port, strerror(errno));
 	listen_args* l = calloc(1, sizeof(*l));
 	l->fd = fd;
 	l->config = config;

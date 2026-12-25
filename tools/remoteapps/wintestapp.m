@@ -116,6 +116,26 @@ static void say(const char* fmt, ...)
 	_scrolled += e.scrollingDeltaY;
 	say("scroll w%d %.1f total %.1f", _number, e.scrollingDeltaY, _scrolled);
 }
+- (void)magnifyWithEvent:(NSEvent*)e
+{
+	say("magnify w%d %.3f phase %lu", _number, e.magnification, (unsigned long)e.phase);
+}
+- (void)rotateWithEvent:(NSEvent*)e
+{
+	say("rotate w%d %.2f phase %lu", _number, e.rotation, (unsigned long)e.phase);
+}
+- (void)smartMagnifyWithEvent:(NSEvent*)e
+{
+	say("smartmagnify w%d", _number);
+}
+- (void)swipeWithEvent:(NSEvent*)e
+{
+	say("swipe w%d %.0f,%.0f", _number, e.deltaX, e.deltaY);
+}
+- (void)quickLookWithEvent:(NSEvent*)e
+{
+	say("lookup w%d", _number);
+}
 - (void)keyDown:(NSEvent*)e
 {
 	say("key w%d %u '%s'", _number, e.keyCode, e.characters.UTF8String ?: "");

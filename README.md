@@ -17,6 +17,10 @@ protocol on port 3399. Each release has `macrdp-viewer-VERSION.dmg` for the Mac 
 which also shows how to compare it with Windows App using macrdp's latency clock, and
 [docs/viewer-protocol.md](docs/viewer-protocol.md).
 
+Pictures and input go by UDP where it gets through, encrypted with keys from the TLS
+connection, so a lost packet does not hold up the ones behind it, and by TCP where it does not:
+see [docs/viewer-transport.md](docs/viewer-transport.md).
+
 ### Single apps, in windows of their own
 
 macrdp Viewer for Mac can also show single apps of the remote Mac, as RemoteApp does for Windows
@@ -107,7 +111,7 @@ Options:
 | `--no-audio` | do not play the Mac's sound on the client |
 | `--stats FILE` | append per-frame timings |
 | `--dump-frame FILE` | write the last picture captured as a BMP when a session ends (RemoteFX only; for tests) |
-| `--viewer-port N` | port for macrdp Viewer (default 3399; 0: off) |
+| `--viewer-port N` | port for macrdp Viewer, TCP and UDP (default 3399; 0: off) |
 | `--latency-clock` | show the latency clock (as the menu's Show the Latency Clock) |
 | `--verbose` | debug logging |
 
