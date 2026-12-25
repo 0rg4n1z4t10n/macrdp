@@ -42,6 +42,7 @@ add_executable(macrdp
   transport/dgram.c
   transport/dglink.c
   transport/fec.c
+  server/modes.m
   server/remoteapps.m
   server/windowstream.m
   server/direct.m
