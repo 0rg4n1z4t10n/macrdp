@@ -616,9 +616,6 @@ jobs:
           cat ~/Library/Logs/macrdp.log || true
           nc -z 127.0.0.1 3389 || { echo "::error::the app is not listening"; exit 1; }
           pkill -x macrdp || true
-      - name: Asking the person at the Mac to be let in
-        if: ${{ !cancelled() && contains(needs.plan.outputs.parts, 'ask') }}
-        run: tools/ask/ci.sh out/ask
       - name: Watching, pointing things out and controlling
         if: ${{ !cancelled() && contains(needs.plan.outputs.parts, 'modes') }}
         env:
@@ -630,6 +627,10 @@ jobs:
           tools/modes/rdp.sh out/modes-rdp || rc=1
           tools/modes/ci.sh out/modes || rc=1
           exit $rc
+      - name: Asking the person at the Mac to be let in
+        if: ${{ !cancelled() && contains(needs.plan.outputs.parts, 'ask') }}
+        # Last: it ends by locking the screen.
+        run: tools/ask/ci.sh out/ask
       - name: Upload the DMG
         if: contains(needs.plan.outputs.parts, 'package') && matrix.os == fromJSON(needs.plan.outputs.os)[0]
         uses: actions/upload-artifact@v4
