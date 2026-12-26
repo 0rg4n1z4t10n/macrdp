@@ -14,11 +14,21 @@ Accessibility; turn macrdp on for both. Step by step:
 
 **Sign in** with your Mac's short user name and password (both shown in macrdp's menu).
 
-**What's new in 0.0.16:**
+**What's new in 0.0.17:**
+- **Connect without the password, when someone is at the Mac.** Turn on **Let People Ask to Connect** in macrdp's menu there. In macrdp Viewer, choose **Ask the person there** under Sign in. A popup on that Mac shows your name and a six-digit code, the same one you see. The person compares them, picks how much you may do and accepts, or declines. A small panel shows that you are connected, with **Stop** beside it. The password still works as before, and is the only way in for Windows App, AI agents and single apps. [How it works and what protects it](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/asking.md).
+- Both sides need this version for it.
+
+**Known in 0.0.17:**
+- Tested on GitHub's virtual Macs only: not yet with a real mouse or trackpad, two people, or an iPhone or iPad.
+
+**In 0.0.16:**
 - **Only watch, or point things out, without taking over.** In macrdp Viewer, choose before you connect or at any time while connected. While you point things out, the person at the Mac keeps their pointer and sees yours beside it, with your name: click or hold for a ring, drag to draw. While you only watch, nothing you do reaches the Mac. For a single app, the choice is in its Dock icon's menu. [How it works](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/viewer.md#watch-or-point-things-out-without-taking-over).
 - **The Mac decides what others may do.** **People Who Connect May**, in macrdp's menu, limits everyone to pointing things out or watching, Windows App and AI agents too. A line for each connection there changes it for that one. Both apply at once.
-- **Connect without the password, when someone is at the Mac.** Turn on **Let People Ask to Connect** in macrdp's menu there. In macrdp Viewer, choose **Ask the person there** under Sign in. A popup on that Mac shows your name and a six-digit code, the same one you see. The person compares them, picks how much you may do and accepts, or declines. A small panel shows that you are connected, with **Stop** beside it. The password still works as before, and is the only way in for Windows App, AI agents and single apps. [How it works and what protects it](https://github.com/0rg4n1z4t10n/macrdp/blob/master/docs/asking.md).
-- Both sides need this version for pointing things out and for asking.
+- Both sides need this version to point things out.
+
+**Known in 0.0.16:**
+- Tested on GitHub's virtual Macs only: not yet with two people, one at each Mac, nor on a real iPhone or iPad.
+- Windows App and other RDP clients can only watch or control. If the Mac allows pointing things out at most, they watch.
 
 **In 0.0.15:**
 - **A remote app leaves the remote Mac alone.** What you click, type and scroll in an app's window goes straight to that app. The remote Mac's pointer stays where it is, the app in use there stays in front, and its windows keep their order, so somebody can go on working at it.
