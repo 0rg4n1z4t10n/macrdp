@@ -34,6 +34,7 @@ replaces the older one of its branch. Runs on master are never cancelled.
 | `viewer` | macrdp Viewer's benchmark: codecs, pointer, a wrong password, the latency clock |
 | `mcp` | macrdp-mcp, end to end |
 | `apps` | An app's windows, each on its own |
+| `modes` | Watching, pointing things out and controlling, by macrdp Viewer and an RDP client; with `package` in a run started by hand, macrdp Viewer's own window too |
 | `package` | The installers, macrdp Viewer for iPhone and iPad among them; the app without Homebrew, and opened from Finder |
 
 macrdp itself is built for every part. `tools/ci/plan.py` has the table of

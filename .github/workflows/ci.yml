@@ -12,7 +12,7 @@ on:
         description: Macs, as a JSON list
         default: '["macos-15"]'
       parts:
-        description: changed (what the branch changed), all, or some of rdp viewer mcp apps package
+        description: changed (what the branch changed), all, or some of rdp viewer mcp apps modes package
         default: changed
 
 # A newer run of a branch replaces the older one; on master none is ever cancelled.
@@ -456,7 +456,7 @@ jobs:
           sips -s format png out/client-resize.bmp --out out/client-resize.png >/dev/null 2>&1 || true
           exit $rc
       - name: Build the macrdp viewer's benchmark
-        if: contains(needs.plan.outputs.parts, 'viewer') || contains(needs.plan.outputs.parts, 'apps')
+        if: contains(needs.plan.outputs.parts, 'viewer') || contains(needs.plan.outputs.parts, 'apps') || contains(needs.plan.outputs.parts, 'modes')
         run: tools/build-viewer.sh 0.0.0 build/viewer bench
       - name: The macrdp viewer connects, measures and moves the pointer
         if: contains(needs.plan.outputs.parts, 'viewer')
@@ -518,12 +518,6 @@ jobs:
           grep -a "viewer\|error" out/server-clock.log | head -30
           [ $rc -eq 0 ] || echo "::error::the viewer could not read the latency clock"
           exit $rc
-      - name: Others may only watch
-        env:
-          MACRDP_PASSWORD: ci-secret
-        run: |
-          tools/modes/rdp.sh out/modes-rdp
-          GUI=0 tools/modes/ci.sh out/modes
       - name: An AI agent works the Mac through macrdp-mcp
         if: contains(needs.plan.outputs.parts, 'mcp')
         env:
@@ -622,6 +616,17 @@ jobs:
           cat ~/Library/Logs/macrdp.log || true
           nc -z 127.0.0.1 3389 || { echo "::error::the app is not listening"; exit 1; }
           pkill -x macrdp || true
+      - name: Watching, pointing things out and controlling
+        if: ${{ !cancelled() && contains(needs.plan.outputs.parts, 'modes') }}
+        env:
+          MACRDP_PASSWORD: ci-secret
+          # With macrdp Viewer itself too, if the part package made it.
+          GUI: ${{ needs.plan.outputs.release != 'true' && '1' || '0' }}
+        run: |
+          rc=0
+          tools/modes/rdp.sh out/modes-rdp || rc=1
+          tools/modes/ci.sh out/modes || rc=1
+          exit $rc
       - name: Upload the DMG
         if: contains(needs.plan.outputs.parts, 'package') && matrix.os == fromJSON(needs.plan.outputs.os)[0]
         uses: actions/upload-artifact@v4
