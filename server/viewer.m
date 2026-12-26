@@ -542,7 +542,7 @@ int mrdp_viewer_sessions(void)
 			CGPoint p = CGPointZero;
 			if (r->bad || !_guide)
 				break;
-			const BOOL seen = what != GUIDE_LEAVE && [_apps place:&p in:window x:x y:y besides:_guide.pointerWindow];
+			const BOOL seen = what != GUIDE_LEAVE && [_apps place:&p in:window x:x y:y];
 			[self guide:seen ? what : GUIDE_LEAVE at:p];
 			break;
 		}

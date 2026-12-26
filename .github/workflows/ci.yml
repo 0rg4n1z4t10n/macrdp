@@ -494,6 +494,12 @@ jobs:
           grep -a "viewer\|error" out/server-clock.log | head -30
           [ $rc -eq 0 ] || echo "::error::the viewer could not read the latency clock"
           exit $rc
+      - name: Others may only watch
+        env:
+          MACRDP_PASSWORD: ci-secret
+        run: |
+          tools/modes/rdp.sh out/modes-rdp
+          GUI=0 tools/modes/ci.sh out/modes
       - name: An AI agent works the Mac through macrdp-mcp
         env:
           MACRDP_PASSWORD: ci-secret

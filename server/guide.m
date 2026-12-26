@@ -6,6 +6,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 #include <math.h>
+#include <os/lock.h>
 
 #define TAG_LONGEST 220.0
 #define TAG_HEIGHT 20.0
@@ -15,6 +16,39 @@
 #define FADE 0.5
 #define DRAG_FROM 5.0 // points the pointer moves before a press is a line
 #define MOST_POINTS 2000
+
+static os_unfair_lock g_lock = OS_UNFAIR_LOCK_INIT;
+static NSMutableIndexSet* g_windows;
+
+BOOL mrdp_guide_window(uint32_t window)
+{
+	os_unfair_lock_lock(&g_lock);
+	const BOOL yes = [g_windows containsIndex:window];
+	os_unfair_lock_unlock(&g_lock);
+	return yes;
+}
+
+static void show(NSWindow* w)
+{
+	[w orderFrontRegardless];
+	os_unfair_lock_lock(&g_lock);
+	if (!g_windows)
+		g_windows = [NSMutableIndexSet indexSet];
+	[g_windows addIndex:(NSUInteger)w.windowNumber];
+	os_unfair_lock_unlock(&g_lock);
+}
+
+static void dispose_of(NSWindow* w)
+{
+	const NSInteger number = w.windowNumber;
+	[w orderOut:nil];
+	[w close];
+	if (number <= 0)
+		return;
+	os_unfair_lock_lock(&g_lock);
+	[g_windows removeIndex:(NSUInteger)number];
+	os_unfair_lock_unlock(&g_lock);
+}
 
 static NSPoint to_cocoa(CGPoint p)
 {
@@ -177,7 +211,7 @@ static CAShapeLayer* stroke(CGColorRef colour, double width)
 	}
 	// Always there, if not to be seen: a capture can only leave out a window it can find.
 	_pointer.alphaValue = 0;
-	[_pointer orderFrontRegardless];
+	show(_pointer);
 	_pointerWindow = (uint32_t)_pointer.windowNumber;
 }
 
@@ -239,8 +273,8 @@ static CAShapeLayer* stroke(CGColorRef colour, double width)
 			const NSPoint corner = to_cocoa(CGPointMake(d.origin.x, CGRectGetMaxY(d)));
 			self->_canvasOf = d;
 			self->_canvas = overlay(NSMakeRect(corner.x, corner.y, d.size.width, d.size.height));
-			[self->_canvas orderFrontRegardless];
-			[self->_pointer orderFrontRegardless];
+			show(self->_canvas);
+			show(self->_pointer);
 		}
 		[self ringAt:[self onCanvas:p]];
 	}];
@@ -340,8 +374,7 @@ static CAShapeLayer* stroke(CGColorRef colour, double width)
 
 - (void)wipe
 {
-	[_canvas orderOut:nil];
-	[_canvas close];
+	dispose_of(_canvas);
 	_canvas = nil;
 	_ring = nil;
 	[_lines removeAllObjects];
@@ -362,8 +395,7 @@ static CAShapeLayer* stroke(CGColorRef colour, double width)
 		self->_ended = YES;
 		self->_drawn++;
 		[self wipe];
-		[self->_pointer orderOut:nil];
-		[self->_pointer close];
+		dispose_of(self->_pointer);
 		self->_pointer = nil;
 	}];
 }
