@@ -21,27 +21,11 @@ struct AskingView: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            Text(confirm == nil ? "Asking to connect" : "Accepted. Was it the same code?").font(.title2.bold())
-            Text(code)
-                .font(.system(size: 52, weight: .semibold, design: .rounded).monospacedDigit())
-                .textSelection(.enabled)
-                .accessibilityLabel(code.map(String.init).joined(separator: " "))
-            Text(confirm == nil
-                ? "The person at the Mac sees a popup with a code. Compare it with this one: if theirs is different, they should decline."
-                : "You are connecting to this Mac for the first time. Continue only if the person there saw this code.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: 380)
-            if let confirm {
-                Button("Yes, the Same", action: confirm).buttonStyle(.borderedProminent)
-                Button("No, or I Don't Know", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Waiting for an answer, up to") + Text(" ") + Text(timerInterval: Date.now...max(until, .now), countsDown: true).monospacedDigit()
-                }
-                .foregroundStyle(.secondary)
+            if code.isEmpty {
+                ProgressView("Connecting…")
                 Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
+            } else {
+                question
             }
         }
         .padding(32)
@@ -50,6 +34,31 @@ struct AskingView: View {
         .onAppear(perform: stayConnected)
         .onDisappear(perform: rest)
         #endif
+    }
+
+    @ViewBuilder private var question: some View {
+        Text(confirm == nil ? "Asking to connect" : "Accepted. Was it the same code?").font(.title2.bold())
+        Text(code)
+            .font(.system(size: 52, weight: .semibold, design: .rounded).monospacedDigit())
+            .textSelection(.enabled)
+            .accessibilityLabel(code.map(String.init).joined(separator: " "))
+        Text(confirm == nil
+            ? "The person at the Mac sees a popup with a code. Compare it with this one: if theirs is different, they should decline."
+            : "You are connecting to this Mac for the first time. Continue only if the person there saw this code.")
+            .multilineTextAlignment(.center)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: 380)
+        if let confirm {
+            Button("Yes, the Same", action: confirm).buttonStyle(.borderedProminent)
+            Button("No, or I Don't Know", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
+        } else {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Waiting for an answer, up to") + Text(" ") + Text(timerInterval: Date.now...max(until, .now), countsDown: true).monospacedDigit()
+            }
+            .foregroundStyle(.secondary)
+            Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
+        }
     }
 
     #if os(iOS)

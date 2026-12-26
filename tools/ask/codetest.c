@@ -43,10 +43,17 @@ static void waits(void)
 	}
 	assert(asked == 30); // in an hour
 
-	// An accepted one clears the rest; a pause holds for everyone.
-	mrdp_ask_began(&l, "a", 5000);
-	mrdp_ask_ended(&l, "a", true, 5001);
-	assert(mrdp_ask_wait(&l, "x1", 5001) == 0);
+	// An accepted one clears its own address and no other's; a pause holds for everyone.
+	memset(&l, 0, sizeof(l));
+	for (int i = 0; i < 3; i++)
+	{
+		mrdp_ask_began(&l, i ? "a" : "b", 5000 + i);
+		mrdp_ask_ended(&l, i ? "a" : "b", i == 2, 5000 + i);
+	}
+	assert(mrdp_ask_wait(&l, "a", 5012) == 0);
+	mrdp_ask_began(&l, "b", 5012);
+	mrdp_ask_ended(&l, "b", false, 5012);
+	assert(mrdp_ask_wait(&l, "b", 5012) == 30);
 	l.pausedUntil = 8600;
 	assert(mrdp_ask_wait(&l, "a", 5000) == 3600);
 	assert(mrdp_ask_wait(&l, "a", 8600) == 0);

@@ -87,6 +87,11 @@ buttons as long as nobody is connected. Accept does nothing in the popup's
 first second, so a click meant for something else doesn't count, and the
 popup never takes the keyboard from the app in use.
 
+**After it.** A visitor has no password, so macrdp doesn't trust it to behave
+either: one that sends far more than macrdp Viewer does, or doesn't read what
+it is sent, is cut off, so that Stop always works. Someone who was stopped
+waits like someone who was declined.
+
 **Repeated requests.** One popup at a time; others are told to try later.
 When a viewer leaves, its popup says so for a few seconds, and nobody can ask
 for 10 seconds after a request that wasn't accepted, so one popup can't slip

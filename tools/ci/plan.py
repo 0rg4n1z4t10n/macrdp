@@ -10,7 +10,7 @@ import os
 import subprocess
 import sys
 
-ALL = "rdp viewer mcp apps package"
+ALL = "rdp viewer mcp apps ask package"
 RELEASE_MACS = ["macos-15", "macos-26"]
 
 # The first pattern that fits a changed file says what to test.
@@ -20,8 +20,10 @@ TABLE = [
     ("server/appaudio.*", "apps"),
     ("server/direct.*", "apps"),
     ("server/slider.*", "apps"),
+    ("server/ask*", "ask"),
+    ("server/modes.*", "rdp viewer mcp apps ask"),
     ("server/agent.*", "mcp apps"),
-    ("server/viewer*", "viewer mcp apps"),
+    ("server/viewer*", "viewer mcp apps ask"),
     ("server/latencyclock.*", "viewer"),
     ("server/peer.*", "rdp"),
     ("server/rfx.*", "rdp"),
@@ -32,7 +34,8 @@ TABLE = [
     ("server/audio.*", "rdp"),
     ("server/*", "rdp viewer mcp apps"),
     ("transport/*", "viewer mcp apps"),
-    ("viewer/Core/*", "viewer mcp apps package"),
+    ("viewer/Core/Ask.swift", "ask package"),
+    ("viewer/Core/*", "viewer mcp apps ask package"),
     ("viewer/AppsBench/*", "apps"),
     ("viewer/*Bench/*", "viewer"),
     ("viewer/*", "apps package"),
@@ -42,6 +45,7 @@ TABLE = [
     ("tools/build-viewer.sh", "viewer apps package"),
     ("tools/make-dmg.sh", "package"),
     ("tools/remoteapps/*", "apps"),
+    ("tools/ask/*", "ask"),
     ("tools/capturebench.m", "rdp viewer"),
     ("tools/latency_shm.h", "rdp viewer"),
     ("tools/rdptest.c", "rdp"),

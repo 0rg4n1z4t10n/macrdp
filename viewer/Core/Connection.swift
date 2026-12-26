@@ -67,6 +67,8 @@ final class ViewerConnection {
         let trustNew = trustNewCertificate
         let asking = self.asking
         sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, asking ? .TLSv13 : .TLSv12)
+        // A resumed connection would not show its certificate.
+        sec_protocol_options_set_tls_resumption_enabled(tls.securityProtocolOptions, false)
         sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { [weak self] _, trust, complete in
             let secTrust = sec_trust_copy_ref(trust).takeRetainedValue()
             guard let chain = SecTrustCopyCertificateChain(secTrust) as? [SecCertificate],
@@ -132,7 +134,7 @@ final class ViewerConnection {
         onClose?(error)
     }
 
-    var certificateIsNew: Bool { seenFingerprint != CertificateStore.fingerprint(for: hostKey) }
+    var certificateIsNew: Bool { seenFingerprint == nil || seenFingerprint != CertificateStore.fingerprint(for: hostKey) }
 
     func rememberCertificate() {
         if let fp = seenFingerprint { CertificateStore.remember(fp, for: hostKey) }

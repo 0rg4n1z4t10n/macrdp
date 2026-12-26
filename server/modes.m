@@ -153,12 +153,10 @@ void mrdp_modes_set_most(mrdp_mode most)
 {
 	if (!valid(most))
 		return;
-	NSArray* all;
 	@synchronized(MRDPPermission.class)
 	{
 		atomic_store(&g_most, most);
-		all = [g_all copy];
+		for (MRDPPermission* p in [g_all copy])
+			p.most = p.wasLetIn ? MIN(most, p.most) : most;
 	}
-	for (MRDPPermission* p in all)
-		p.most = p.wasLetIn ? MIN(most, p.most) : most;
 }

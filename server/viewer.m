@@ -143,6 +143,8 @@ int mrdp_viewer_sessions(void)
 	MRDPVisit* _visit; // let in by the person here
 	atomic_bool _ending; // once what is queued is sent
 	uint64_t _endNs;
+	uint64_t _countingNs; // what a visitor sent since then
+	int _messages, _costly;
 	NSMutableArray<NSData*>* _in; // what came by UDP, under _outLock
 	uint64_t _rateNs;
 
@@ -497,10 +499,34 @@ int mrdp_viewer_sessions(void)
 		[_guide leave];
 }
 
+// A visitor has no password, so it is not trusted to leave this Mac able to work, the panel that stops it
+// included: one that sends far more than macrdp Viewer does, or reads nothing, is cut off.
+- (BOOL)floods:(uint8_t)type
+{
+	const uint64_t now = mrdp_now_ns();
+	if (now - _countingNs > 1000000000ull)
+	{
+		_countingNs = now;
+		_messages = _costly = 0;
+	}
+	_messages++;
+	if (type == MSG_CODEC || type == MSG_KEYFRAME || type == MSG_MODE || type == MSG_REQUEST)
+		_costly++;
+	os_unfair_lock_lock(&_outLock);
+	const size_t waiting = _outBytes;
+	os_unfair_lock_unlock(&_outLock);
+	return _messages > 4000 || _costly > 40 || waiting > (64u << 20);
+}
+
 - (void)handle:(uint8_t)type reader:(reader*)r
 {
 	if (atomic_load(&_ending))
 		return;
+	if (_visit && [self floods:type])
+	{
+		MRDP_INFO("viewer %s: a visitor sends too much or reads too little", _peerName);
+		return [self endVisit:@"macrdp ended the connection: it was sent more than it takes."];
+	}
 	if (_apps && [_apps handle:type reader:r])
 		return;
 	if (((type >= MSG_MOVE && type <= MSG_TEXT) || type == MSG_GESTURE) && !_permission.controls)
@@ -979,8 +1005,9 @@ int mrdp_viewer_sessions(void)
 			return; // closed or failed
 		}
 
-		// Read what has come.
-		for (;;)
+		// Read what has come, but not for ever.
+		BOOL unread = YES;
+		for (const NSUInteger before = in.length; in.length - before < (1u << 20);)
 		{
 			const int n = SSL_read(_ssl, buf, sizeof(buf));
 			if (n > 0)
@@ -990,7 +1017,10 @@ int mrdp_viewer_sessions(void)
 			}
 			const int err = SSL_get_error(_ssl, n);
 			if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE)
+			{
+				unread = NO;
 				break;
+			}
 			if (err != SSL_ERROR_ZERO_RETURN)
 				MRDP_DBG("viewer %s: read failed (%d)", _peerName, err);
 			return;
@@ -1025,7 +1055,7 @@ int mrdp_viewer_sessions(void)
 		os_unfair_lock_unlock(&_outLock);
 		if (atomic_load(&_ending) && (!more || mrdp_now_ns() > _endNs))
 			return;
-		if (more && !wantWrite)
+		if (unread || (more && !wantWrite))
 			continue;
 		struct pollfd fds[2] = {
 			{ .fd = _fd, .events = POLLIN | (wantWrite ? POLLOUT : 0) },
@@ -1060,6 +1090,12 @@ static SSL_CTX* g_ctx;
 	const int one = 1;
 	setsockopt(_fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 	setsockopt(_fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+	// A viewer that lost its network is gone within half a minute.
+	const int idle = 10, between = 5, times = 4;
+	setsockopt(_fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+	setsockopt(_fd, IPPROTO_TCP, TCP_KEEPALIVE, &idle, sizeof(idle));
+	setsockopt(_fd, IPPROTO_TCP, TCP_KEEPINTVL, &between, sizeof(between));
+	setsockopt(_fd, IPPROTO_TCP, TCP_KEEPCNT, &times, sizeof(times));
 	// Keep the queue in the kernel short: pictures wait in our own queue,
 	// where a newer one can still replace them.
 	const int lowat = 16384;
@@ -1193,6 +1229,7 @@ static SSL_CTX* g_ctx;
 			_permission.called = visitor;
 			[_permission letIn:let];
 			_visit = [[MRDPVisit alloc] initWithName:visitor
+			                                 address:@(_peerName)
 			                              permission:_permission
 			                                    stop:^(NSString* why) {
 				                                    [weak endVisit:why];

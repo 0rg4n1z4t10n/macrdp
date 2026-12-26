@@ -1,11 +1,13 @@
 #!/bin/bash
 # CI: a viewer asks to be let in, and the popup is answered in every way
-# (docs/asking.md). Uses viewerhost and macrdp-bench, both built before.
+# (docs/asking.md). Uses viewerhost, whose popups can be made to end sooner, and macrdp-bench.
 #
 #   tools/ask/ci.sh [OUTDIR]
 set -uo pipefail
 out=${1:-out/ask}
-mkdir -p "$out"
+mkdir -p "$out" build
+[ -x build/viewer/macrdp-bench ] || tools/build-viewer.sh 0.0.0 build/viewer bench || exit 1
+[ -x build/viewerhost ] || tools/remoteapps/build-viewerhost.sh build/viewerhost || exit 1
 clang -fobjc-arc -O2 -Wall -mmacosx-version-min=14.0 -o build/press tools/ask/press.m \
 	-framework AppKit -framework ApplicationServices -framework IOKit || exit 1
 for n in mac middle; do

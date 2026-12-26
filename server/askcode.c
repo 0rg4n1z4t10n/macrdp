@@ -81,7 +81,9 @@ void mrdp_ask_ended(mrdp_ask_limits* l, const char* address, bool accepted, doub
 {
 	if (accepted)
 	{
-		memset(l->kept, 0, sizeof(l->kept));
+		for (int i = 0; i < MRDP_ASK_KEPT; i++)
+			if (strncmp(l->kept[i].address, address, sizeof(l->kept[i].address) - 1) == 0)
+				memset(&l->kept[i], 0, sizeof(l->kept[i]));
 		return;
 	}
 	l->quietUntil = now + 10;

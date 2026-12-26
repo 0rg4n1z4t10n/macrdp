@@ -12,7 +12,7 @@ on:
         description: Macs, as a JSON list
         default: '["macos-15"]'
       parts:
-        description: changed (what the branch changed), all, or some of rdp viewer mcp apps package
+        description: changed (what the branch changed), all, or some of rdp viewer mcp apps ask package
         default: changed
 
 # A newer run of a branch replaces the older one; on master none is ever cancelled.
@@ -456,7 +456,7 @@ jobs:
           sips -s format png out/client-resize.bmp --out out/client-resize.png >/dev/null 2>&1 || true
           exit $rc
       - name: Build the macrdp viewer's benchmark
-        if: contains(needs.plan.outputs.parts, 'viewer') || contains(needs.plan.outputs.parts, 'apps')
+        if: contains(needs.plan.outputs.parts, 'viewer') || contains(needs.plan.outputs.parts, 'apps') || contains(needs.plan.outputs.parts, 'ask')
         run: tools/build-viewer.sh 0.0.0 build/viewer bench
       - name: The macrdp viewer connects, measures and moves the pointer
         if: contains(needs.plan.outputs.parts, 'viewer')
@@ -524,6 +524,9 @@ jobs:
         run: |
           tools/modes/rdp.sh out/modes-rdp
           GUI=0 tools/modes/ci.sh out/modes
+      - name: Asking the person at the Mac to be let in
+        if: contains(needs.plan.outputs.parts, 'ask')
+        run: tools/ask/ci.sh out/ask
       - name: An AI agent works the Mac through macrdp-mcp
         if: contains(needs.plan.outputs.parts, 'mcp')
         env:

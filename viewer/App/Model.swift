@@ -73,6 +73,7 @@ enum Keychain {
 final class ViewerModel: ObservableObject {
     enum Phase: Equatable {
         case idle, connecting, connected
+        /// code: empty until macrdp has asked the person there.
         case asking(code: String, until: Date, accepted: Bool)
         case failed(String)
     }
@@ -171,7 +172,7 @@ final class ViewerModel: ObservableObject {
         session = s
         mode = options.mode
         history.removeAll()
-        phase = .connecting
+        phase = options.askAs == nil ? .connecting : .asking(code: "", until: .distantFuture, accepted: false)
         s.start()
     }
 

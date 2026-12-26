@@ -181,9 +181,12 @@ public final class ViewerSession {
 
     // MARK: Sending
 
+    /// Until macrdp's welcome, nothing goes out but what signs in.
     private func send(_ build: (inout MessageWriter) -> Void) {
         var w = MessageWriter(0)
         build(&w)
+        let type = w.data[w.data.startIndex + 4]
+        guard welcome != nil || type == Msg.hello || type == Msg.askNumber else { return }
         connection.send(w.finished())
     }
 
@@ -279,6 +282,8 @@ public final class ViewerSession {
     // MARK: Receiving (network queue)
 
     private func received(_ type: UInt8, _ body: Data) {
+        let signsIn = [Msg.welcome, Msg.askCommitment, Msg.askReveal, Msg.ended].contains(type)
+        guard welcomed || signsIn else { return }
         var r = MessageReader(body)
         switch type {
         case Msg.welcome:

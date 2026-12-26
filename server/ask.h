@@ -54,6 +54,7 @@ double mrdp_ask_paused(void);
 // permission: the connection's. stop: ends the connection, called once at most, on the main thread; why
 // is for the viewer.
 - (instancetype)initWithName:(NSString*)name
+                     address:(NSString*)address
                   permission:(MRDPPermission*)permission
                         stop:(void (^)(NSString* why))stop;
 @property(readonly) NSString* name;

@@ -496,7 +496,10 @@ static NSScreen* menu_bar_screen(void)
 
 @implementation MRDPVisit
 {
+	NSString* _address;
 	MRDPPermission* _permission;
+	BOOL _opened; // the menu of modes, by the person here
+	id _openWatch;
 	void (^_stop)(NSString*);
 	MRDPOwnPanel* _panel;
 	NSPopUpButton* _modes;
@@ -512,11 +515,15 @@ static NSMutableArray<MRDPVisit*>* g_visits; // main thread
 	return [g_visits copy] ?: @[];
 }
 
-- (instancetype)initWithName:(NSString*)name permission:(MRDPPermission*)permission stop:(void (^)(NSString*))stop
+- (instancetype)initWithName:(NSString*)name
+                     address:(NSString*)address
+                  permission:(MRDPPermission*)permission
+                        stop:(void (^)(NSString*))stop
 {
 	if (!(self = [super init]))
 		return nil;
 	_name = [name copy];
+	_address = [address copy];
 	_permission = permission;
 	_stop = [stop copy];
 	dispatch_async(dispatch_get_main_queue(), ^{
@@ -555,6 +562,12 @@ static NSMutableArray<MRDPVisit*>* g_visits; // main thread
 	[_panel setFrameOrigin:NSMakePoint(NSMaxX(s) - _panel.frame.size.width - 12,
 	                                   NSMaxY(s) - _panel.frame.size.height - 12 - below)];
 	__weak MRDPVisit* weak = self;
+	_openWatch = [NSNotificationCenter.defaultCenter addObserverForName:NSPopUpButtonWillPopUpNotification object:_modes
+	                                                              queue:nil usingBlock:^(NSNotification* n) {
+		MRDPVisit* v = weak;
+		if (v)
+			v->_opened = v->_panel.handlingOwn;
+	}];
 	_timer = [NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer* t) {
 		[weak update];
 	}];
@@ -585,7 +598,9 @@ static NSMutableArray<MRDPVisit*>* g_visits; // main thread
 - (void)modeChosen:(id)sender
 {
 	const mrdp_mode m = (mrdp_mode)(_modes.indexOfSelectedItem + 1);
-	if (m > _permission.most && !_panel.handlingOwn)
+	const BOOL opened = _opened;
+	_opened = NO;
+	if (m > _permission.most && !opened)
 		MRDP_INFO("ask: only this Mac's own mouse can let \"%s\" do more", _name.UTF8String);
 	else
 		_permission.most = MIN(m, mrdp_modes_most());
@@ -599,6 +614,12 @@ static NSMutableArray<MRDPVisit*>* g_visits; // main thread
 
 - (void)stop
 {
+	// Asking again at once is not on.
+	const double now = now_s();
+	os_unfair_lock_lock(&g_lock);
+	mrdp_ask_began(&g_limits, _address.UTF8String, now);
+	mrdp_ask_ended(&g_limits, _address.UTF8String, false, now);
+	os_unfair_lock_unlock(&g_lock);
 	[self stop:@"The person at that Mac ended the connection."];
 }
 
@@ -637,6 +658,9 @@ static NSMutableArray<MRDPVisit*>* g_visits; // main thread
 	[_panel orderOut:nil];
 	_panel = nil;
 	_modes = nil;
+	if (_openWatch)
+		[NSNotificationCenter.defaultCenter removeObserver:_openWatch];
+	_openWatch = nil;
 	[g_visits removeObjectIdenticalTo:self];
 }
 

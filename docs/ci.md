@@ -21,6 +21,8 @@ replaces the older one of its branch. Runs on master are never cancelled.
 - `tools/ci/lint.sh`: the workflows keep to the rules below, scripts, and the
   syntax of Swift files. Types can't be checked without Apple's SDK.
 - `tools/h264join_test.sh`: joining two H.264 streams into one for AVC444.
+- `tools/ask/codetest.sh`: the code that both ends show when a viewer asks to
+  be let in, and how often one may ask.
 - `tools/transport/ci.sh`: macrdp's transport on a made-up clock, also with the
   address and undefined behaviour sanitizers, then real sockets through a
   network that loses and delays packets. On x86-64 and ARM, as the error
@@ -34,6 +36,7 @@ replaces the older one of its branch. Runs on master are never cancelled.
 | `viewer` | macrdp Viewer's benchmark: codecs, pointer, a wrong password, the latency clock |
 | `mcp` | macrdp-mcp, end to end |
 | `apps` | An app's windows, each on its own |
+| `ask` | Being let in by the person at the Mac: the popup answered in every way, and someone in the middle |
 | `package` | The installers, macrdp Viewer for iPhone and iPad among them; the app without Homebrew, and opened from Finder |
 
 macrdp itself is built for every part. `tools/ci/plan.py` has the table of

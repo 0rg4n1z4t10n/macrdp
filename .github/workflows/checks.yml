@@ -16,6 +16,8 @@ jobs:
         run: tools/ci/lint.sh
       - name: Check the AVC444 stream join
         run: bash tools/h264join_test.sh
+      - name: The code for being let in without a password, and how often one may ask
+        run: tools/ask/codetest.sh
   transport:
     # Both, as the error correction has code of its own for each processor.
     strategy:
