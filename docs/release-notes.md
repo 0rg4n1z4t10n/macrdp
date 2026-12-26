@@ -19,6 +19,10 @@ Accessibility; turn macrdp on for both. Step by step:
 - **The Mac decides what others may do.** **People Who Connect May**, in macrdp's menu, limits everyone to pointing things out or watching, Windows App and AI agents too. A line for each connection there changes it for that one. Both apply at once.
 - Both sides need this version to point things out.
 
+**Known in 0.0.16:**
+- Tested on GitHub's virtual Macs only: not yet with two people, one at each Mac, nor on a real iPhone or iPad.
+- Windows App and other RDP clients can only watch or control. If the Mac allows pointing things out at most, they watch.
+
 **In 0.0.15:**
 - **A remote app leaves the remote Mac alone.** What you click, type and scroll in an app's window goes straight to that app. The remote Mac's pointer stays where it is, the app in use there stays in front, and its windows keep their order, so somebody can go on working at it.
 - That Mac's pointer is still used for a moment for Look Up, and for drag and drop on macOS 15 and 26. System Settings, LibreOffice, and apps made with Tk or GTK 3 use it all the time.
