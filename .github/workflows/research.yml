@@ -6,18 +6,24 @@ name: Research
 # the uploaded files and the job summary.
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - tools/research/**
-      - tools/vtbench.m
-      - .github/workflows/research.yml
+    inputs:
+      os:
+        description: Macs, as a JSON list
+        default: '["macos-26"]'
+
+concurrency:
+  group: research-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
   apple-paths:
+    needs: checks
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, xcode-27]
+        os: ${{ fromJSON(inputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

@@ -1,0 +1,31 @@
+name: Checks
+
+# What needs no Mac. Every workflow that uses one runs these first.
+on:
+  workflow_call:
+
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg python3-numpy python3-yaml shellcheck
+      - name: Workflows, scripts and Swift's syntax
+        run: tools/ci/lint.sh
+      - name: Check the AVC444 stream join
+        run: bash tools/h264join_test.sh
+  transport:
+    # Both, as the error correction has code of its own for each processor.
+    strategy:
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: OpenSSL
+        run: dpkg -s libssl-dev > /dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q libssl-dev; }
+      - name: Pictures and input over networks that lose and delay packets
+        run: tools/transport/ci.sh 4 clean wifi loss3 gaps

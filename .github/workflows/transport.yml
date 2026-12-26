@@ -1,71 +1,48 @@
 name: Transport
 
 # How pictures and input travel between macrdp and macrdp Viewer over
-# networks that lose and delay packets (tools/transport). macrdp's own
-# encoder is not needed, so the Intel Macs do.
+# networks that lose and delay packets (tools/transport): made-up pictures on
+# Linux, then macrdp Viewer with real ones on a Mac.
 on:
   workflow_dispatch:
     inputs:
       os:
-        description: Runners, as a JSON list
-        default: '["macos-15-intel"]'
+        description: Runners for the made-up pictures, as a JSON list
+        default: '["ubuntu-latest"]'
       viewer:
-        description: Runners for macrdp Viewer's benchmark, as a JSON list
+        description: Macs for macrdp Viewer's benchmark, as a JSON list ([] for none)
         default: '["macos-15"]'
       seconds:
         description: Seconds for each network
         default: '12'
-  push:
-    branches: [claude/project-thread-cfyuul]
-    paths:
-      - transport/**
-      - server/viewer*
-      - viewer/Core/**
-      - tools/build-viewer.sh
-      - tools/transport/**
-      - .github/workflows/transport.yml
 
 concurrency:
   group: transport-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
   bench:
+    needs: checks
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.os || '["macos-15-intel"]') }}
+        os: ${{ fromJSON(inputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Pictures and input over each network
-        run: tools/transport/ci.sh "${{ inputs.seconds || '12' }}"
-
-  # The Intel Macs have no video encoder: an app's windows come as stills.
-  build:
-    runs-on: macos-15-intel
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: macrdp's side
-        run: tools/remoteapps/build-viewerhost.sh build/viewerhost
-      - name: macrdp Viewer for the Mac, the iPhone and the iPad
-        run: tools/build-viewer.sh 0.0.0 dist && mkdir -p build/viewer && cp dist/macrdp-apps-bench dist/macrdp-bench build/viewer/
-      - name: macrdp-mcp
-        run: tools/build-mcp.sh 0.0.0 build/mcp binary
-      - name: An app's windows through macrdp
-        env:
-          MACRDP_PASSWORD: ci-secret
-          TOUR: 0
-          GUI: 0
-        run: tools/remoteapps/ci.sh out/apps || true
+        run: tools/transport/ci.sh "${{ inputs.seconds }}"
 
   viewer:
+    needs: [checks, bench]
+    if: inputs.viewer != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.viewer || '["macos-15"]') }}
+        os: ${{ fromJSON(inputs.viewer) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

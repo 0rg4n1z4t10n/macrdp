@@ -109,7 +109,7 @@ ScreenCaptureKit, the clipboard, files, the screen's state, the accessibility
 tree, opening apps and the pointer on any display. Those are in
 [viewer-protocol.md](viewer-protocol.md#requests) and `server/agent.m`.
 
-CI tests it end to end on GitHub's macOS runners against a real macrdp
+Before every release, CI tests it end to end on GitHub's Macs against a real macrdp
 (`tools/mcp_test.py`, with a test window from `tools/mcp-testapp.swift`):
 every tool, the clipboard both ways, a 9 MB file both ways, two sessions at
 once and a wrong password. Those machines have one display, so the pointer
