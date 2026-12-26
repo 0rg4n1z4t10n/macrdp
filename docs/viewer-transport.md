@@ -141,10 +141,10 @@ carries, when that is less than it would use anyway.
 
 `tools/transport/simtest.c` runs both sides on a made-up clock and network:
 contents and order under loss, reordering, duplicates and damage, falling back
-and coming back, strangers. `badnet.c` is a tunnel interface that makes a Mac's
+and coming back, strangers. `badnet.c` is a tunnel interface that makes a computer's
 own traffic lossy (`nets.h` has the networks), for TCP as for UDP;
 `linkbench.c` sends made-up pictures through it, and `viewer.sh` macrdp Viewer's
-benchmark.
+benchmark. All but the last run on Linux too, and do on every push.
 
 ## Measured
 

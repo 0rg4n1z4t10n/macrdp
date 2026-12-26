@@ -6,25 +6,25 @@ on:
     inputs:
       os:
         description: Runners, as a JSON list
-        default: '["macos-15", "macos-26", "xcode-27"]'
+        default: '["macos-15"]'
       probes:
         description: Only what macOS accepts, not macrdp
         type: boolean
         default: false
-  push:
-    branches: [claude/project-thread-xzicc5]
-    paths:
-      - tools/gestures/**
-      - server/**
-      - viewer/**
-      - .github/workflows/gestures.yml
+
+concurrency:
+  group: gestures-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
   probe:
+    needs: checks
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.os || '["macos-15"]') }}
+        os: ${{ fromJSON(inputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

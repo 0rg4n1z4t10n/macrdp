@@ -6,28 +6,29 @@ on:
     inputs:
       os:
         description: Runners, as a JSON list
-        default: '["macos-15", "macos-26", "xcode-27"]'
+        default: '["macos-15"]'
       modes:
         description: Parts of the probe
         default: raising panels switching held ways states hover menus parts keys latency
-  push:
-    branches: [claude/project-thread-svq31p]
-    paths:
-      - tools/background/**
-      - .github/workflows/background.yml
+
+concurrency:
+  group: background-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
   probe:
+    needs: checks
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.os || '["macos-15-intel"]') }}
+        os: ${{ fromJSON(inputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Probe
         env:
-          MODES: ${{ inputs.modes || 'firsts' }}
-          NO_PAGES: ${{ github.event_name == 'push' && '1' || '' }}
+          MODES: ${{ inputs.modes }}
         run: tools/background/probe.sh out/background

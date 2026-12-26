@@ -161,6 +161,7 @@ To try it on a real Mac and compare it with Windows RDP, see
 [docs/testing-on-a-mac.md](docs/testing-on-a-mac.md).
 
 
-CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) builds on macOS 15 and 26 runners,
-starts the server, connects a headless FreeRDP client (`tools/rdptest.c`) and measures
-end-to-end latency, pointer, clipboard, sound and colour detail.
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) checks every push on Linux. Before a
+release it builds on macOS 15 and 26, starts the server, connects a headless FreeRDP client
+(`tools/rdptest.c`) and measures end-to-end latency, pointer, clipboard, sound and colour detail.
+[docs/ci.md](docs/ci.md) has what runs when, and how to try a branch on a Mac.

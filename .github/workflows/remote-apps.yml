@@ -1,32 +1,30 @@
 name: Remote apps
 
-# Remote app windows alone, to try changes to them quickly (CI runs the same
-# test on every push to master, with everything else).
+# Remote app windows, with the Mac's own apps, macrdp Viewer's windows and the
+# settings that CI's part "apps" leaves out.
 on:
   workflow_dispatch:
     inputs:
       os:
         description: Runners, as a JSON list
-        default: '["macos-26", "macos-15"]'
+        default: '["macos-15"]'
       probe:
         description: Parts of tools/background/probe.sh to run too
         default: ''
-  push:
-    branches: [claude/remote-apps-2z5wec]
-    paths:
-      - server/**
-      - viewer/**
-      - tools/remoteapps/**
-      - tools/build-viewer.sh
-      - CMakeLists.txt
-      - .github/workflows/remote-apps.yml
+
+concurrency:
+  group: remote-apps-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
   apps:
+    needs: checks
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.os || '["macos-26", "macos-15"]') }}
+        os: ${{ fromJSON(inputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

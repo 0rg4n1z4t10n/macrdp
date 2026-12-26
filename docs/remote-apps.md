@@ -170,7 +170,7 @@ Connection.
 
 ## How it is tested
 
-`tools/remoteapps/ci.sh` runs on GitHub's Macs on every push to master. It
+`tools/remoteapps/ci.sh` runs on GitHub's Macs before every release. It
 opens a test app through macrdp as macrdp Viewer does and checks what the app
 saw: clicks, drags, scrolling and typing, on covered windows too; resizing;
 context menus, pop-up buttons, popovers, sheets and tooltips; the menu bar;
