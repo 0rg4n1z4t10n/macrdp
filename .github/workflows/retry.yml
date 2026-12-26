@@ -1,0 +1,30 @@
+name: Retry
+
+# Starts a run's failed jobs again once it has ended. A run can't do that for
+# itself, so CI starts this one when GitHub found no Mac for it.
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The run's number
+        required: true
+
+run-name: Retry ${{ inputs.run }}
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ inputs.run }}
+    steps:
+      - name: Wait for its end, then start it again
+        run: |
+          for i in $(seq 1 50); do
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq .status)" = completed ] && break
+            sleep 10
+          done
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/rerun-failed-jobs"

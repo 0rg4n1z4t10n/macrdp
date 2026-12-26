@@ -14,6 +14,10 @@ before a release or when somebody asks for one.
 Macs start only once the checks have passed. A newer run started by hand
 replaces the older one of its branch. Runs on master are never cancelled.
 
+When no Mac is free for a while (15 minutes to an hour so far), GitHub drops the
+job that waits. CI then starts that job again by itself, up to nine times, and
+keeps the result of the Macs that did run. Any other failure stays a failure.
+
 ## The checks (Linux)
 
 `.github/workflows/checks.yml`:

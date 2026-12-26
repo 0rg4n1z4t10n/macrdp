@@ -45,6 +45,7 @@ jobs:
     needs: [checks, plan]
     if: needs.plan.outputs.os != '[]'
     strategy:
+      fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.plan.outputs.os) }}
     runs-on: ${{ matrix.os }}
@@ -679,4 +680,23 @@ jobs:
             gh release create "v$VERSION" "dist/macrdp-$VERSION.dmg" "dist/macrdp-viewer-$VERSION.dmg" \
               "dist/macrdp-viewer-$VERSION.ipa" "dist/macrdp-mcp-$VERSION.pkg" --target "$GITHUB_SHA" \
               --title "macrdp $VERSION" --notes-file docs/release-notes.md --prerelease
+          fi
+  # When no Mac is free for long, GitHub drops the job that waits for one.
+  dropped:
+    needs: [plan, build]
+    if: always() && (needs.build.result == 'cancelled' || needs.build.result == 'failure') && github.run_attempt < 10
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start what got no Mac again
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if tools/ci/dropped.sh "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"; then
+            gh workflow run retry.yml --ref master -f run="$GITHUB_RUN_ID"
           fi
